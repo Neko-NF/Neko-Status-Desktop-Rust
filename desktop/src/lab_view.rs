@@ -24,6 +24,9 @@ impl Desktop {
         matches!(self.lab.status(), Status::Checking | Status::Candidate)
     }
     pub(super) fn leave_lab(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Account {
+            self.close_account(cx);
+        }
         if self.transfer.busy() {
             self.transfer.dismiss();
             cx.notify();

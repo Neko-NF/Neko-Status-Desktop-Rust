@@ -54,6 +54,7 @@ impl Desktop {
                     Page::Privacy => Privacy,
                     Page::Settings => Settings,
                     Page::Notices => Notices,
+                    Page::Account => AccountPage,
                 };
                 self.keys[focus as usize].focus(w, cx);
                 cx.notify();

@@ -168,6 +168,10 @@ fn visible(value: &str, units: usize) -> bool {
             .any(|c| hidden.contains(c) || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
+pub fn valid_name(username: &str) -> bool {
+    visible(username, 128)
+}
+
 fn profile(reply: &mut Reply, expected: Option<i32>) -> Result<Profile, Fault> {
     let user = reply.user.as_mut().ok_or(UNKNOWN)?;
     if expected.is_some_and(|uid| uid != user.id)
@@ -236,7 +240,7 @@ pub fn login(
     stop: &AtomicBool,
     dispatch: impl FnOnce() -> bool,
 ) -> Result<Session, Fault> {
-    if !visible(username, 128) || !text(password, 2048) {
+    if !valid_name(username) || !text(password, 2048) {
         return Err(Fault::NotSent(Error::Invalid));
     }
     let instance = Uuid::new_v4();

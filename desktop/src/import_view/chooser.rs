@@ -368,7 +368,7 @@ impl Desktop {
                             .child(Icon::Next.draw(p.accent, 16.)),
                     )
                     .on_click(cx.listener(move |s, event, w, cx| {
-                        s.transfer.protect(event);
+                        s.clicks.protect(event);
                         s.choose_source(i, w, cx);
                     }))
                     .a11y_disabled(false),

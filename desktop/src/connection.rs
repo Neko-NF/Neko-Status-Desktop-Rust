@@ -204,7 +204,7 @@ impl Form {
     }
 }
 
-fn field(
+pub(super) fn field(
     label: &'static str,
     mask: bool,
     value: String,
@@ -237,7 +237,7 @@ pub(super) fn destination(site: &str, p: Ink) -> Div {
 }
 
 const WAIT_SESSION: &str = "正在等待 Windows 会话服务。恢复后即可连接和上报。";
-const INVALID_SERVER: &str =
+pub(super) const INVALID_SERVER: &str =
     "请输入完整的服务器地址，例如 https://status.example.com，不含页面路径。";
 
 impl Desktop {

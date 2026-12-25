@@ -47,7 +47,13 @@ pub fn watch_account(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
     let Ok(mut slot) = REQUEST.lock() else {
         return false;
     };
-    if slot.closing || generation() != epoch || slot.account.upgrade().is_some_and(|s| !s.load(Ordering::Acquire)) {
+    if slot.closing
+        || generation() != epoch
+        || slot
+            .account
+            .upgrade()
+            .is_some_and(|s| !s.load(Ordering::Acquire))
+    {
         return false;
     }
     slot.account = Arc::downgrade(stop);

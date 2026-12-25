@@ -26,6 +26,11 @@ pub enum Action {
         password: Zeroizing<String>,
         remember: bool,
     },
+    Register {
+        site: String,
+        name: Zeroizing<String>,
+        password: Zeroizing<String>,
+    },
     Profile,
     Refresh,
     Password {
@@ -39,6 +44,7 @@ pub enum Action {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Job {
     Read,
+    Register,
     Remote(Operation),
     Remove,
 }
@@ -48,6 +54,7 @@ impl Action {
         Job::Remote(match self {
             Self::Read => return Job::Read,
             Self::Login { .. } => Operation::Login,
+            Self::Register { .. } => return Job::Register,
             Self::Profile => Operation::Me,
             Self::Refresh => Operation::Refresh,
             Self::Password { .. } => Operation::Password,
@@ -218,7 +225,12 @@ impl Account {
             self.state = state.0;
             return Err("未能开始操作，请重试。");
         }
-        self.pending = Some(Pending { job, stop, epoch, rx });
+        self.pending = Some(Pending {
+            job,
+            stop,
+            epoch,
+            rx,
+        });
         self.message = None;
         Ok(())
     }

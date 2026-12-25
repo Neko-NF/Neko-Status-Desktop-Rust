@@ -2,7 +2,7 @@ use super::*;
 
 impl Desktop {
     // Preserve the hit targets of Edit and Cancel as a wait expires.
-    pub(super) fn submit_when_ready(
+    pub(crate) fn submit_when_ready(
         &self,
         id: Intent,
         label: &'static str,
@@ -110,7 +110,7 @@ impl Desktop {
                 .child(option(KeyMethod, "设备密钥", method == Some(Method::Key)))
                 .child(option(
                     LoginMethod,
-                    "账号登录",
+                    "登录并配对",
                     method == Some(Method::Login),
                 ))
                 .child(option(
@@ -420,7 +420,7 @@ impl Desktop {
                 let verify = if preview {
                     "模拟验证"
                 } else if user.is_some() {
-                    "登录并验证"
+                    "登录并配对"
                 } else {
                     "验证设备密钥"
                 };

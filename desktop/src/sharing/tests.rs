@@ -302,7 +302,7 @@ fn tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant() {
     // other tests, rather than add a reset switch to the application.
     const CHILD: &str = "NEKO_TEST_TRAY_EXIT";
     let Ok(case) = std::env::var(CHILD) else {
-        for case in ["active", "interrupted", "unrelated", "paused"] {
+        for case in ["active", "interrupted", "unrelated", "paused", "locked"] {
             let status = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "sharing::tests::tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant"])
                 .env(CHILD, case)
@@ -337,6 +337,16 @@ fn tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant() {
     *TRAY.lock().unwrap() = Arc::downgrade(&grant);
     assert!(guard::watch(&grant.stop, grant.epoch));
     let other = Arc::new(AtomicBool::new(false));
+    let account_stop = Arc::new(AtomicBool::new(false));
+    assert!(guard::watch_account(&account_stop, grant.epoch));
+    assert!(!guard::watch_account(&other, grant.epoch));
+    if case == "locked" {
+        guard::interrupt();
+        assert!(grant.stop.load(Ordering::Acquire));
+        assert!(account_stop.load(Ordering::Acquire));
+        assert!(!guard::watch_account(&other, grant.epoch));
+        return;
+    }
     if case == "paused" {
         state.pause();
     } else if case == "unrelated" {
@@ -346,6 +356,8 @@ fn tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant() {
     // No UI receiver has run yet.
     let wait = begin_tray_exit();
     assert!(guard::closing());
+    assert!(account_stop.load(Ordering::Acquire));
+    assert!(!guard::watch_account(&other, grant.epoch));
     assert!(grant.stop.load(Ordering::Acquire));
     assert!(!state.active());
     assert!(state.snapshot().receipt.contains("结果未知"));

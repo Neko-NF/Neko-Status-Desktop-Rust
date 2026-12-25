@@ -1,0 +1,265 @@
+//! Account navigation and the lifetime of edit fields. Leaving the foreground
+//! drops the draft. Only the resident knows about access and renewal tokens.
+use super::*;
+use crate::{
+    account::{self, Action, Job, Message, Status},
+    desktop_guard as guard,
+    protocol::account::Operation,
+};
+mod editor;
+mod view;
+use editor::{Editor, Mode};
+
+#[derive(Default)]
+pub(super) struct Panel {
+    editor: Option<Editor>,
+    confirm: Option<(Intent, Instant)>,
+    site: String,
+    warning: Option<&'static str>,
+    task: Option<Task<()>>,
+    epoch: u64,
+    waiting: bool,
+}
+
+impl Panel {
+    pub fn editing(&self) -> bool {
+        self.confirm.is_some()
+            || self.waiting
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.mode != Mode::Address)
+    }
+
+    pub fn scroll_step(&self) -> usize {
+        if let Some(editor) = &self.editor {
+            1 + editor.mode as usize
+        } else if self.confirm.is_some() {
+            5
+        } else if self.waiting {
+            6
+        } else {
+            0
+        }
+    }
+
+    fn edit(&mut self, mode: Mode, w: &mut Window, cx: &mut Context<Desktop>) {
+        let value = if mode == Mode::Address {
+            self.site.clone()
+        } else {
+            String::new()
+        };
+        self.editor = Some(Editor::new(mode, value, w, cx));
+        self.warning = None;
+        self.confirm = None;
+    }
+}
+
+impl Desktop {
+    fn account_preview(&self) -> bool {
+        self.host.borrow().preview() || self.rehearse || !self.persist
+    }
+
+    pub(super) fn close_account(&mut self, cx: &mut Context<Self>) {
+        self.host.borrow().account.cancel();
+        self.user = Panel::default();
+        cx.notify();
+    }
+
+    pub(super) fn open_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !w.is_visible() || !w.is_window_active() || self.ask_close {
+            return;
+        }
+        if self.page == Page::Overview {
+            self.return_focus = Home
+        }
+        self.page = Page::Account;
+        self.user = Panel {
+            epoch: guard::generation(),
+            site: self.host.borrow().origin().unwrap_or_default().to_owned(),
+            ..Default::default()
+        };
+        self.keys[AccountPage as usize].focus(w, cx);
+        self.user.task = Some(cx.spawn_in(w, async move |weak, cx| {
+            let mut delay = 100;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                if !weak
+                    .update_in(cx, |s, w, cx| {
+                        if s.page != Page::Account
+                            || !w.is_window_active()
+                            || !w.is_visible()
+                            || s.user.epoch != guard::generation()
+                        {
+                            s.close_account(cx);
+                            return false;
+                        }
+                        let finished = s.host.borrow_mut().account.poll();
+                        if finished {
+                            s.after_account(w, cx);
+                        }
+                        delay = if s.user.waiting
+                            || s.user.confirm.is_some_and(|(_, when)| {
+                                when.elapsed() < Duration::from_millis(700)
+                            }) {
+                            100
+                        } else {
+                            1000
+                        };
+                        if !s.user.waiting {
+                            cx.notify()
+                        }
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        }));
+        self.host.borrow_mut().account.poll();
+        let preview = self.account_preview();
+        let check = {
+            let host = self.host.borrow();
+            matches!(host.account.status(), Status::Unopened) && host.account.message.is_none()
+        };
+        if !preview && check {
+            self.run_account(Action::Read, w, cx);
+        } else {
+            self.after_account(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn after_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let preview = self.account_preview();
+        let host = self.host.borrow();
+        self.user.warning = None;
+        self.user.waiting = host.account.busy();
+        if preview || matches!(host.account.status(), Status::Empty) {
+            let mode = if self.user.site.is_empty() {
+                Mode::Address
+            } else {
+                Mode::Login
+            };
+            self.user.edit(mode, w, cx);
+        } else if self.user.waiting {
+            self.keys[CancelAccount as usize].focus(w, cx);
+        } else {
+            self.keys[AccountPage as usize].focus(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn run_account(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.account_preview() {
+            return;
+        }
+        self.user.warning = None;
+        self.user.confirm = None;
+        self.user.editor = None;
+        let window = guard::Foreground::read(w);
+        let result = self.host.borrow_mut().account.start(action, window);
+        match result {
+            Ok(()) => {
+                self.user.waiting = true;
+                self.keys[CancelAccount as usize].focus(w, cx);
+            }
+            Err(e) => {
+                self.after_account(w, cx);
+                self.user.warning = Some(e);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn account_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Account
+            || self.ask_close
+            || !w.is_visible()
+            || !w.is_window_active()
+            || self.user.task.is_none()
+        {
+            return;
+        }
+        if self.user.epoch != guard::generation() {
+            self.close_account(cx);
+            return;
+        }
+        if self.host.borrow().account.busy() {
+            if id == CancelAccount {
+                self.host.borrow().account.cancel();
+                self.user.warning = Some("正在停止。已提交的请求可能已生效。");
+                cx.notify();
+            }
+            return;
+        }
+        let preview = self.account_preview();
+        let editor = self.user.editor.as_mut();
+        self.user.warning = None;
+        match id {
+            CheckAccount if !preview => self.run_account(Action::Read, w, cx),
+            EnterServer => {
+                if let Some(site) = editor.and_then(|e| e.target(w, cx)) {
+                    self.user.site = site;
+                    self.host.borrow_mut().account.message = None;
+                    self.user.edit(Mode::Login, w, cx);
+                }
+            }
+            AccountLogin | AccountRegister | AccountAddress if editor.is_some() => {
+                let mode = match id {
+                    AccountLogin => Mode::Login,
+                    AccountRegister => Mode::Register,
+                    _ => Mode::Address,
+                };
+                if editor.is_some_and(|e| e.mode == mode || e.mode == Mode::Password) {
+                    return;
+                }
+                self.host.borrow_mut().account.message = None;
+                self.user.edit(mode, w, cx);
+            }
+            SubmitAccount if !preview => {
+                if let Some(action) = editor.and_then(|e| e.submit(&self.user.site, w, cx)) {
+                    self.run_account(action, w, cx);
+                }
+            }
+            ChangePassword if !preview => {
+                self.host.borrow_mut().account.message = None;
+                self.user.edit(Mode::Password, w, cx);
+            }
+            RefreshProfile if !preview => self.run_account(Action::Profile, w, cx),
+            RenewLogin | SignOut | RemoveLogin if !preview => {
+                self.user.confirm = Some((id, Instant::now()));
+                self.keys[CancelAccount as usize].focus(w, cx);
+            }
+            ConfirmAccount if !preview => {
+                let Some((choice, at)) = self.user.confirm else {
+                    return;
+                };
+                if at.elapsed() < Duration::from_millis(600) {
+                    return;
+                }
+                let action = match choice {
+                    RenewLogin => Action::Refresh,
+                    SignOut => Action::Logout,
+                    RemoveLogin => Action::Remove,
+                    _ => return,
+                };
+                self.run_account(action, w, cx);
+            }
+            CancelAccount => {
+                if editor.is_some_and(|e| matches!(e.mode, Mode::Login | Mode::Register)) {
+                    self.user.edit(Mode::Address, w, cx);
+                } else {
+                    self.user.confirm = None;
+                    self.user.editor = None;
+                    self.keys[AccountPage as usize].focus(w, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+}
