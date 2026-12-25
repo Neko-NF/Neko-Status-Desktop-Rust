@@ -1,0 +1,244 @@
+//! User-initiated account operations are independent of pairing and reporting.
+//! The resident owns one identity. A worker borrows it by move, so a refresh
+//! credential can never be offered to two concurrent operations.
+use crate::{
+    desktop_guard::{self as guard, Foreground},
+    protocol::account::{Access, Operation, Profile, Renewal},
+    vault::account::AccountVault,
+};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use zeroize::Zeroizing;
+
+mod session;
+
+pub enum Action {
+    Read,
+    Login {
+        site: String,
+        name: Zeroizing<String>,
+        password: Zeroizing<String>,
+        remember: bool,
+    },
+    Profile,
+    Refresh,
+    Password {
+        current: Zeroizing<String>,
+        next: Zeroizing<String>,
+    },
+    Logout,
+    Remove,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    Read,
+    Remote(Operation),
+    Remove,
+}
+
+impl Action {
+    fn job(&self) -> Job {
+        Job::Remote(match self {
+            Self::Read => return Job::Read,
+            Self::Login { .. } => Operation::Login,
+            Self::Profile => Operation::Me,
+            Self::Refresh => Operation::Refresh,
+            Self::Password { .. } => Operation::Password,
+            Self::Logout => Operation::Logout,
+            Self::Remove => return Job::Remove,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Message {
+    Done(&'static str),
+    Problem(&'static str),
+}
+
+enum Material {
+    Saved(AccountVault),
+    Temporary(Renewal),
+}
+
+struct Member {
+    origin: String,
+    uid: i32,
+    renewal_until: i64,
+    material: Material,
+    profile: Option<Profile>,
+    access: Option<Access>,
+    check_password: bool,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Unopened,
+    Locked,
+    Empty(AccountVault),
+    Known(Box<Member>),
+}
+
+pub struct Identity<'a> {
+    pub site: &'a str,
+    pub uid: i32,
+    pub saved: bool,
+    pub profile: Option<&'a Profile>,
+    pub expires: Option<i64>,
+    pub renewal_until: i64,
+    pub check_password: bool,
+}
+
+pub enum Status<'a> {
+    Pending(Job),
+    Unopened,
+    Locked,
+    Empty,
+    Known(Identity<'a>),
+}
+
+struct Permit {
+    stop: Arc<AtomicBool>,
+    epoch: u64,
+    window: Foreground,
+    clock: Instant,
+    wall: SystemTime,
+}
+
+impl Permit {
+    fn valid(&self) -> bool {
+        const LIMIT: Duration = Duration::from_secs(45);
+        !self.stop.load(Ordering::Acquire)
+            && self.clock.elapsed() < LIMIT
+            && self.wall.elapsed().is_ok_and(|age| age < LIMIT)
+            && self.epoch == guard::generation()
+            && self.window.valid()
+    }
+}
+
+struct Pending {
+    job: Job,
+    stop: Arc<AtomicBool>,
+    epoch: u64,
+    rx: Receiver<Outcome>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+struct Outcome {
+    state: State,
+    message: Option<Message>,
+    // A newly issued session is only published while the original UI is live.
+    fresh: bool,
+}
+
+#[derive(Default)]
+pub struct Account {
+    state: State,
+    pending: Option<Pending>,
+    pub message: Option<Message>,
+}
+
+pub fn now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+impl Account {
+    pub fn status(&self) -> Status<'_> {
+        if let Some(p) = &self.pending {
+            return Status::Pending(p.job);
+        }
+        match &self.state {
+            State::Unopened => Status::Unopened,
+            State::Locked => Status::Locked,
+            State::Empty(_) => Status::Empty,
+            State::Known(m) => Status::Known(Identity {
+                site: &m.origin,
+                uid: m.uid,
+                saved: matches!(m.material, Material::Saved(_)),
+                profile: m.profile.as_ref(),
+                expires: m.access.as_ref().map(Access::expires),
+                renewal_until: m.renewal_until,
+                check_password: m.check_password,
+            }),
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn cancel(&self) {
+        if let Some(p) = &self.pending {
+            p.stop.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn start(&mut self, action: Action, window: Foreground) -> Result<(), &'static str> {
+        if self.busy() {
+            return Err("上一次操作尚未结束。");
+        }
+        let job = action.job();
+        let epoch = guard::generation();
+        let stop = Arc::new(AtomicBool::new(false));
+        if !window.valid() || !guard::watch_account(&stop, epoch) {
+            return Err("请在桌面解锁后重试。");
+        }
+        let permit = Permit {
+            stop: stop.clone(),
+            epoch,
+            window,
+            clock: Instant::now(),
+            wall: SystemTime::now(),
+        };
+        // Hand over the identity only after the thread exists.
+        let (give, take) = mpsc::channel::<State>();
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("neko-account".into())
+            .spawn(move || {
+                if let Ok(state) = take.recv() {
+                    let _ = tx.send(state.run(action, &permit));
+                }
+            })
+            .map_err(|_| "无法开始账号操作，请稍后重试。")?;
+        if let Err(state) = give.send(std::mem::take(&mut self.state)) {
+            self.state = state.0;
+            return Err("未能开始操作，请重试。");
+        }
+        self.pending = Some(Pending { job, stop, epoch, rx });
+        self.message = None;
+        Ok(())
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let Some(p) = &self.pending else { return false };
+        let result = match p.rx.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Outcome::interrupted(p.job),
+            Ok(result) => result,
+        };
+        let late = p.stop.load(Ordering::Acquire) || p.epoch != guard::generation();
+        let result = if result.fresh && late {
+            Outcome::interrupted(p.job)
+        } else {
+            result
+        };
+        self.pending = None;
+        self.state = result.state;
+        self.message = result.message;
+        true
+    }
+}

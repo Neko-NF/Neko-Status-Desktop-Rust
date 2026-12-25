@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! GPUI only owns the visible surface. The Windows resident owns live samples.
+mod account;
+mod account_view;
 mod background;
 mod chart;
 mod conflict;

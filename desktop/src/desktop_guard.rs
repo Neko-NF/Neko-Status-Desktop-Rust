@@ -8,11 +8,13 @@ use std::sync::{
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 struct Gate {
     current: Weak<AtomicBool>,
+    account: Weak<AtomicBool>,
     closing: bool,
 }
 
 static REQUEST: Mutex<Gate> = Mutex::new(Gate {
     current: Weak::new(),
+    account: Weak::new(),
     closing: false,
 });
 
@@ -32,11 +34,24 @@ pub fn registered(available: bool) {
 #[cfg(any(windows, test))]
 pub fn interrupt() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
-    if let Ok(slot) = REQUEST.lock()
-        && let Some(stop) = slot.current.upgrade()
-    {
-        stop.store(true, Ordering::Release);
+    let slot = REQUEST.lock().unwrap_or_else(|p| p.into_inner());
+    for request in [&slot.current, &slot.account] {
+        if let Some(stop) = request.upgrade() {
+            stop.store(true, Ordering::Release);
+        }
     }
+}
+
+// Do not replace the active sharing token while managing a login.
+pub fn watch_account(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
+    let Ok(mut slot) = REQUEST.lock() else {
+        return false;
+    };
+    if slot.closing || generation() != epoch || slot.account.upgrade().is_some_and(|s| !s.load(Ordering::Acquire)) {
+        return false;
+    }
+    slot.account = Arc::downgrade(stop);
+    true
 }
 
 pub fn watch(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
@@ -62,6 +77,9 @@ pub fn close_for_tray_exit(exit: &Arc<AtomicBool>) -> Option<Arc<AtomicBool>> {
         return None;
     }
     slot.closing = true;
+    if let Some(stop) = slot.account.upgrade() {
+        stop.store(true, Ordering::Release);
+    }
     let previous = slot.current.upgrade();
     slot.current = Arc::downgrade(exit);
     previous.filter(|token| !token.swap(true, Ordering::AcqRel) && !REQUEST.is_poisoned())
