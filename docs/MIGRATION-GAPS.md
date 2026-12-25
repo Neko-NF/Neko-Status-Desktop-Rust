@@ -8,6 +8,7 @@
 |---|---|---|
 |02、17|S health 仅存活，health/ready 还查数据库。旧版任意 HTTP 及写入式探测会误导。|用户发起无凭据 GET，只认 HTTP 200、成功信封、status 和 database 均 ready。原服务已回读。登录前测试不切换账号或配对。体检默认本机，旧版冲突另从进程与启动项确认。等候本地读取最多 8 秒，旧调用返回前不叠加任务。摘要仅复制固定检查项与结果。Windows 复验 404、HTML、503、Retry-After、取消、改址。探测不能代表已配对。单独核对同时上报与暂停、剪贴板被占用、锁屏检测和旧版冲突变化。|
 |02、05、37|常用服务器及启动授权菜单等待 WinCred 时可暂停和退出。停止等待不保证撤销已提交写入，结果不明必须重读。|实测 Windows 跨会话替换、服务阻塞和恢复。冷启首次读取、主动保存、清除和部分设备复核仍可能同步等待。撤销必须先停发，不让迟到回包重新授权。|
+|16、21|settings-v1 的 layout 和 reopen 只存枚举，默认值省略。旧 Rust 遇到新字段会拒绝读取。Windows 同用户写入互斥，保留原有版本和落盘检查。|降级前保留完整备份，undo 也可能含新字段。多会话、崩溃、磁盘空间、并发外部改写与托盘恢复待实测。旧进程和外部编辑器不受本次互斥保护。|
 |02|旧版在本地、正式地址间切换。明确记住的地址与凭据分开保存在当前 Windows 用户的 servers-v1。|[CREDENTIALW](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw) 的 2560 字节上限内存 8 条，每条至多 255 字节。校验后选取，更新前核对版本、更新后回读。跨会话变化应重读，损坏须另行确认清理。编辑列表不改已登录或已配对的服务器。|
 |03、04|S auth/register 成功已创建桌面会话，重名 409。auth/login 可带 256×256 PNG 头像，统一 96 KiB 上限可能误拒。lib/desktop-auth.ts 对刷新令牌和 clientInstanceId 绑定并轮换。|注册需主动确认，超时不自动重发。登录和注册成功回复单设 512 KiB 上限。已隔离实测注册、注销、另行登录换钥与重名。独立登录后可主动刷新、续期与改密。续期先移除旧记录，丢回执要重新登录。仅本机退出不请求服务器。待实测锁屏、重启、离线、换服与 WinCred 故障。刷新令牌只能轮换一次，注销刷新会话不能证明已有访问令牌立刻失效。|
 |04|S auth/profile 更新指定字段，空串清除邮箱或头像，重名与重复邮箱分别 409。auth/me 回读同一 UID。没有原子条件写。|仅发送变动字段。提交前核对待替换字段，变更先刷新。若两端对同一字段有不同修改，逐项核对已保存与草稿内容。写入和回读都匹配才确认，失联不重发。核对后到写入前另一端仍可并发修改。上传不含原图、路径及元数据。只粘贴图像，遇剪贴板变动、超时或不支持的格式要重选。外链和不兼容图片仅提示已设置。移除后服务器公开缓存仍可能保留。|
@@ -50,7 +51,7 @@
 | `enable2FA` false、`authPromptDismissed` false | `migration` 为 null/imported/dismissed、`version` 为 1 | 独立语义。v1 2FA 开关仅见配置和 UI，不能当认证凭据或安全证据。旧引导和迁移状态不决定 Rust 是否导入，v2 版本须显式校验。 |
 | `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。默认登录后留在托盘。本人单独启用 37 后显示窗口，前台 15 秒可取消。旧延时不带入，绝不隐藏倒计时。 |
 | 37 启动后上报 | 没有可继承的许可 | 仅在本用户本机主动选择。15、30、60 分钟。Windows 凭据中的启动选择及 HKCU 中的独立确认值均须与设备配对、程序副本和设置一致。账号会话不能授权设备。删除、导入、还原和缩小范围先撤销，失败要重新核对。 |
-| `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。恢复仅映射存在的页面。旧卡片坐标、折叠标志不适配新界面。 |
+| `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。仅布尔 true 恢复，page-device-status 对应网络与系统信息，mainDashboardArea 对应概览，其他回到概览。false 关闭，单独 lastPage 不开启。旧卡片坐标和折叠标志不适配。 |
 | `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | 未承接。先尊重关闭和勿扰，不改全局专注设置。启用后验证真实通知、去重、权限失败、托盘退路和重启。 |
 | `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |
 | `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | 未承接。保留关停意愿，启用后台联网、下载或非稳定渠道需明确选择并对新发布源复核。 |
