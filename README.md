@@ -33,7 +33,7 @@ $exe = ".\target\x86_64-pc-windows-msvc\release\neko-status.exe"
 & $exe
 ```
 
-遇到 `link.exe` 缺失时检查 C++ 组件和 SDK。上面的窗口子系统不打印控制台输出。在 Linux 可用 `cargo test --locked` 检查采样模型，运行桌面版需要 Windows。提交贡献前请读 [CONTRIBUTING](CONTRIBUTING.md) 和 [UI 标准](docs/UI-QUALITY.md)。
+在仓库根目录运行 Cargo，让 [.cargo/config.toml](.cargo/config.toml) 对 x64 MSVC 生效。开发 ZIP 从 v0.1.0-dev.2 起静态链接 C 运行库，CI 用 dumpbin 检查 EXE 的导入表。遇到 `link.exe` 缺失时检查 C++ 组件和 SDK。上面的窗口子系统不打印控制台输出。在 Linux 可用 `cargo test --locked` 检查采样模型，运行桌面版需要 Windows。提交贡献前请读 [CONTRIBUTING](CONTRIBUTING.md) 和 [UI 标准](docs/UI-QUALITY.md)。
 
 - [主窗、按钮和快捷键](src/win/view.rs) 与 [图表](src/win/view/dashboard.rs) 只消费本机快照。[宿主](src/win/mod.rs) 接收计时器和系统事件。[托盘](src/win/tray.rs) 负责单个菜单和通知图标。
 - [采样规则](src/monitor.rs) 与 [系统读数](src/win/sensors.rs) 分离。CPU 用相邻两次总时间差扣除空闲时间，跨 15 秒或计数不连续时留空。内存是物理总量减可用量。没有协议实现，未来约束见[协议手册](handbook/02-protocol.md)。
