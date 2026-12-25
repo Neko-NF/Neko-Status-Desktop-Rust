@@ -420,7 +420,7 @@ impl Desktop {
         let narrow = width < 560.;
         let hero_h = if narrow {
             76.
-        } else if height < 510. {
+        } else if height < 510. || width < 640. || self.scheme == Scheme::Contrast {
             // Protect the graph when snapped to half a laptop screen.
             86.
         } else {
