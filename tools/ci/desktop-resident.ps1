@@ -1,9 +1,21 @@
 #requires -Version 7.0
 # Never start the live host or examine a user's windows. No desktop captures.
-param([Parameter(Mandatory)][string]$Exe)
+# -IsolatedShell requires an unattended, clean Windows desktop with Explorer.
+# It removes only the new demo's notification icon and opens its native popup.
+param(
+    [Parameter(Mandatory)][string]$Exe,
+    [switch]$IsolatedShell = ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted')
+)
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Run the resident probe on Windows.' }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
+if ($IsolatedShell) {
+    $binary = Get-Item -LiteralPath $Exe
+    if ($binary -isnot [IO.FileInfo] -or $binary.Name -ine 'neko-desktop.exe' -or
+        ($binary.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Select the trusted GPUI binary neko-desktop.exe for isolated shell tests.'
+    }
+}
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -17,7 +29,69 @@ public static class NekoResidentProbe {
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int cmd);
-    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr window, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern uint RegisterWindowMessage(string message);
+
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    private struct NotifyIconData {
+        public uint size;
+        public IntPtr window;
+        public uint id, flags, callback;
+        public IntPtr icon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] public string tip;
+        public uint state, mask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=256)] public string info;
+        public uint version;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=64)] public string title;
+        public uint infoFlags;
+        public Guid guid;
+        public IntPtr balloonIcon;
+    }
+    [DllImport("shell32.dll")] private static extern bool Shell_NotifyIconW(uint op, ref NotifyIconData data);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo {
+        public uint size, flags;
+        public IntPtr active, focus, capture, menuOwner, moveSize, caret;
+        public int left, top, right, bottom;
+    }
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+
+    private static uint DemoThread(System.Diagnostics.Process app, IntPtr sink) {
+        uint pid;
+        uint thread = GetWindowThreadProcessId(sink, out pid);
+        if (thread == 0 || pid != app.Id || app.HasExited || Host("NekoDesktop.Demo.v1") != sink)
+            throw new InvalidOperationException("The owned synthetic host was lost.");
+        return thread;
+    }
+    public static void Escape(System.Diagnostics.Process app, IntPtr sink, IntPtr window) {
+        DemoThread(app, sink);
+        uint pid;
+        app.Refresh();
+        if (window == IntPtr.Zero || window != app.MainWindowHandle ||
+            GetWindowThreadProcessId(window, out pid) == 0 || pid != app.Id || app.HasExited ||
+            !PostMessageW(window, 0x100, (IntPtr)0x1b, (IntPtr)0x00010001))
+            throw new InvalidOperationException("Could not post Escape to the demo window.");
+    }
+    public static void RemoveIcon(System.Diagnostics.Process app, IntPtr sink) {
+        // The app uses (hWnd, uID=1), never NIF_GUID. Leave its cached state
+        // unchanged so a real failed NIM_MODIFY must trigger fallback.
+        var data = new NotifyIconData { size = (uint)Marshal.SizeOf<NotifyIconData>(), window = sink, id = 1 };
+        DemoThread(app, sink);
+        if (!Shell_NotifyIconW(2, ref data)) throw new InvalidOperationException("Demo NIM_DELETE failed.");
+    }
+    public static bool MenuActive(System.Diagnostics.Process app, IntPtr sink) {
+        var info = new GuiThreadInfo { size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        uint thread = DemoThread(app, sink);
+        return GetGUIThreadInfo(thread, ref info) && (info.flags & 4) != 0 && info.menuOwner == sink;
+    }
+    public static void Post(System.Diagnostics.Process app, IntPtr sink, uint msg, int wp, int lp) {
+        DemoThread(app, sink);
+        if (msg == 0x100 && !MenuActive(app, sink))
+            throw new InvalidOperationException("Demo menu lost before selection.");
+        if (!PostMessageW(sink, msg, (IntPtr)wp, (IntPtr)lp))
+            throw new InvalidOperationException("Failed to post to the owned demo host.");
+    }
 }
 '@
 
@@ -40,7 +114,10 @@ function Get-DemoWindow($App) {
     throw 'Resident did not present its synthetic window.'
 }
 
-function Invoke-SecondLaunch($Options) {
+function Invoke-SecondLaunch($Options, $App, [IntPtr]$Sink) {
+    if (!(Test-Owner $App $Sink) -or [NekoResidentProbe]::Host('NekoDesktop.Demo.v1') -ne $Sink) {
+        throw 'Original demo host lost before second launch.'
+    }
     $second = Start-Process -FilePath $Exe -ArgumentList $Options -PassThru
     try {
         if (!$second.WaitForExit(6000) -or $second.ExitCode -ne 0) {
@@ -52,8 +129,78 @@ function Invoke-SecondLaunch($Options) {
     }
 }
 
-function Test-Resident([bool]$Disabled) {
+function Wait-TrayState($App, [IntPtr]$Sink, [string]$State) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (!(Test-Owner $App $Sink)) { throw "Demo host lost waiting for $State." }
+        if ([NekoResidentProbe]::FindWindow('NekoDesktop.Demo.v1',"Neko.Demo.$State") -eq $Sink) { return }
+        Start-Sleep -Milliseconds 50
+    } while ($timer.Elapsed.TotalSeconds -lt 8)
+    throw "Timed out waiting for $State on the original demo host."
+}
+
+function Assert-Hidden($App, [IntPtr]$Window) {
+    if ($App.WaitForExit(2500)) { throw 'Registered tray process exited with its window.' }
+    $App.Refresh()
+    if ([NekoResidentProbe]::IsWindow($Window) -or $App.MainWindowHandle -ne [IntPtr]::Zero) {
+        throw 'Closed GPUI window was retained or replaced.'
+    }
+}
+
+function Test-TrayRecovery($App, [IntPtr]$Sink) {
+    Wait-TrayState $App $Sink Tray
+    [NekoResidentProbe]::RemoveIcon($App, $Sink)
+    [NekoResidentProbe]::Post($App, $Sink, 0x8006, 0, 0) # resident::REFRESH
+    Wait-TrayState $App $Sink Fallback
+    $fallback = Get-DemoWindow $App
+    Write-Host 'Real demo icon loss restored a visible window.'
+
+    # Exercise the normal restart handler on this demo only. Never broadcast
+    # or terminate Explorer. The tray was demonstrably absent before restore.
+    $created = [NekoResidentProbe]::RegisterWindowMessage('TaskbarCreated')
+    if (!$created) { throw 'Could not register TaskbarCreated.' }
+    [NekoResidentProbe]::Post($App, $Sink, $created, 0, 0)
+    Wait-TrayState $App $Sink Tray
+    if ((Get-DemoWindow $App) -ne $fallback) {
+        throw 'Restored tray did not keep the fallback window until close.'
+    }
+    # Allow the GPUI thread to consume the re-registration event before Esc.
+    Start-Sleep -Milliseconds 650
+    [NekoResidentProbe]::Escape($App, $Sink, $fallback)
+    Assert-Hidden $App $fallback
+    Write-Host 'Targeted TaskbarCreated re-registered the icon. Escape released the window.'
+
+    # V4 callback: uID=1 in the high word, NIN_KEYSELECT or WM_CONTEXTMENU
+    # in the low word. Exercise tray::event instead of the second-launch command.
+    [NekoResidentProbe]::Post($App, $Sink, 0x8028, 0, 0x10401)
+    $reopened = Get-DemoWindow $App
+    Wait-TrayState $App $Sink Tray
+    Write-Host 'Synthetic NIN_KEYSELECT reopened the same resident.'
+
+    [NekoResidentProbe]::Post($App, $Sink, 0x8028, 0x00400040, 0x1007b)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (![NekoResidentProbe]::MenuActive($App, $Sink)) {
+        if ($timer.Elapsed.TotalSeconds -gt 5) { throw 'Native popup not active on demo thread.' }
+        Start-Sleep -Milliseconds 25
+    }
+    # TrackPopupMenu returns the selected command synchronously. Queue End and
+    # Enter only on the checked menu owner, never send system-wide input.
+    [NekoResidentProbe]::Post($App, $Sink, 0x100, 0x23, 0x014f0001)
+    [NekoResidentProbe]::Post($App, $Sink, 0x100, 0x0d, 0x001c0001)
+    if (!$App.WaitForExit(8000) -or $App.ExitCode -ne 0 -or
+        [NekoResidentProbe]::IsWindow($Sink) -or [NekoResidentProbe]::IsWindow($reopened)) {
+        throw 'Selecting Exit in the native popup did not shut down the demo cleanly.'
+    }
+    Write-Host 'Owned demo popup selection and normal exit passed.'
+}
+
+function Test-Resident([bool]$Disabled, [bool]$Recovery = $false) {
     $cls = 'NekoDesktop.Demo.v1'
+    [Threading.Mutex]$existing = $null
+    if ([Threading.Mutex]::TryOpenExisting("Local\$cls", [ref]$existing)) {
+        $existing.Dispose()
+        throw 'A demo is already running. Use a clean test session.'
+    }
     if ([NekoResidentProbe]::Host($cls) -ne [IntPtr]::Zero) {
         throw 'A demo host already exists. Use a clean test session.'
     }
@@ -70,13 +217,14 @@ function Test-Resident([bool]$Disabled) {
             if ($timer.Elapsed.TotalSeconds -gt 5) { throw 'Could not minimize demo.' }
             Start-Sleep -Milliseconds 100
         }
-        Invoke-SecondLaunch $options
+        Invoke-SecondLaunch $options $app $sink
         if ((Get-DemoWindow $app) -ne $window) { throw 'Second launch replaced the window.' }
         $registered = [NekoResidentProbe]::FindWindow($cls,'Neko.Demo.Tray') -eq $sink
         if (!$registered -and [NekoResidentProbe]::FindWindow($cls,'Neko.Demo.Fallback') -ne $sink) {
             throw 'Cannot determine shell registration status.'
         }
         if ($Disabled -and $registered) { throw 'Unexpected tray registration.' }
+        if ($Recovery -and !$registered) { throw 'Isolated shell probe requires a usable tray.' }
         if (!(Test-Owner $app $window) -or !$app.CloseMainWindow()) { throw 'Close failed.' }
         if (!$registered) {
             if (!$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'No-tray exit failed.' }
@@ -84,13 +232,16 @@ function Test-Resident([bool]$Disabled) {
             else { Write-Warning 'Session has no usable tray. Only fallback behavior was exercised.' }
             return
         }
-        if ($app.WaitForExit(2500)) { throw 'Registered tray process exited with its window.' }
-        if ([NekoResidentProbe]::IsWindow($window)) { throw 'Closed GPUI window was retained.' }
-        Invoke-SecondLaunch $options
+        Assert-Hidden $app $window
+        if ($Recovery) {
+            Test-TrayRecovery $app $sink
+            return
+        }
+        Invoke-SecondLaunch $options $app $sink
         $reopened = Get-DemoWindow $app
-        if (!(Test-Owner $app $reopened) -or !(Test-Owner $app $sink) -or
-            ![NekoResidentProbe]::PostMessageW($sink,16,[IntPtr]::Zero,[IntPtr]::Zero) -or
-            !$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'Resident shutdown failed.' }
+        if (!(Test-Owner $app $reopened)) { throw 'Lost reopened demo window.' }
+        [NekoResidentProbe]::Post($app, $sink, 16, 0, 0) # WM_CLOSE
+        if (!$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'Resident shutdown failed.' }
         Write-Host 'Synthetic shell registration, close, HWND release, reopen and exit passed.'
     } finally {
         if (!$app.HasExited) { $app.Kill() }
@@ -100,3 +251,5 @@ function Test-Resident([bool]$Disabled) {
 
 Test-Resident $true
 Test-Resident $false
+if ($IsolatedShell) { Test-Resident $false $true }
+else { Write-Host 'Icon loss, re-registration and native menu selection require -IsolatedShell.' }

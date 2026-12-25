@@ -16,7 +16,9 @@
 - [附加分享与排除名单](../desktop/README.md#附加内容与排除名单) 在 Ctrl+2 里试用。选择设备状态后再独立开启标题、保护图，核对风险后开始模拟，双击撤回标题不会连带撤回保护图。核对名单可添加、移除和保留导入后的手工编辑。普通 Windows 在每轮验证后才尝试按授权读取，状态和图片回执分开。开发只用合成窗口和回环服务，真实桌面与服务验收仍未完成。
 
 - [PR #9](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/9) 已合入 2dd7e2c。[Windows 优化演练](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51813435237) 的评估包与内部演练包 EXE 相同，复核过 6 个文件、484 项依赖与 299 份文本。演练包不参与发布。另看[默认分支](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51815028475)真实结论。
-- [断网与最近报告](../desktop/README.md#断网与最近报告) 通过 Ctrl+2 体验。一般等待可提前重试，限流不能提前。历史仅保留内存中最近 12 条。已在 Linux 独立网络命名空间用原始 server-import 1d1303e、临时空库与合成身份走通账号换钥、设备配对、五轮不同范围、退出和库内副作用。凭据管理与桌面在 Windows 上单独验证，尚未把同一份 Windows 正式候选连接到受支持服务。
+- [PR #10](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/10) 已合入 e74ebb6。[Windows PR CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51815285043) 桌面 91 项通过。[断网与最近报告](../desktop/README.md#断网与最近报告) 通过 Ctrl+2 体验。一般等待可提前重试，限流不能提前。历史仅保留内存中最近 12 条。已在 Linux 独立网络命名空间用原始 server-import 1d1303e、临时空库与合成身份走通账号换钥、设备配对、五轮不同范围、退出和库内副作用。凭据管理与桌面在 Windows 上单独验证，尚未把同一份 Windows 正式候选连接到受支持服务。
+
+- 首页 Ctrl+Enter 进入配对或本轮核对。松开 Ctrl 后继续按回车也不应预选范围。Esc 逐层返回，首页再按时收起。按[Windows 隔离评估](../desktop/README.md#Windows-隔离评估)复测托盘图标丢失、定向 TaskbarCreated、键盘回调和菜单退出，核对同一 SHA 的工作流结果。该测试不会主动重启 Explorer。
 
 ## 验证与缺口
 
@@ -26,6 +28,6 @@ Linux X11 软件 Vulkan 运行真 GPUI，复看三布局、七套明暗主题、
 
 ## 从这里继续
 
-1. 先核对默认分支、在途 PR、CI、标签和发布。优先续接现有未完成的 PR，已合并则从最新默认分支另开。另一写入者活跃就跳过。唯一聊天计划已建立，首次真实定时写入仍待核实。Actions 管理和变量接口返回 403，不推断变量为空，不启用备用付费路线。
+1. 先核对默认分支、在途 PR、CI、标签和发布。优先续接现有未完成的 PR，已合并则从最新默认分支另开。另一写入者活跃就跳过。唯一聊天计划已建立，首次真实定时写入仍待核实。仓库方已建立 neko-release 环境，回读仅允许 handoff 分支，管理员不可绕过。Actions 变量接口返回 403，不推断变量为空，不启用备用付费路线。
 2. 复核 Windows 普通模式凭据、来源确认、重启不恢复授权、清除和断网。补 Explorer 重启、菜单退出、跨屏、资源与快捷面板。真实服务兼容只在获得许可的隔离环境验证。确认可靠性与成本前保留单入口退路。
 3. 按 [MISSION](MISSION.md) 继续 E 可选项隐私和 F 旧版兼容、回退核验、G 桌面验收、H 驻留测量、I 至 K 候选和发布。核对[受信验收来源与候选](AUTOMATION.md#3-可信验收适配器)，未接入独立实测报告时不可放行。核对许可、签名状态、回退、标签和附件二次下载。首个正式版核验完成才停止。
