@@ -46,6 +46,8 @@ struct Simulation {
 
 pub struct Device {
     pub revisions: crate::preferences::Revisions,
+    // Keep just a warning if the form is destroyed before the reply.
+    pub registration_pending: bool,
     vault: Option<Arc<Mutex<Vault>>>,
     sharing: crate::sharing::Sharing,
     rehearsal: Option<Simulation>,
@@ -151,6 +153,7 @@ impl Device {
             state,
             sharing: Default::default(),
             revisions: Default::default(),
+            registration_pending: false,
             rehearsal: None,
             limited_demo: crate::flag("--demo") && crate::flag("--demo-limited"),
             retry_demo: crate::flag("--demo")

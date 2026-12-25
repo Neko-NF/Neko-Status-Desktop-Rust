@@ -1,6 +1,44 @@
 use super::*;
 
 impl Desktop {
+    // Preserve the hit targets of Edit and Cancel as a wait expires.
+    pub(super) fn submit_when_ready(
+        &self,
+        id: Intent,
+        label: &'static str,
+        seconds: u64,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.ink;
+        row().w(px(116.)).h(px(36.)).flex_none().when_else(
+            seconds == 0,
+            |e| {
+                e.child(
+                    self.button(id, label, false, cx)
+                        .w_full()
+                        .justify_center()
+                        .child(label)
+                        .a11y_disabled(false),
+                )
+            },
+            |e| {
+                e.child(
+                    row()
+                        .id("auth-wait")
+                        .w_full()
+                        .h_full()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .bg(rgb(p.base))
+                        .role(Role::Button)
+                        .aria_label(format!("{label}，{seconds} 秒后可重试"))
+                        .child(text(format!("等待 {seconds} 秒"), 14., p.quiet))
+                        .a11y_disabled(true),
+                )
+            },
+        )
+    }
+
     pub(crate) fn device_panel(&self, mut panel: Div, w: &mut Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let host = self.host.borrow();
@@ -115,6 +153,8 @@ impl Desktop {
         }
         if let Some(error) = self.connect.error {
             panel = panel.child(text(error, 14., p.danger));
+        } else if matches!(self.connect.stage, Step::Closed) && host.registration_pending {
+            panel = panel.child(text(registration::UNKNOWN, 14., p.warning));
         }
         if let Some(site) = host.origin()
             && !matches!(self.connect.stage, Step::Consent { .. })
@@ -398,7 +438,7 @@ impl Desktop {
                         }
                     }));
                 let controls = actions()
-                    .when(*remaining == 0, |e| e.child(button(Verify, verify)))
+                    .child(self.submit_when_ready(Verify, verify, *remaining, cx))
                     .child(button(EditSite, "更改地址"))
                     .child(button(CancelDevice, "取消"));
                 panel
@@ -421,13 +461,6 @@ impl Desktop {
                     })
                     .child(note(details))
                     .child(destination(site, p))
-                    .when(*remaining > 0, |e| {
-                        e.child(text(
-                            format!("服务器要求等待，{remaining} 秒后可重试。"),
-                            14.,
-                            p.warning,
-                        ))
-                    })
                     .child(controls)
             }
             Step::Checking(op, seen, _) => panel

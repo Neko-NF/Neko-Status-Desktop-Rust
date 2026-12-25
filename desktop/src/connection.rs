@@ -245,7 +245,10 @@ impl Desktop {
                     .update_in(cx, |s, w, cx| {
                         if s.connect.poll() {
                             let focus = match s.connect.stage {
-                                Step::Registered(_) => Some(LoginExisting),
+                                Step::Registered(_) => {
+                                    s.host.borrow_mut().registration_pending = false;
+                                    Some(LoginExisting)
+                                }
                                 Step::Failed { .. } => Some(RetryPair),
                                 _ => None,
                             };
@@ -448,6 +451,7 @@ impl Desktop {
                 }
                 match draft.begin(epoch, w, cx) {
                     Ok(pending) => {
+                        self.host.borrow_mut().registration_pending = true;
                         self.connect.stage = Step::Submitting(pending);
                         focus = CancelDevice;
                     }
@@ -517,6 +521,7 @@ impl Desktop {
                     ),
                     _ => return,
                 };
+                self.host.borrow_mut().registration_pending = false;
                 let check = probe::Check::for_address(&value);
                 let address = field("https://", false, value, w, cx);
                 self.next_on_enter(&address, Continue, w, cx);

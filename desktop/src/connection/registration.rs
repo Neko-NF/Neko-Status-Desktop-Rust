@@ -237,29 +237,22 @@ impl Desktop {
         let notice = if preview {
             "演示模式下不会创建账号。"
         } else {
-            "将向此服务器发送用户名、密码、客户端标识和版本。注册后会尝试退出本次登录，不会配对设备。"
+            "将向下方服务器发送用户名、密码、客户端标识和版本。注册后会尝试退出登录，不会配对设备。"
         };
         let actions = row()
             .flex_wrap()
             .gap(px(8.))
-            .when(!preview && draft.remaining == 0, |e| {
-                e.child(action(SubmitRegistration, "确认注册"))
+            .when(!preview, |e| {
+                e.child(self.submit_when_ready(SubmitRegistration, "确认注册", draft.remaining, cx))
             })
             .child(action(EditSite, "更改地址"))
             .child(action(CancelDevice, "取消"));
         panel
-            .child(destination(&draft.site, p))
             .child(entry("用户名", Part::Name))
             .child(entry("密码", Part::Password))
             .child(entry("确认密码", Part::Confirm))
             .child(text(notice, 13., p.quiet))
-            .when(draft.remaining > 0, |e| {
-                e.child(text(
-                    format!("{} 秒后可再次注册。", draft.remaining),
-                    14.,
-                    p.warning,
-                ))
-            })
+            .child(destination(&draft.site, p))
             .child(actions)
     }
 

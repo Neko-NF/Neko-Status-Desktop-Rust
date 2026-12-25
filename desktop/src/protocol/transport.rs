@@ -233,6 +233,14 @@ impl Request<'_> {
             .enable_all()
             .build()
             .map_err(|_| Error::Network)?;
+        // If cancellation interrupts a slow 429 body, retain the wait
+        // already known from headers. Never keep the account or request.
+        let cooldown = match self {
+            Self::Login { .. } | Self::DeviceKey { .. } => Some(super::pairing_delay(true)),
+            Self::Register { .. } => Some(&super::REGISTRATION),
+            _ => None,
+        };
+        let mut observed = None;
         let result = runtime.block_on(async {
             let wait = if matches!(self, Self::Logout(_) | Self::Exit { .. }) {
                 CLOSE_WAIT
@@ -272,7 +280,7 @@ impl Request<'_> {
                 }
                 active(stop)?;
                 let response = client.execute(request).await.map_err(|_| Error::Network)?;
-                read(response, &url, kind).await
+                read(response, &url, kind, &mut observed).await
             });
             // Poll the SAME future across cancellation checks. Dropping it on
             // cancellation abandons the response, not any bytes already sent.
@@ -284,6 +292,12 @@ impl Request<'_> {
                 }
             }
         });
+        if matches!(result, Err(Error::Cancelled))
+            && let Some(delay) = observed
+            && let Some(cooldown) = cooldown
+        {
+            cooldown.update(target, Some(delay), std::time::Instant::now());
+        }
         // The OS may still be resolving a host. Don't wait for the DNS worker.
         runtime.shutdown_background();
         result
@@ -365,7 +379,12 @@ fn auth_delay(reply: &Reply) -> Option<u64> {
         .filter(|n| (1..=900).contains(n))
 }
 
-async fn read(response: reqwest::Response, url: &Url, kind: ResponseKind) -> Result<Reply, Error> {
+async fn read(
+    response: reqwest::Response,
+    url: &Url,
+    kind: ResponseKind,
+    observed: &mut Option<Error>,
+) -> Result<Reply, Error> {
     let status = response.status().as_u16();
     if response.url() != url || (300..400).contains(&status) {
         return Err(Error::Unconfirmed);
@@ -379,23 +398,22 @@ async fn read(response: reqwest::Response, url: &Url, kind: ResponseKind) -> Res
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| retry_after(v, SystemTime::now()));
-        if status == 429
-            && wait.is_none()
-            && matches!(kind, ResponseKind::Login | ResponseKind::Register)
-        {
-            let delay = timeout(Duration::from_millis(500), read_json(response, 4096))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .as_ref()
-                .and_then(auth_delay);
-            return Err(Error::Limited(delay.unwrap_or(60)));
+        if status != 429 {
+            let reason = Error::Unavailable(wait.unwrap_or(0));
+            *observed = Some(reason);
+            return Err(reason);
         }
-        return Err(if status == 429 {
-            Error::Limited(wait.unwrap_or(60))
-        } else {
-            Error::Unavailable(wait.unwrap_or(0))
-        });
+        let mut reason = Error::Limited(wait.unwrap_or(60));
+        *observed = Some(reason);
+        if wait.is_none()
+            && matches!(kind, ResponseKind::Login | ResponseKind::Register)
+            && let Ok(reply) = read_json(response, 4096).await
+            && let Some(seconds) = auth_delay(&reply)
+        {
+            reason = Error::Limited(seconds);
+            *observed = Some(reason);
+        }
+        return Err(reason);
     }
     let duplicate = kind == ResponseKind::Register && status == 409;
     if kind != ResponseKind::Standard && status != 200 && !duplicate {

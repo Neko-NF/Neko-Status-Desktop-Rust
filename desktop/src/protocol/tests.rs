@@ -605,6 +605,30 @@ fn key_validation_rejects_redirects_and_unbounded_bodies() {
 }
 
 #[test]
+fn delayed_limit_body_never_causes_an_early_login_retry() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| pair(&target, account(), &stop));
+        let (mut request, _) = fixture.receive("POST /api/auth/login", None);
+        let body = r#"{"success":false,"message":"尝试次数过多，请812秒后再试"}"#;
+        write!(request,"HTTP/1.1 429 Limit\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+        thread::sleep(Duration::from_millis(600));
+        request.write_all(body.as_bytes()).unwrap();
+        assert_eq!(worker.join().unwrap(), Err(Error::Limited(812)));
+    });
+    assert!(pairing_delay(true).seconds(&target) > 800);
+    assert_eq!(pairing_delay(false).seconds(&target), 0);
+    assert_eq!(REGISTRATION.seconds(&target), 0);
+    assert!(matches!(
+        pair(&target, account(), &stop),
+        Err(Error::Limited(_))
+    ));
+    assert!(fixture.idle());
+}
+
+#[test]
 fn cancel_while_waiting_drops_the_request_and_prevents_exchange() {
     let fixture = Fixture::new();
     let target = fixture.target();
