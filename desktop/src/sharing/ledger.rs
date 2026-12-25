@@ -352,6 +352,7 @@ impl Ledger {
         };
         let history: Vec<_> = self.history.iter().map(Receipt::display).collect();
         Snapshot {
+            has_session: !matches!(self.stage, Stage::Idle),
             active,
             start_issue: self.start_issue(),
             can_retry: active && matches!(self.stage, Stage::Waiting(_)),
@@ -362,7 +363,7 @@ impl Ledger {
             scope: self.grant.as_ref().map_or(Scope::default(), |g| g.scope),
             delivery: history
                 .first()
-                .map(|item| format!("最近交付 · {}", item.detail))
+                .map(|item| format!("最近一次上报内容 · {}", item.detail))
                 .unwrap_or_default(),
             history,
         }
@@ -448,7 +449,7 @@ impl Receipt {
             AppMode::WithTitle => fields.push("标题和程序名"),
         }
         if self.included.screen {
-            fields.push("保护图");
+            fields.push("截图");
         }
         let mut details = fields.join("、");
         match (self.included.app_reason, self.included.screen_reason) {
@@ -458,7 +459,7 @@ impl Receipt {
                     details.push_str(&format!(" · 应用跳过（{reason}）"));
                 }
                 if let Some(reason) = screen {
-                    details.push_str(&format!(" · 保护图跳过（{reason}）"));
+                    details.push_str(&format!(" · 截图跳过（{reason}）"));
                 }
             }
         }

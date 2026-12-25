@@ -37,6 +37,7 @@ pub struct HistoryItem {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub has_session: bool,
     pub active: bool,
     pub start_issue: Option<&'static str>,
     pub can_retry: bool,
@@ -485,7 +486,12 @@ fn basic() -> Result<Basic, Error> {
     })
 }
 
-#[cfg(any(test, not(windows)))]
+#[cfg(not(any(test, windows)))]
+fn basic() -> Result<Basic, Error> {
+    Err(Error::Identity)
+}
+
+#[cfg(test)]
 fn basic() -> Result<Basic, Error> {
     Ok(Basic {
         away: false,

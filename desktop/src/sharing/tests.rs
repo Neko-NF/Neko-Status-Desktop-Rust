@@ -418,7 +418,15 @@ fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
             .narrow(uuid::Uuid::new_v4(), Withdrawal::App)
             .is_none()
     );
+    let title_off = state.narrow(id, Withdrawal::Title).unwrap();
+    assert_eq!(title_off.scope.app, AppMode::Name);
+    assert!(title_off.scope.screen);
+    assert_eq!(title_off.start, original.start);
+    assert!(original.stop.load(Ordering::Acquire));
+    assert!(state.narrow(id, Withdrawal::Title).is_none());
     let first = state.narrow(id, Withdrawal::App).unwrap();
+    assert!(!state.current(&title_off));
+    assert!(state.narrow(id, Withdrawal::Title).is_none());
     assert!(!state.current(&original));
     assert!(original.stop.load(Ordering::Acquire));
     assert_eq!(
@@ -654,7 +662,7 @@ fn history_is_newest_first_bounded_and_cleared_with_the_device() {
     assert!(pending.history[0].heading.contains("待确认"));
     assert_eq!(
         pending.delivery,
-        format!("最近交付 · {}", pending.history[0].detail)
+        format!("最近一次上报内容 · {}", pending.history[0].detail)
     );
     assert!(pending.history[11].heading.starts_with("#2 · "));
     assert!(

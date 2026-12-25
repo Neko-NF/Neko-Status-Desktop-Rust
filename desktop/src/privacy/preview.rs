@@ -78,7 +78,7 @@ impl Trial {
                 if self.base {
                     "仅设备状态，无需识别前台窗口。"
                 } else {
-                    "先选设备状态，再试算应用、标题与保护图。"
+                    "先选设备状态，再试算应用、标题与截图。"
                 },
             );
         }
@@ -93,25 +93,25 @@ impl Trial {
         let choice = evaluate(scene, self.optional.app, self.optional.screen, rules);
         let reason = match (&choice.app, &choice.screen) {
             (Err(Skip::Excluded), _) | (_, Err(Skip::Excluded)) => {
-                "前台程序在排除名单中，应用、标题和保护图都跳过。"
+                "前台程序在排除名单中，应用、标题和截图都跳过。"
             }
-            (Err(Skip::NoCaption), Ok(_)) => "窗口没有有效标题，仍可附带保护图。",
+            (Err(Skip::NoCaption), Ok(_)) => "窗口没有有效标题，仍可附带截图。",
             (Err(Skip::NoCaption), _) => "窗口没有有效标题，跳过应用与标题。",
             (Ok(_), Err(Skip::Unavailable)) if self.selected(Item::App) => {
-                "保护图处理失败，只附带程序名。"
+                "截图处理失败，只附带程序名。"
             }
-            (Ok(_), Err(Skip::Unavailable)) => "保护图处理失败，保留应用与标题。",
+            (Ok(_), Err(Skip::Unavailable)) => "截图处理失败，保留应用与标题。",
             (Err(Skip::Unavailable), _) | (_, Err(Skip::Unavailable)) if !valid_rules(rules) => {
-                "排除名单无效，应用、标题和保护图都跳过。"
+                "排除名单无效，应用、标题和截图都跳过。"
             }
             (Err(Skip::Unavailable), _) | (_, Err(Skip::Unavailable)) => {
-                "无法核对前台程序，应用、标题和保护图都跳过。"
+                "无法核对前台程序，应用、标题和截图都跳过。"
             }
             (Ok(_), Ok(_)) if self.selected(Item::App) => "可附带程序名和主屏色块图，不读取标题。",
             (Ok(_), _) if self.selected(Item::App) => "只附带前台程序名，不读取窗口标题。",
             (Ok(_), Ok(_)) => "可附带应用、标题和主屏色块图。",
-            (Ok(_), _) => "可附带应用与标题，不生成保护图。",
-            _ => "只用前台程序名核对名单，不读取标题。",
+            (Ok(_), _) => "可附带应用与标题，不生成截图。",
+            _ => "只用前台程序名隐私规则，不读取标题。",
         };
         ResultView {
             example: choice.into(),

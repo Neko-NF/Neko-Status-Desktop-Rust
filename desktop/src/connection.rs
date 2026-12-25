@@ -290,7 +290,7 @@ impl Desktop {
                 }
                 if optional.any() && !self.commit_reviewed_rules(w) {
                     self.connect
-                        .fail("排除名单未保存。分享未开始，请重新核对。");
+                        .fail("排除名单未保存。未开始上报，请重新核对。");
                     cx.notify();
                     return;
                 }
@@ -317,7 +317,7 @@ impl Desktop {
                     focus = Pause;
                 } else {
                     self.connect
-                        .fail("无法开始分享。请核对凭据与桌面状态，必要时重新配对。");
+                        .fail("无法开始上报。请核对凭据与桌面状态，必要时重新配对。");
                 }
             }
             TestServer
@@ -454,8 +454,11 @@ impl Desktop {
                     },
                     None if protocol::valid_key(&secret) => Credentials::Key(secret.to_string()),
                     _ => {
-                        self.connect.error =
-                            Some("请填写密码或有效的设备密钥。密钥限可见 ASCII 字符，不含空格。");
+                        self.connect.error = Some(if user.is_some() {
+                            "请输入密码。"
+                        } else {
+                            "请输入完整的设备密钥，不能带空格。"
+                        });
                         cx.notify();
                         return;
                     }
@@ -572,9 +575,9 @@ impl Desktop {
         };
         let report = host.snapshot();
         let title = match self.connect.stage {
-            Step::Consent { .. } => "核对本轮分享",
-            Step::Removing(_) => "解除本机配对",
-            Step::Checking(ref op, _) if op.ready() => "确认配对来源",
+            Step::Consent { .. } => "设置上报内容",
+            Step::Removing(_) => "移除本机配对",
+            Step::Checking(ref op, _) if op.ready() => "确认本机配对",
             Step::Checking(..) => "正在验证",
             _ if state == State::Locked => "凭据待核对",
             _ if state == State::RemovalFailed => "凭据未完全移除",
@@ -582,10 +585,10 @@ impl Desktop {
                 if preview {
                     "已模拟配对"
                 } else {
-                    "设备已配对"
+                    "已配对"
                 }
             }
-            _ => "连接设备",
+            _ => "连接服务器",
         };
         let done = matches!(state, State::Paired { .. });
         let icon = motion::lock(self.connect.animated, done, p.accent, w, cx);
@@ -625,10 +628,10 @@ impl Desktop {
                 let action = if preview {
                     "开始模拟"
                 } else {
-                    "确认开始分享"
+                    "开始上报"
                 };
                 let notice = format!(
-                    "每 {} 秒上报在线或离开状态、版本和会话标识。有读数时附带电量、充电和屏幕状态。每次用设备指纹核对绑定。",
+                    "每 {} 秒上报在线或离开状态、版本和会话标识，以及可用的电量、充电和屏幕状态。上报前会验证设备指纹。",
                     self.interval
                 );
                 let needs_review = optional.any()
@@ -655,23 +658,15 @@ impl Desktop {
                 } else if self.connect.reviewed.is_some() {
                     scope.push_str(" · 放弃名单草稿");
                 }
-                let mut fields = actions().child(option(
-                    AllowBase,
-                    if *base {
-                        "已选设备状态"
-                    } else {
-                        "选择设备状态"
-                    },
-                    *base,
-                ));
+                let mut fields = actions().child(option(AllowBase, "设备状态", *base));
                 for (id, name, enabled) in [
                     (AllowApp, "仅应用", optional.app == privacy::AppMode::Name),
                     (
                         AllowTitle,
-                        "应用与标题",
+                        "应用与窗口标题",
                         optional.app == privacy::AppMode::WithTitle,
                     ),
-                    (AllowScreen, "主屏保护图", optional.screen),
+                    (AllowScreen, "主屏截图", optional.screen),
                 ] {
                     fields = if *base {
                         fields.child(option(id, name, enabled))
@@ -691,26 +686,27 @@ impl Desktop {
                     .child(text(notice, 13., p.quiet))
                     .when(self.interval >= 300, |e| {
                         e.child(text(
-                            "间隔达到 5 分钟，服务可能在下次报告前显示离线。",
+                            "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
                             13.,
                             p.warning,
                         ))
                     })
-                    .child(note("收起后继续，主动退出时通知服务。CPU、内存仅留本机。"))
+
                     .child(fields)
-                    .child(note(
-                        "“仅应用”只发前台程序名，不读取标题。“应用与标题”还会发送窗口标题，可能包含文件名或聊天内容。",
-                    ))
-                    .child(note(
-                        "保护图将主屏缩为 16 × 10 色块，可能透露后台窗口的配色与布局。",
-                    ))
-                    .when(optional.any(), |e| {
-                        e.child(text(
-                            "仅检查前台程序。服务可能保留历史数据。",
-                            13.,
-                            p.warning,
-                        ))
+                    .when(*base, |e| {
+                        match optional.app {
+                            privacy::AppMode::Name => e.child(note("仅上报前台应用的程序名，不读取窗口标题。")),
+                            privacy::AppMode::WithTitle => e.child(text("窗口标题可能包含文件名、聊天内容等隐私。",13.,p.warning)),
+                            privacy::AppMode::Off => e,
+                        }
                     })
+                    .when(optional.screen, |e| e.child(text(
+                        "主屏截图只上传 16 × 10 色块，仍可能看出后台窗口布局。停发不会删除已上传的截图。",
+                        13.,p.warning,
+                    )))
+                    .when(optional.any(), |e| e.child(note(
+                        "本机检查前台应用。命中排除名单会跳过应用、标题和整张截图。",
+                    )))
                     .when(needs_review, |e| {
                         e.child(text(
                             "名单上次保存失败，需重新核对才能附加内容。",
@@ -722,15 +718,16 @@ impl Desktop {
                         !optional.any() && self.connect.reviewed.is_some(),
                         |e| e.child(text("仅选设备状态时，名单草稿不会保存。", 13., p.warning)),
                     )
-                    .child(label("自动停止"))
+                    .child(label("上报时长"))
                     .child(choices)
-                    .child(note("分享至"))
+                    .child(note("服务器"))
                     .child(destination(host.origin().unwrap_or_default(), p))
                     .child(if *base {
                         text(scope, 14., p.text)
                     } else {
                         note("请先选择设备状态，确认后才会开始。")
                     })
+                    .when(self.tray,|e|e.child(note("关闭窗口后继续上报，托盘可随时暂停。")))
                     .child(actions().child(button(CancelDevice, "取消")).child(
                         if *base && since.is_none() && !needs_review {
                             button(StartShare, action).into_any_element()
@@ -746,7 +743,7 @@ impl Desktop {
                 panel.child(note(WAIT_SESSION))
             }
             Step::Closed if state == State::Local => panel
-                .child(note("验证会发送设备指纹。配对后须另行授权分享。"))
+                .child(note("配对时会验证设备指纹。配对后不会自动上报。"))
                 .child(modes(None)),
             Step::Closed => {
                 let status = match state {
@@ -757,7 +754,7 @@ impl Desktop {
                         "已停用内存密钥。Windows 可能仍有凭据，请重试移除或重开核对。"
                     }
                     State::Paired { remembered: true } => {
-                        "密钥保存在当前用户的 Windows 凭据管理器。重启后不会恢复分享。"
+                        "密钥保存在当前用户的 Windows 凭据管理器。重启后不会恢复上报。"
                     }
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };
@@ -780,14 +777,14 @@ impl Desktop {
                                 done && reason.is_none()
                                     && !report.active
                                     && !self.storage_unavailable(),
-                                |e| e.child(button(ReviewShare, "核对分享范围")),
+                                |e| e.child(button(ReviewShare, "设置上报")),
                             )
                             .child(button(
                                 ForgetDevice,
                                 if state == State::RemovalFailed {
                                     "重试移除"
                                 } else {
-                                    "解除配对"
+                                    "移除本机配对"
                                 },
                             )),
                     )
@@ -799,7 +796,7 @@ impl Desktop {
                 .child(
                     actions()
                         .child(button(Continue, "下一步"))
-                        .child(button(EditSite, "重填地址"))
+                        .child(button(EditSite, "更改地址"))
                         .child(button(CancelDevice, "取消")),
                 ),
             Step::Site {
@@ -847,25 +844,31 @@ impl Desktop {
                 } else {
                     "设备密钥"
                 };
+                let verify = if preview {
+                    "模拟验证"
+                } else if user.is_some() {
+                    "登录并验证"
+                } else {
+                    "验证设备密钥"
+                };
                 panel.when_some(user.as_ref(),|e,user|e.child(text(format!("账号  {user}"),14.,p.text).w_full().truncate())).child(label(name)).child(Input::new(input).aria_label(name))
                     .when(!preview, |e|e.child(row().justify_between().child(text("记住设备密钥",14.,p.text))
                         .child(Switch::new("remember-device").accessibility_label("使用 Windows 凭据管理器记住设备密钥")
                          .checked(*remember).color(rgb(p.accent)).on_change(cx.listener(|s,v:&bool,_,cx|{
                             if let Step::Secret{remember,..}=&mut s.connect.stage {*remember = *v; cx.notify();}
                          })))))
-                    .child(note(if user.is_some(){"会向服务发送账号、密码、电脑名和设备指纹。换钥可能创建设备，密码与登录令牌不保存。"}else{"仅发送设备密钥和本机指纹以核对绑定。不会接管其他设备。"}))
-                    .child(note("核对下方地址后，点击验证或按 Tab 选择验证按钮。"))
+                    .child(note(if user.is_some(){"将向下方服务器发送账号、密码、电脑名和设备指纹。登录可能创建设备，本机不保存密码。"}else{"将向下方服务器发送设备密钥和指纹，核对绑定。"}))
                     .child(destination(site,p))
-                    .child(actions().child(button(Verify,if preview {"模拟验证"}else{"验证设备"})).child(button(EditSite,"重填")).child(button(CancelDevice,"取消")))
+                    .child(actions().child(button(Verify,verify)).child(button(EditSite,"更改地址")).child(button(CancelDevice,"取消")))
             }
             Step::Checking(op, seen) => panel
                 .child(destination(op.origin(), p))
                 .child(note(if !op.ready() {
                     "正在等待服务答复，尚未配对。"
                 } else if op.remember() {
-                    "请在 20 秒内确认。将密钥保存到 Windows 凭据管理器，不会开始分享。"
+                    "请在 20 秒内确认。将密钥保存到 Windows 凭据管理器，不会开始上报。"
                 } else {
-                    "请在 20 秒内确认。仅本次运行有效，不会开始分享。"
+                    "请在 20 秒内确认。仅本次运行有效，不会开始上报。"
                 }))
                 .child(actions().child(button(CancelDevice, "取消")).when(
                     op.ready() && seen.is_none(),
@@ -882,15 +885,15 @@ impl Desktop {
                 )),
             Step::Removing(since) => panel
                 .child(note(
-                    "将停止本机分享，清除本机密钥和回执。服务端设备、密钥与已上传内容仍会保留。",
+                    "停止上报，删除本机密钥和上报记录。服务器上的设备、密钥和已上传内容仍会保留。",
                 ))
                 .child(
                     actions()
                         .child(button(CancelDevice, "取消"))
                         .child(if since.is_none() {
-                            button(RemoveDevice, "确认解除").into_any_element()
+                            button(RemoveDevice, "确认移除").into_any_element()
                         } else {
-                            pending("确认解除").into_any_element()
+                            pending("确认移除").into_any_element()
                         }),
                 ),
         }

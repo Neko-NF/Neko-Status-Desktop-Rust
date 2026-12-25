@@ -12,22 +12,22 @@ impl Desktop {
         let p = self.ink;
         let compact = !split && (width < 560. || height < 150.);
         let report = self.host.borrow().snapshot();
-        if report.active || report.status != "未授权" {
+        if report.has_session {
             let target = self.host.borrow().origin().unwrap_or_default().to_owned();
             let pause = self
-                .button(Pause, "暂停分享", false, cx)
-                .child("暂停分享")
+                .button(Pause, "暂停上报", false, cx)
+                .child("暂停上报")
                 .a11y_disabled(false);
             let details = self
-                .button(Details, "查看分享范围与完整来源", false, cx)
-                .child(if split { "查看范围" } else { "范围" })
+                .button(Details, "查看上报范围和服务器地址", false, cx)
+                .child(if split { "上报详情" } else { "详情" })
                 .a11y_disabled(false);
             let heading = if !report.active {
                 report.status
             } else if self.fixed.is_some() {
-                "模拟分享"
+                "模拟上报"
             } else {
-                "正在分享"
+                "正在上报"
             };
             let scope = if report.active {
                 report.scope.label()
@@ -61,10 +61,10 @@ impl Desktop {
                     .child(bold(scope, 15., p.accent))
                     .child(text(report.detail, 14., p.text))
                     .child(line())
-                    .child(section("配对来源"))
+                    .child(section("服务器"))
                     .child(address)
                     .child(line())
-                    .child(section("最近报告"))
+                    .child(section("上报记录"))
                     .when(report.active, |e| e.child(bold(report.status, 15., p.text)))
                     .child(text(report.receipt, 14., p.text))
                     .child(
@@ -98,9 +98,9 @@ impl Desktop {
                     .child(bold(
                         if width < 450. && report.scope.screen {
                             match report.scope.app {
-                                privacy::AppMode::Name => format!("{heading} · 状态+应用+保护图"),
+                                privacy::AppMode::Name => format!("{heading} · 状态+应用+截图"),
                                 privacy::AppMode::WithTitle => {
-                                    format!("{heading} · 状态+应用及标题+保护图")
+                                    format!("{heading} · 状态+应用及标题+截图")
                                 }
                                 privacy::AppMode::Off => format!("{heading} · {scope}"),
                             }
@@ -177,32 +177,48 @@ impl Desktop {
                     .child(bold(title, if compact { 17. } else { 26. }, p.text)),
             )
             .child(text(
-                if self.lab.status() == pairing::Status::Paired {
-                    "已模拟配对，未分享"
+                if self.storage_unavailable() {
+                    "设置无法读取，已暂停上报"
+                } else if self.lab.status() == pairing::Status::Paired {
+                    "已模拟配对，未上报"
                 } else if matches!(self.host.borrow().state(), device::State::Paired { .. }) {
                     if self.fixed.is_some() {
-                        "已模拟配对，未分享"
+                        "已模拟配对，未上报"
                     } else {
-                        "已配对，未分享"
+                        "已配对，未上报"
                     }
                 } else if self.host.borrow().state() != device::State::Local {
-                    "请核对凭据，未分享"
+                    "请核对凭据，未上报"
                 } else if compact {
-                    "未配对，未分享"
+                    "未配对，未上报"
                 } else {
                     "未连接服务，数据只保留在本机。"
                 },
                 if compact { 12. } else { 14. },
                 p.quiet,
             ));
+        let action = if self.storage_unavailable() {
+            "查看设置"
+        } else {
+            match self.host.borrow().state() {
+                device::State::Local => "连接服务器",
+                device::State::Paired { .. } => "设置上报",
+                _ => "管理配对",
+            }
+        };
         let main = self
-            .button(Details, "查看隐私范围", false, cx)
+            .button(
+                if self.storage_unavailable() {
+                    RecoverSettings
+                } else {
+                    Details
+                },
+                action,
+                false,
+                cx,
+            )
             .child(Icon::Shield.draw(p.on_accent, 16.))
-            .child(if compact {
-                "隐私范围"
-            } else {
-                "查看隐私范围"
-            })
+            .child(action)
             .when(!compact, |e| e.child(Icon::Next.draw(p.on_accent, 15.)));
         let extra = |k: &'static str, v: &'static str| {
             row()
@@ -234,7 +250,7 @@ impl Desktop {
                 .gap(px(spacing))
                 .child(div().h(px(1.)).bg(rgb(p.line)))
                 .child(extra("设备配对", self.pairing_text()))
-                .child(extra("允许分享", "无"))
+                .child(extra("上报范围", "无"))
                 .child(extra("最近确认", "暂无"))
         })
         .child(
@@ -504,15 +520,7 @@ impl Desktop {
             .child(
                 row()
                     .justify_between()
-                    .child(text(
-                        if dense {
-                            "断线为缺测"
-                        } else {
-                            "每 5 秒采样，断线表示缺测"
-                        },
-                        if dense { 12. } else { 13. },
-                        p.quiet,
-                    ))
+                    .child(text("每 5 秒更新", if dense { 12. } else { 13. }, p.quiet))
                     .child(text(time, if dense { 12. } else { 13. }, p.quiet)),
             )
     }
@@ -538,7 +546,7 @@ impl Desktop {
         let split = self.layout == Layout::Split && width >= 850. && height >= 476.;
         let gap = if height < 420. { 10. } else { 20. };
         let narrow = width < 560.;
-        let reporting = self.host.borrow().snapshot().status != "未授权";
+        let reporting = self.host.borrow().snapshot().has_session;
         let hero_h = if reporting
             && (narrow || height < 510. || width < 640. || self.scheme == Scheme::Contrast)
         {

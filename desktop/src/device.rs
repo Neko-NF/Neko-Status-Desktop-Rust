@@ -372,7 +372,7 @@ impl Device {
                         detail: "仅设备状态 · 重连首轮跳过附加内容".into(),
                     });
                 }
-                let interrupted = format!("{} · 连接中断，报告可能送达", original.label());
+                let interrupted = format!("{} · 连接中断，数据可能已送达", original.label());
                 for (heading, timing, detail) in [
                     ("#3 · 结果未知", "14:06:04 发出", interrupted.as_str()),
                     (
@@ -394,6 +394,7 @@ impl Device {
                 }
             }
             return crate::sharing::Snapshot {
+                has_session: true,
                 active,
                 start_issue: None,
                 history,
@@ -412,7 +413,7 @@ impl Device {
                 } else if active && self.limited_demo {
                     "模拟限流"
                 } else if active {
-                    "模拟分享中"
+                    "模拟上报中"
                 } else {
                     "演示已结束"
                 },

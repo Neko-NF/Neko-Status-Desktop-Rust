@@ -14,6 +14,7 @@ pub enum AppMode {
 #[derive(Clone, Copy)]
 pub enum Withdrawal {
     App,
+    Title,
     Screen,
 }
 
@@ -37,6 +38,8 @@ impl Scope {
     pub fn without(mut self, remove: Withdrawal) -> Self {
         match remove {
             Withdrawal::App => self.app = AppMode::Off,
+            Withdrawal::Title if self.app == AppMode::WithTitle => self.app = AppMode::Name,
+            Withdrawal::Title => (),
             Withdrawal::Screen => self.screen = false,
         }
         self
@@ -47,9 +50,9 @@ impl Scope {
             (AppMode::Off, false) => "仅设备状态",
             (AppMode::Name, false) => "状态与应用名",
             (AppMode::WithTitle, false) => "状态、应用与标题",
-            (AppMode::Off, true) => "状态与保护图",
-            (AppMode::Name, true) => "状态、应用名与保护图",
-            (AppMode::WithTitle, true) => "状态、应用、标题与保护图",
+            (AppMode::Off, true) => "状态与截图",
+            (AppMode::Name, true) => "状态、应用名与截图",
+            (AppMode::WithTitle, true) => "状态、应用、标题与截图",
         }
     }
 }
