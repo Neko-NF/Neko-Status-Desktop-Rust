@@ -628,7 +628,7 @@ impl Desktop {
                     "确认开始分享"
                 };
                 let notice = format!(
-                    "每 {} 秒发送在线或离开状态、电量、供电、屏幕状态、版本和会话标识。每轮先用指纹核对绑定。",
+                    "每 {} 秒上报在线或离开状态、版本和会话标识。有读数时附带电量、充电和屏幕状态。每次用设备指纹核对绑定。",
                     self.interval
                 );
                 let needs_review = optional.any()

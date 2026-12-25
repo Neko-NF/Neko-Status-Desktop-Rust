@@ -443,7 +443,7 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
             return Err(Error::Cancelled);
         }
         let retry = lock(state).retrying();
-        let base = basic();
+        let base = basic()?;
         let sampled = Instant::now();
         let (extra, sent) = privacy::collect(g.scope, retry, &g.rules, || lock(state).current(g))
             .ok_or(Error::Cancelled)?;
@@ -459,44 +459,38 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
 }
 
 #[cfg(all(windows, not(test)))]
-fn basic() -> Basic {
+fn basic() -> Result<Basic, Error> {
     use windows_sys::Win32::{
-        System::{
-            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
-            SystemInformation::GetTickCount,
-        },
+        System::SystemInformation::GetTickCount,
         UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
     };
     let mut input = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
     };
-    let mut power = SYSTEM_POWER_STATUS::default();
-    // SAFETY: both APIs write only their respective live, sized output structs.
-    // Both input tick counts use the same wrapping 32-bit millisecond clock.
-    let (away, valid) = unsafe {
-        (
-            GetLastInputInfo(&mut input) == 0
-                || GetTickCount().wrapping_sub(input.dwTime) >= 300_000,
-            GetSystemPowerStatus(&mut power) != 0,
-        )
+    // SAFETY: the API writes to the sized output. Both input tick counts
+    // use the same wrapping 32-bit millisecond clock.
+    let away = unsafe {
+        if GetLastInputInfo(&mut input) == 0 {
+            return Err(Error::Identity);
+        }
+        GetTickCount().wrapping_sub(input.dwTime) >= 300_000
     };
-    Basic {
+    let status = crate::power_status::read();
+    Ok(Basic {
         away,
-        battery: if valid && power.BatteryLifePercent <= 100 {
-            power.BatteryLifePercent
-        } else {
-            0
-        },
-        charging: valid && power.ACLineStatus == 1,
-    }
+        battery: status.battery,
+        charging: status.charging,
+        screen: status.screen,
+    })
 }
 
 #[cfg(any(test, not(windows)))]
-fn basic() -> Basic {
-    Basic {
+fn basic() -> Result<Basic, Error> {
+    Ok(Basic {
         away: false,
-        battery: 73,
-        charging: true,
-    }
+        battery: Some(73),
+        charging: Some(true),
+        screen: Some("on"),
+    })
 }

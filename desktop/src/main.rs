@@ -16,6 +16,8 @@ mod overview;
 mod pairing;
 mod palette;
 mod placement;
+#[cfg(any(windows, test))]
+mod power_status;
 mod preferences;
 mod privacy;
 mod privacy_view;

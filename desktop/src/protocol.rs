@@ -239,8 +239,9 @@ pub fn validate(
 /// The basic grant never includes foreground or image data.
 pub struct Basic {
     pub away: bool,
-    pub battery: u8,
-    pub charging: bool,
+    pub battery: Option<u8>,
+    pub charging: Option<bool>,
+    pub screen: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -262,7 +263,10 @@ pub fn report(
     stop: &AtomicBool,
     on_dispatch: impl FnOnce() -> bool,
 ) -> Result<ImageStatus, Error> {
-    if !valid_key(key) || basic.battery > 100 {
+    if !valid_key(key)
+        || basic.battery.is_some_and(|level| level > 100)
+        || !matches!(basic.screen, None | Some("on" | "off"))
+    {
         return Err(Error::Invalid);
     }
     let attached = extra.screen.is_some();

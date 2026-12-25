@@ -263,6 +263,7 @@ struct Pending {
     open: bool,
     exit: bool,
     tick: bool,
+    display_changed: bool,
     restore: bool,
     menu: Option<(usize, isize)>,
 }
@@ -297,10 +298,14 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     match msg {
         REFRESH => pending.tick = true,
         WM_TIMER if wp == CLOCK => pending.tick = true,
-        WM_WTSSESSION_CHANGE => crate::desktop_guard::interrupt(),
+        WM_WTSSESSION_CHANGE => {
+            crate::desktop_guard::interrupt();
+            pending.display_changed = true;
+        }
         WM_POWERBROADCAST if wp == PBT_APMSUSPEND as usize => crate::desktop_guard::interrupt(),
         WM_POWERBROADCAST if wp == PBT_APMRESUMEAUTOMATIC as usize => {
             crate::desktop_guard::interrupt();
+            pending.display_changed = true;
             pending.tick = true;
         }
         WM_CLOSE => pending.exit = true,
@@ -362,6 +367,11 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
     let mut open = false;
     let mut active = tray.active;
     let mut closing = false;
+    let mut display = if DEMO.get() {
+        None
+    } else {
+        crate::power_status::watch()
+    };
     while !tx.is_closed() {
         // SAFETY: this is the private shell thread, not GPUI's message pump.
         unsafe {
@@ -384,6 +394,10 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
             }
             if pending.tick {
                 owner.refresh_monitor();
+            }
+            if pending.display_changed && !DEMO.get() {
+                drop(display.take());
+                display = crate::power_status::watch();
             }
             if pending.restore {
                 tray.add();

@@ -92,9 +92,12 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
         app_name: &'a str,
         package_name: &'a str,
         status: &'a str,
-        battery_level: u8,
-        is_charging: bool,
-        screen_status: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        battery_level: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        is_charging: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        screen_status: Option<&'a str>,
     }
 
     let (app_name, package_name) = extra.app_fields();
@@ -111,7 +114,7 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
         status: if basic.away { "away" } else { "online" },
         battery_level: basic.battery,
         is_charging: basic.charging,
-        screen_status: "on",
+        screen_status: basic.screen,
     };
     // Reserve for the bounded, escaped fields to avoid reallocating mid-write.
     let mut json = Zeroizing::new(Vec::with_capacity(8 * 1024));

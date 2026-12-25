@@ -401,11 +401,45 @@ fn cancel_while_waiting_drops_the_request_and_prevents_exchange() {
     });
 }
 
+#[test]
+fn never_report_an_unobserved_charge_or_screen_as_a_fact() {
+    for screen in [None, Some("off")] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || {
+            report(
+                &target,
+                "fixture-key",
+                Basic {
+                    away: false,
+                    battery: None,
+                    charging: None,
+                    screen,
+                },
+                Attachment::default(),
+                &AtomicBool::new(false),
+                || true,
+            )
+        });
+        let (stream, data) =
+            fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
+        assert!(data.get("batteryLevel").is_none());
+        assert!(data.get("isCharging").is_none());
+        assert_eq!(
+            data.get("screenStatus"),
+            screen.map(|_| json!("off")).as_ref()
+        );
+        answer(stream, 200, "", r#"{"success":true}"#);
+        assert_eq!(worker.join().unwrap(), Ok(ImageStatus::None));
+    }
+}
+
 fn basic() -> Basic {
     Basic {
         away: true,
-        battery: 27,
-        charging: false,
+        battery: Some(27),
+        charging: Some(false),
+        screen: Some("on"),
     }
 }
 
@@ -692,6 +726,7 @@ fn isolated_server_import_round_trip() {
         (AppMode::WithTitle, true),
         (AppMode::Off, true),
         (AppMode::Off, false),
+        (AppMode::Name, false),
     ] {
         validate(target, &key, &stop, || true).expect("binding");
         let image = report(
@@ -699,8 +734,9 @@ fn isolated_server_import_round_trip() {
             &key,
             Basic {
                 away: false,
-                battery: 86,
-                charging: true,
+                battery: Some(86),
+                charging: Some(true),
+                screen: Some("on"),
             },
             Attachment::fixture(app, screen),
             &stop,
