@@ -3,6 +3,7 @@
 mod account;
 mod account_view;
 mod automatic;
+mod avatar;
 mod background;
 mod chart;
 mod conflict;
@@ -196,6 +197,18 @@ enum Intent {
     AccountAddress,
     SubmitAccount,
     RefreshProfile,
+    EditProfile,
+    UseServerValue,
+    KeepDraftValue,
+    EditAvatar,
+    ChooseAvatar,
+    RotateAvatar,
+    ResetAvatar,
+    ZoomInAvatar,
+    ZoomOutAvatar,
+    ApplyAvatar,
+    AdjustAvatar,
+    RemoveAvatar,
     RenewLogin,
     ChangePassword,
     SignOut,
@@ -607,7 +620,9 @@ impl Desktop {
         self.restore_account_focus(w, cx);
         self.picture_blur(w, cx);
         self.restore_import_focus(w, cx);
-        self.leave_lab(cx);
+        if !w.is_visible() || !self.hide_avatar_source(cx) {
+            self.leave_lab(cx);
+        }
     }
 
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
@@ -684,8 +699,10 @@ impl Desktop {
             | ZoomPicture | PictureLater | PictureKey => return self.picture_action(id, w, cx),
             AccountPage | ResumeAccount => return self.open_account(w, cx),
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
-            | SubmitAccount | RefreshProfile | RenewLogin | ChangePassword | SignOut
-            | RemoveLogin | ConfirmAccount | CancelAccount => {
+            | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
+            | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
+            | CancelAccount | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar
+            | ZoomInAvatar | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
@@ -848,6 +865,10 @@ impl Desktop {
         if key.modifiers != gpui::Modifiers::control() && key.modifiers.modified() {
             return;
         }
+        if !self.ask_close && !key.modifiers.control && self.avatar_key(&key.key, w, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let action = match (key.modifiers.control, key.key.as_str()) {
             (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
             (true, ".") if self.picture.open() => CancelPicture,
@@ -926,6 +947,7 @@ impl Desktop {
                 | Continue
                 | Verify
                 | SubmitAccount
+                | ApplyAvatar
                 | ConfirmAccount
                 | EnterServer
                 | SubmitRegistration

@@ -3,7 +3,7 @@
 //! credential can never be offered to two concurrent operations.
 use crate::{
     desktop_guard::{self as guard, Foreground},
-    protocol::account::{Access, Operation, Profile, Renewal},
+    protocol::account::{Access, Edit, Operation, Profile, Renewal},
     vault::account::AccountVault,
 };
 use std::{
@@ -32,6 +32,10 @@ pub enum Action {
         password: Zeroizing<String>,
     },
     Profile,
+    EditProfile {
+        site: String,
+        change: Edit,
+    },
     Refresh,
     Password {
         current: Zeroizing<String>,
@@ -56,6 +60,7 @@ impl Action {
             Self::Login { .. } => Operation::Login,
             Self::Register { .. } => return Job::Register,
             Self::Profile => Operation::Me,
+            Self::EditProfile { .. } => Operation::Edit,
             Self::Refresh => Operation::Refresh,
             Self::Password { .. } => Operation::Password,
             Self::Logout => Operation::Logout,
@@ -67,6 +72,8 @@ impl Action {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Message {
     CurrentPassword,
+    ProfileSaved,
+    ProfileField(usize, &'static str),
     Done(&'static str),
     Problem(&'static str),
 }
@@ -96,6 +103,7 @@ enum State {
 }
 
 pub struct Identity<'a> {
+    pub revision: u64,
     pub site: &'a str,
     pub uid: i32,
     pub saved: bool,
@@ -160,6 +168,9 @@ enum Delivery {
 
 #[derive(Default)]
 pub struct Account {
+    // A view bound to this revision cannot outlive a new login, even
+    // if the UID and the access deadline happen to be identical.
+    revision: u64,
     state: State,
     pending: Option<Pending>,
     pub message: Option<Message>,
@@ -179,6 +190,7 @@ impl Account {
             State::Locked => Status::Locked,
             State::Empty(_) => Status::Empty,
             State::Known(m) => Status::Known(Identity {
+                revision: self.revision,
                 site: &m.origin,
                 uid: m.uid,
                 saved: matches!(m.material, Material::Saved(_)),
@@ -233,6 +245,7 @@ impl Account {
             self.state = state.0;
             return Err("未能开始操作，请重试。");
         }
+        self.revision = self.revision.wrapping_add(1);
         self.pending = Some(Pending { job, permit, rx });
         self.message = None;
         Ok(())

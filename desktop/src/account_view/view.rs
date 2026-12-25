@@ -20,7 +20,7 @@ fn date(seconds: i64) -> String {
 }
 
 impl Desktop {
-    fn account_button(
+    pub(super) fn account_button(
         &self,
         id: Intent,
         label: &'static str,
@@ -45,6 +45,11 @@ impl Desktop {
         let title = |s| bold(s, 18., p.text);
         let note = |s| text(s, 14., p.quiet);
         let button = |id, label| self.account_button(id, label, cx);
+        if self.user.drop_target() && self.user.epoch == guard::generation() && w.is_visible() {
+            return body
+                .max_w(px(720.))
+                .child(self.hidden_drop_target(panel, cx));
+        }
         if self.user.task.is_none()
             || self.user.epoch != guard::generation()
             || !w.is_window_active()
@@ -63,6 +68,8 @@ impl Desktop {
             .or(host.account.message)
         {
             let (label, color) = match message {
+                Message::ProfileSaved => ("个人信息已保存。", p.success),
+                Message::ProfileField(_, label) => (label, p.danger),
                 Message::Done(label) => (label, p.success),
                 Message::CurrentPassword => ("当前密码不正确，请重新输入。", p.danger),
                 Message::Problem(label) => (label, p.danger),
@@ -75,7 +82,17 @@ impl Desktop {
                     .bg(rgb(p.surface)),
             );
         }
-        if let Some(editor) = &self.user.editor {
+        if let Some(photo) = &self.user.avatar
+            && let Status::Known(who) = host.account.status()
+        {
+            return body
+                .max_w(px(720.))
+                .child(self.avatar_view(panel, photo, who, narrow, cx));
+        }
+        if let Some(editor) = &self.user.editor
+            && matches!(self.user.confirm, None | Some((SubmitAccount, _)))
+            && !host.account.busy()
+        {
             return body
                 .max_w(px(568.))
                 .child(self.account_form(panel, editor, narrow, cx));
@@ -87,6 +104,7 @@ impl Desktop {
                     Job::Remove => "正在移除本机登录…",
                     Job::Register => "正在注册账号…",
                     Job::Remote(Operation::Login) => "正在登录…",
+                    Job::Remote(Operation::Edit) => "正在保存并核对个人信息…",
                     Job::Remote(Operation::Me) => "正在刷新个人信息…",
                     Job::Remote(Operation::Password) => "正在修改密码…",
                     Job::Remote(Operation::Refresh) => "正在重新验证登录…",
@@ -148,6 +166,9 @@ impl Desktop {
                 .child(text("登录账号不会配对设备或开启上报。", 14., p.quiet))
                 .child(entry(0))
                 .child(row().child(button(EnterServer, "继续")));
+        }
+        if mode == Mode::Profile {
+            return self.profile_form(panel, editor, entry, cx);
         }
         let is_login = mode == Mode::Login;
         let primary = match mode {
@@ -281,8 +302,28 @@ impl Desktop {
             .child(
                 row()
                     .gap(px(12.))
-                    .child(Icon::Account.draw(p.accent, 26.))
-                    .child(bold(caption, 19., p.text)),
+                    .when_else(
+                        active && self.user.icon.is_some(),
+                        |e| e.child(self.current_avatar(48.)),
+                        |e| e.child(Icon::Account.draw(p.accent, 26.)),
+                    )
+                    .child(bold(caption, 19., p.text))
+                    .flex_wrap()
+                    .when(
+                        active
+                            && self.user.confirm.is_none()
+                            && who
+                                .profile
+                                .is_some_and(|v| v.avatar.stamp != crate::avatar::Stamp::Unknown),
+                        |e| {
+                            e.child(
+                                self.button(EditAvatar, "更换头像", false, cx)
+                                    .border_color(rgb(p.muted))
+                                    .child("更换头像")
+                                    .a11y_disabled(false),
+                            )
+                        },
+                    ),
             )
             .child(
                 col()
@@ -361,6 +402,9 @@ impl Desktop {
                         Operation::Me.seconds(who.site),
                         cx,
                     ))
+                    .when(who.profile.is_some_and(|p| p.email_known), |e| {
+                        e.child(button(EditProfile, "编辑个人信息"))
+                    })
                     .child(button(ChangePassword, "修改密码"))
                 })
                 .when(renew, |e| {
