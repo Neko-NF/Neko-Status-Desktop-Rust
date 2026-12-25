@@ -10,7 +10,6 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Run the resident probe on Windows.' }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 if ($IsolatedShell) {
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $binary = Get-Item -LiteralPath $Exe
     if ($binary -isnot [IO.FileInfo] -or $binary.Name -ine 'neko-desktop.exe' -or
         ($binary.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -96,8 +95,12 @@ public static class NekoResidentProbe {
     private delegate bool ThreadWindow(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, ThreadWindow callback, IntPtr data);
     [DllImport("user32.dll")] private static extern bool GetMenuBarInfo(IntPtr hwnd, int id, int item, ref MenuBarInfo info);
+    [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu, int position);
     [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr menu, uint command, uint flags);
-    public static IntPtr Popup(System.Diagnostics.Process app, IntPtr sink) {
+    private static IntPtr Popup(System.Diagnostics.Process app, IntPtr sink, out int child) {
+        child = 0;
+        int command = 0;
         uint thread = DemoThread(app, sink);
         IntPtr popup = IntPtr.Zero;
         if (!MenuActive(app, sink)) return popup;
@@ -107,10 +110,46 @@ public static class NekoResidentProbe {
             // Exit command (tray::EXIT) on this demo thread only.
             if (!GetMenuBarInfo(window, -4, 0, ref info) || info.menu == IntPtr.Zero) return true;
             if ((GetMenuState(info.menu, 11, 0) & 3) != 0) return true;
+            // Win32 accessible child IDs start at one and include separators.
+            int count = GetMenuItemCount(info.menu);
+            if (count < 1 || GetMenuItemID(info.menu, count - 1) != 11) return true;
+            command = count;
             popup = window;
             return false;
         }, IntPtr.Zero);
+        child = command;
         return popup;
+    }
+
+    [DllImport("oleacc.dll", PreserveSig=false)]
+    private static extern void AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out object accessible);
+
+    // Standard MSAA popup provider. Dispatch through its own IAccessible
+    // interface; do not search the desktop or post input into a modal loop.
+    public static bool InvokeExit(System.Diagnostics.Process app, IntPtr sink) {
+        int child;
+        IntPtr popup = Popup(app, sink, out child);
+        if (popup == IntPtr.Zero) return false;
+        Guid iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+        object menu;
+        AccessibleObjectFromWindow(popup, 0xfffffffc, ref iid, out menu);
+        try {
+            var type = menu.GetType();
+            object[] args = { child };
+            var get = System.Reflection.BindingFlags.GetProperty;
+            object role = type.InvokeMember("accRole", get, null, menu, args);
+            object name = type.InvokeMember("accName", get, null, menu, args);
+            if (Convert.ToInt32(role) != 12 || !String.Equals(name as string, "退出 Neko", StringComparison.Ordinal))
+                throw new InvalidOperationException("Accessible popup child did not match the native Exit command.");
+            int current;
+            if (Popup(app, sink, out current) != popup || current != child)
+                throw new InvalidOperationException("The native demo popup changed.");
+            type.InvokeMember("accDoDefaultAction", System.Reflection.BindingFlags.InvokeMethod, null, menu, args);
+            return true;
+        } finally {
+            Marshal.ReleaseComObject(menu);
+        }
     }
     public static void Post(System.Diagnostics.Process app, IntPtr sink, uint msg, int wp, int lp) {
         DemoThread(app, sink);
@@ -206,24 +245,9 @@ function Test-TrayRecovery($App, [IntPtr]$Sink) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         if ($timer.Elapsed.TotalSeconds -gt 5) { throw 'No owned native demo popup with Exit.' }
-        Start-Sleep -Milliseconds 50
-        $popup = [NekoResidentProbe]::Popup($App, $Sink)
-    } while ($popup -eq [IntPtr]::Zero)
-    # A modal native menu ignores posted key messages. Scope UI Automation
-    # to the specific HWND and invoke only the enabled Exit item.
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($popup)
-    if ($root.Current.ProcessId -ne $App.Id) { throw 'Foreign popup provider.' }
-    $condition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, '退出 Neko')
-    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
-    if ($items.Count -ne 1) { throw 'Expected a single accessible Exit command in the demo popup.' }
-    $item = $items[0]
-    $invoke = $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-    if (!$item.Current.IsEnabled -or $item.Current.ProcessId -ne $App.Id -or
-        $item.Current.ControlType -ne [System.Windows.Automation.ControlType]::MenuItem -or
-        [NekoResidentProbe]::Popup($App, $Sink) -ne $popup) { throw 'Demo Exit command lost.' }
-    Write-Host 'Invoking the enabled Exit item in the owned demo popup.'
-    $invoke.Invoke()
+        Start-Sleep -Milliseconds 250
+    } while (![NekoResidentProbe]::InvokeExit($App, $Sink))
+    Write-Host 'Invoked the named native Exit command through the owned MSAA popup.'
     if (!$App.WaitForExit(8000)) {
         $active = [NekoResidentProbe]::MenuActive($App, $Sink)
         throw "Demo still running after menu selection. Popup active: $active."
