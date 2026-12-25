@@ -2,7 +2,7 @@
 
 [回到手册](../README.md) · [上一章　分享范围、隐私试算与撤回](03-privacy.md) · [下一章　系统集成、更新与切回旧版](05-platform.md)
 
-本章对照 [Electron 61c3f42 的配置存储](https://github.com/Neko-NF/Neko-Status-Desktop/blob/61c3f42df74d84d57a7e88f3d280daed4d0fa1ce/client/host/store.ts)。客户端属于 v2，主文件的格式号仍为 1。旧桌面端 v1 使用另一种文件 `neko-config.json`。**更换程序会保留账户下的偏好和已记住的密钥。暂停分享也会保留配对。**
+本章对照 [Electron 7c98fdc 的配置存储](https://github.com/Neko-NF/Neko-Status-Desktop/blob/7c98fdc1de841f33fa52777eba5f0d90a4ecf6df/client/host/store.ts)。客户端属于 v2，主文件的格式号仍为 1。旧桌面端 v1 使用另一种文件 `neko-config.json`。**更换程序会保留账户下的偏好和已记住的密钥。暂停分享也会保留配对。**
 
 ## 找到正确的资料
 
@@ -25,7 +25,7 @@ Windows 上，Electron 根据[启动入口](https://github.com/Neko-NF/Neko-Stat
 | --- | --- |
 | `version` | 固定为数字 1。根对象和偏好对象按字段集合校验 |
 | `prefs` | `theme` 默认 `system`，也可选 `light` 或 `dark`。`reduced` 默认关闭。`interval` 默认 10 秒，可选 5、10、15、30、60、120、300 秒。`channel` 默认 `stable`，另有 `beta`、`nightly` |
-| `endpoint` | 规范化服务源，例如 `https://status.example`。最长 255 个 UTF-16 单元。去掉末尾斜线和默认端口，拒绝账号、路径、查询、片段和零端口。仅 `127.0.0.1`、`[::1]`、`localhost` 可用 HTTP，隔离时只接受前两项 |
+| `endpoint` | 规范化服务源，例如 `https://status.example`。最长 255 个 UTF-16 单元。去掉末尾斜线和默认端口，拒绝账号、路径、查询、片段和零端口。仅 `127.0.0.1`、`[::1]`、`localhost` 可用 HTTP，隔离时只接受前两项。无密钥的本机资料也可以用空字符串表示地址待确认 |
 | `excluded` | 默认空数组，最多 64 个完整 `.exe` 文件名，每项最多 128 个 UTF-16 单元。拒绝路径、通配符、控制字符、默认可忽略字符、孤立代理码和首尾空白 |
 | `migration` | `null`、`imported`、`dismissed`，记录当前资料对 v1 导入提示的处理 |
 | `protectedKey` | 设备密钥密文的规范 Base64，或 `null`。只有主文件能恢复身份 |
@@ -63,6 +63,10 @@ Windows 上，Electron 根据[启动入口](https://github.com/Neko-NF/Neko-Stat
 
 [读取](https://github.com/Neko-NF/Neko-Status-Desktop/blob/61c3f42df74d84d57a7e88f3d280daed4d0fa1ce/client/host/store.ts#L61-L147)限普通文件，v2 单份上限 128 KiB，旧版 4 MiB。严格解码 UTF-8，检查同一对象内解码后的重复键，嵌套上限 128 层，容器起始符和分隔逗号合计上限 65,536。未知 v2 结构、额外字段、不可读或有歧义的文件会阻断覆盖与分享。完整主文件优先。若主文件截断，可采用备份公开偏好，忽略备份密钥。局部字段出错时尽可能保留可独立确认的排除项。
 
-[写入](https://github.com/Neko-NF/Neko-Status-Desktop/blob/61c3f42df74d84d57a7e88f3d280daed4d0fa1ce/client/host/store.ts#L272-L353)在同目录独占创建临时文件，刷盘、回读，复核原件摘要和操作上下文。已有旧配置时先替换备份，再替换主文件。备份采用上一份公开偏好和最新排除名单，去掉密钥。主文件替换失败会尝试还原旧名单。单文件替换具有原子性，两份文件可能因断电停在不同代。
+[写入](https://github.com/Neko-NF/Neko-Status-Desktop/blob/7c98fdc1de841f33fa52777eba5f0d90a4ecf6df/client/host/store.ts#L320-L362)在同目录独占创建临时文件，刷盘、回读，复核原件摘要和操作上下文。已有旧配置时先替换备份，再替换主文件。备份采用上一份公开偏好和最新排除名单，服务地址置空，密钥设为 `null`。主文件替换失败会尝试还原旧名单。单文件替换具有原子性，两份文件可能因断电停在不同代。
+
+**恢复资料时，把“目标还没确认”保留下来。** 以前用户从服务 A 换到 B，备份里可能还有 A 的地址。若主文件损坏，先改一次主题，重启时 A 就会被自动填回。自 [7c98fdc](https://github.com/Neko-NF/Neko-Status-Desktop/blob/7c98fdc1de841f33fa52777eba5f0d90a4ecf6df/client/host/store.ts#L224-L246) 起，恢复的资料不带目标，导入设置、修改偏好和重开窗口也不会令旧地址重新受信。[配对表单](https://github.com/Neko-NF/Neko-Status-Desktop/blob/7c98fdc1de841f33fa52777eba5f0d90a4ecf6df/client/web/consent.ts)要求用户手动输入地址。只有没有密钥的本机文件可用空地址，网络请求不接受。正常解除已核实的配对可以保留目标，主动移除无法解开的密钥时则清空地址。
+
+若切回更早的 Electron 开发构建，空地址可能触发配置警告。以前的版本会尝试保留排除项并回到默认外观，再次保存时仍有可能预填默认服务。保留原件并亲自核对目标。
 
 **给 Rust 版的建议**　使用独立的数据目录与凭据名称。把 Electron v2 和 v1 作为可选择的只读来源，标明来源并预览差异。先导入用户核对过的公开偏好和排除项，保留原件，重新配对。新密钥可绑定当前 Windows 用户、产品、格式与服务源。凭据保护不可用时，明确告知用户本次退出后需要重新配对。

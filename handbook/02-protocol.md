@@ -1,5 +1,7 @@
 # 02　配对、上报与退出协议
 
+[回到手册](../README.md) · [上一章　迁移地图](01-map.md) · [下一章　隐私与撤回](03-privacy.md)
+
 本文对照 [Electron 客户端 4057b52](https://github.com/Neko-NF/Neko-Status-Desktop/tree/4057b5276e3133fbdc9a66c758db78b2bf1c9efd/client) 与 [server-import 1d1303e](https://git.koirin.com:39520/NF/nekostatus/src/commit/1d1303e3d6e12f9e059f58ad296c8f060de29916/)。示例全部使用虚构身份和占位凭据。下面的行为来自这两个版本，部署中的版本和代理配置未知。授权与撤回见 [03　分享范围、隐私试算与撤回](03-privacy.md)，密钥如何保存见 [04　数据、凭据与可逆迁移](04-data.md)。
 
 **先分清三个动作。** 配对获得设备密钥，授权开始一轮分享，回执确认某一次上报。成功配对后仍停在本机。登录换钥可能已经在服务端创建设备，移除本机配对不会删除该设备。
