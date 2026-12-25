@@ -27,7 +27,7 @@ KEEP 完整保留，REDESIGN 保留需求并重设流程，MERGE 合并到共同
 |08|P0 应用在线与标题|REDESIGN|程序名常已足够表达状态，标题可能泄露文档或聊天。给出仅应用、应用与窗口标题两种明确选择，排除规则优先。|
 |09|P0 用户主动图像分享|REDESIGN|用户明确选择手动清晰截图，先看最终成图再单次确认发送。自动和定时只用隐私保护图，保留独立间隔。服务可能保留旧图，捕获或保护失败时跳过。默认关闭，不沿用旧授权。|
 |10|P0 立即截图、手动模式|REDESIGN|单次表达不应带来持续权限。将本地预览、发送一次与定时分开，旧版立即截图仅能证明预览。|
-|11|P0 隐私规则、排除与撤销|REDESIGN|使用者需要方便地排除敏感程序。按进程名判断，支持手填和点选。旧版可选未运行的程序，按 [Windows 文件选择约束](https://learn.microsoft.com/windows/win32/api/shobjidl_core/ne-shobjidl_core-_fileopendialogoptions)和 [PowerToys 排除应用](https://learn.microsoft.com/windows/powertoys/always-on-top)保留按程序名排除。选好后只在草稿显示文件名，不保存完整路径。同名程序一起排除。用省略降低漏遮挡风险，部分停发和全局暂停都应可达。|
+|11|P0 隐私规则、排除与撤销|REDESIGN|使用者需要方便地排除敏感程序。按进程名判断，支持手填和点选。旧版可选未运行的程序，按 [Windows 文件选择约束](https://learn.microsoft.com/windows/win32/api/shobjidl_core/ne-shobjidl_core-_fileopendialogoptions)和 [PowerToys 排除应用](https://learn.microsoft.com/windows/powertoys/always-on-top)保留按程序名排除。选好后只在草稿显示文件名，不保存完整路径。同名程序一起排除。v1 实际存储的名称可能已被截短，只核对完整名会漏拦。按 [Windows 鼠标消息](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getmessagepos)和 [System Informer](https://github.com/winsiderss/systeminformer/blob/1283ddc8b2980fb4717a001438a8580987322fb6/phlib/directdraw.cpp#L1772-L2001)的目标选择交互，仅在松开时核对落点，不读标题。用省略降低漏遮挡风险，部分停发和全局暂停都应可达。|
 |12|P0 元数据与退出|REDESIGN|退出信号有助及时离线。只在授权、身份和时限仍有效时尽力通知，不跨账号重放。开关元数据单列 12b，绝不据此恢复上报。|
 |12b|P0 设备页同步上报与截图开关|BLOCKED|仅写两项关闭也会令 S 小组件把离线设备显示为在线，并把内部标记当成应用名。保留服务侧开关状态的需求，先在本机明确显示。待服务分离状态和开关、明确时效且不泄露活动，再让用户选择是否同步。不能用启动、暂停或退出自动推送开关。|
 |13|P0 托盘、切回与退出|REDESIGN|常驻是持续观察的基础。关窗释放图形资源，提供明确去向、重开和即停，保留关闭行为选择，避免第二套常驻逻辑。|
