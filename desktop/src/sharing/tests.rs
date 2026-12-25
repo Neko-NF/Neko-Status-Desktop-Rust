@@ -78,6 +78,43 @@ fn changed_settings_before_dispatch_or_during_upload_stop_the_grant() {
 }
 
 #[test]
+fn pending_rule_edits_only_block_additional_sharing() {
+    for (scope, base_only) in [
+        (Scope::default(), true),
+        (
+            Scope {
+                app: AppMode::Name,
+                screen: false,
+            },
+            false,
+        ),
+        (
+            Scope {
+                screen: true,
+                ..Default::default()
+            },
+            false,
+        ),
+    ] {
+        let grant = Grant {
+            scope,
+            read_profile: Arc::new(|| {
+                let mut profile = Profile::default();
+                assert!(
+                    profile
+                        .save_rules(vec!["Private.exe".into()], || false)
+                        .is_err()
+                );
+                assert!(profile.rules_pending());
+                Some(profile)
+            }),
+            ..synthetic()
+        };
+        assert_eq!(grant.check(&grant.stop).is_ok(), base_only);
+    }
+}
+
+#[test]
 fn unavailable_settings_block_exit_even_when_the_grant_used_defaults() {
     use std::net::{Ipv4Addr, TcpListener};
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

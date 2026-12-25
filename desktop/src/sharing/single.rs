@@ -174,21 +174,29 @@ fn send(state: &Mutex<Ledger>, grant: &Arc<Grant>, image: ApprovedPng) -> Feedba
         return Feedback::warning(CANCELLED);
     }
     let result = protocol::bound::validate(&grant.origin, &grant.key, &grant.stop, checked)
-        .and_then(|_| {
+        .and_then(|device_id| {
             if !checked() {
                 return Err(Error::Cancelled);
             }
             let base = basic()?;
             let sampled = Instant::now();
-            protocol::report_once(&grant.origin, &grant.key, base, image, &grant.stop, || {
-                let inclusion = Inclusion {
-                    screen: true,
-                    clear: true,
-                    ..Default::default()
-                };
-                dispatched = allowed(state, grant, Some((inclusion, sampled)));
-                dispatched
-            })
+            protocol::report_once(
+                &grant.origin,
+                &grant.key,
+                device_id,
+                base,
+                image,
+                &grant.stop,
+                || {
+                    let inclusion = Inclusion {
+                        screen: true,
+                        clear: true,
+                        ..Default::default()
+                    };
+                    dispatched = allowed(state, grant, Some((inclusion, sampled)));
+                    dispatched
+                },
+            )
         });
     if !checked() {
         return Feedback::warning(CANCELLED);

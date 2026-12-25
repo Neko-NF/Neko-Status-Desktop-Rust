@@ -374,6 +374,7 @@ pub fn report(
         key,
         basic,
         ReportContent::Scheduled(extra),
+        None,
         stop,
         on_dispatch,
     )
@@ -384,6 +385,7 @@ pub fn report(
 pub fn report_once(
     target: &str,
     key: &str,
+    device_id: i32,
     basic: Basic,
     image: ApprovedPng,
     stop: &AtomicBool,
@@ -394,6 +396,7 @@ pub fn report_once(
         key,
         basic,
         ReportContent::Manual(image),
+        Some(device_id),
         stop,
         on_dispatch,
     )
@@ -404,6 +407,7 @@ fn send_report(
     key: &str,
     basic: Basic,
     extra: ReportContent,
+    device_id: Option<i32>,
     stop: &AtomicBool,
     on_dispatch: impl FnOnce() -> bool,
 ) -> Result<ImageStatus, Error> {
@@ -413,9 +417,14 @@ fn send_report(
     {
         return Err(Error::Invalid);
     }
-    let attached = match &extra {
-        ReportContent::Scheduled(fields) => fields.screen.is_some(),
-        ReportContent::Manual(_) => true,
+    if device_id.is_some_and(|id| id <= 0) {
+        return Err(Error::Invalid);
+    }
+    let image_size = match &extra {
+        ReportContent::Scheduled(fields) => {
+            fields.screen.as_ref().map(|image| image.as_ref().len())
+        }
+        ReportContent::Manual(image) => Some(image.as_ref().len()),
     };
     let reply = Request::Report { key, basic, extra }.dispatch(target, stop, on_dispatch)?;
     // A takeover can be reported AFTER processing. The caller must treat
@@ -423,14 +432,32 @@ fn send_report(
     if conflict(&reply) {
         return Err(Error::Conflict);
     }
-    if !reply.positive() {
+    if reply.http_status != Some(200)
+        || !reply.positive()
+        || ["error", "errorCode", "code", "warningMessage"]
+            .iter()
+            .any(|name| !reply[*name].is_null())
+        || reply.get("valid").is_some_and(|v| v != true)
+        || reply.get("fingerprintMatch").is_some_and(|v| v != true)
+    {
         return Err(Error::Unconfirmed);
     }
+    if let Some(expected) = device_id {
+        let actual = reply["deviceId"].as_i64().ok_or(Error::Unconfirmed)?;
+        if actual != i64::from(expected) {
+            return Err(Error::Conflict);
+        }
+    }
     active(stop)?;
-    Ok(if attached {
-        reply.image
-    } else {
-        ImageStatus::None
+    Ok(match image_size {
+        None => ImageStatus::None,
+        Some(n)
+            if reply.image == ImageStatus::Stored
+                && device_id.is_some_and(|id| reply.stored_image != Some((id, n as u64))) =>
+        {
+            ImageStatus::Unknown
+        }
+        Some(_) => reply.image,
     })
 }
 

@@ -5,7 +5,9 @@ impl Desktop {
         let p = self.ink;
         let detail = if active {
             "暂停上报后可单独截取清晰图。"
-        } else if self.profile.rules_pending() || self.connect.draft_rules() {
+        } else if self.profile.rules_pending() {
+            "请在隐私规则中核对并重新保存排除名单。"
+        } else if self.connect.draft_rules() {
             "请先保存或取消排除名单的修改。"
         } else if self.save_failed || self.storage_unavailable() {
             "请先恢复本机设置。"
@@ -84,6 +86,7 @@ impl Desktop {
                         .child(self.picture_button(PictureKey, "使用快捷键", cx)),
                 )
                 .child(note("选择快捷键后，请在 15 秒内按 Ctrl+Shift+F8。"))
+                .child(note("截图后请在 15 秒内切回 Neko。离开预览会丢弃截图。"))
                 .when(self.target().is_none(), |e| {
                     e.child(note("当前未配对，只能在本机预览。"))
                 }),

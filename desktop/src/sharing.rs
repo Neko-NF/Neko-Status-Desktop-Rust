@@ -70,7 +70,13 @@ pub fn tray_scope() -> Option<&'static str> {
         .ok()
         .and_then(|g| g.upgrade())
         .filter(|g| g.live(&g.stop))
-        .map(|g| g.scope.label())
+        .map(|g| {
+            if g.single.is_some() {
+                "清晰截图（仅一次）"
+            } else {
+                g.scope.label()
+            }
+        })
 }
 
 /// Called on the shell thread, even when GPUI is rebuilding a window or is
@@ -145,7 +151,7 @@ impl Grant {
         // but must never silently change the cadence or any exclusion.
         if !(self.read_profile)().is_some_and(|p| {
             p.interval == self.interval
-                && !p.rules_pending()
+                && (!self.scope.any() || !p.rules_pending())
                 && p.rules == self.rules
                 && (self.single.is_some()
                     || !self.scope.screen

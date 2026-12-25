@@ -718,9 +718,15 @@ fn late_revocation_blocks_every_route_before_dispatch() {
         Err(Error::Cancelled)
     );
     assert_eq!(
-        report_once(&target, "fixture", basic(), approved_image(), &stop, || {
-            false
-        }),
+        report_once(
+            &target,
+            "fixture",
+            7,
+            basic(),
+            approved_image(),
+            &stop,
+            || { false }
+        ),
         Err(Error::Cancelled)
     );
     assert!(fixture.0.accept().is_err());
@@ -728,19 +734,61 @@ fn late_revocation_blocks_every_route_before_dispatch() {
 
 #[test]
 fn manual_report_consumes_the_reviewed_png_once_without_app_data() {
-    for (reply, expected) in [
+    let len = approved_image().as_ref().len();
+    let success = json!({"success": true, "deviceId": 7, "screenshot": {
+        "uploaded": true, "error": null, "size": len, "path": "/uploads/screenshots/1/7/screenshot_123.png"
+    }});
+    let replace = |field: &str, value: Value| {
+        let mut body = success.clone();
+        *body.pointer_mut(field).unwrap() = value;
+        body
+    };
+    for (status, reply, expected) in [
+        (200, Some(success.clone()), Ok(ImageStatus::Stored)),
+        (202, Some(success.clone()), Err(Error::Unconfirmed)),
         (
-            Some(r#"{"success":true,"screenshot":{"uploaded":true}}"#),
-            Ok(ImageStatus::Stored),
+            200,
+            Some(replace("/deviceId", json!(8))),
+            Err(Error::Conflict),
+        ),
+        (200, Some(json!({"success":true})), Err(Error::Unconfirmed)),
+        (
+            200,
+            Some(json!({"success":true,"deviceId":7,"error":"failed"})),
+            Err(Error::Unconfirmed),
         ),
         (
-            Some(
-                r#"{"success":true,"screenshot":{"uploaded":true,"error":"Database update failed"}}"#,
-            ),
+            200,
+            Some(replace(
+                "/screenshot/error",
+                json!("Database update failed"),
+            )),
             Ok(ImageStatus::Failed),
         ),
-        (Some(r#"{"success":true}"#), Ok(ImageStatus::Unknown)),
-        (None, Err(Error::Network)),
+        (
+            200,
+            Some(replace("/screenshot/size", json!(len + 1))),
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            200,
+            Some(replace(
+                "/screenshot/path",
+                json!("/uploads/screenshots/1/8/screenshot_123.png"),
+            )),
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            200,
+            Some(json!({"success":true,"deviceId":7,"screenshot":{"uploaded":true}})),
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            200,
+            Some(json!({"success":true,"deviceId":7})),
+            Ok(ImageStatus::Unknown),
+        ),
+        (200, None, Err(Error::Network)),
     ] {
         let fixture = Fixture::new();
         let target = fixture.target();
@@ -750,6 +798,7 @@ fn manual_report_consumes_the_reviewed_png_once_without_app_data() {
             report_once(
                 &target,
                 "fixture-key",
+                7,
                 basic(),
                 image,
                 &AtomicBool::new(false),
@@ -768,7 +817,7 @@ fn manual_report_consumes_the_reviewed_png_once_without_app_data() {
             })
         );
         if let Some(body) = reply {
-            answer(stream, 200, "", body);
+            answer(stream, status, "", &body.to_string());
         } else {
             drop(stream);
         }
@@ -1117,9 +1166,17 @@ fn isolated_server_import_manual() {
         )
         .expect("exchange"),
     );
-    validate(target, &key, &stop, || true).expect("binding");
+    let device_id = bound::validate(target, &key, &stop, || true).expect("binding");
     assert_eq!(
-        report_once(target, &key, basic(), approved_image(), &stop, || true),
+        report_once(
+            target,
+            &key,
+            device_id,
+            basic(),
+            approved_image(),
+            &stop,
+            || true
+        ),
         Ok(ImageStatus::Stored)
     );
     validate(target, &key, &stop, || true).expect("binding");
