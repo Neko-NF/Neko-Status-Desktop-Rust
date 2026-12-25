@@ -1,0 +1,87 @@
+# Run in a clean Windows session. No desktop/screen capture or user profiles.
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$OutDir)
+$ErrorActionPreference = 'Stop'
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
+New-Item -ItemType Directory -Path $OutDir -ErrorAction Stop | Out-Null
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class NekoWindow {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr window, uint msg, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
+}
+'@
+
+function Assert-Window($App, $Handle) {
+    $App.Refresh()
+    [uint32]$ownerId = 0
+    [void][NekoWindow]::GetWindowThreadProcessId($Handle, [ref]$ownerId)
+    if (!$ownerId -or $App.HasExited -or $ownerId -ne $App.Id -or $App.MainWindowTitle -cne 'Neko Status · 演示') {
+        throw 'A new synthetic instance is required. Close any previous demo first.'
+    }
+}
+function Invoke-Button($App, $Id) {
+    $button = [NekoWindow]::GetDlgItem($App.MainWindowHandle, $Id)
+    Assert-Window $App $button
+    if (![NekoWindow]::IsWindowEnabled($button)) { throw 'Button unavailable. Check forced colors.' }
+    [UIntPtr]$result = [UIntPtr]::Zero
+    if (![NekoWindow]::SendMessageTimeoutW($button,0xf5,[UIntPtr]::Zero,[IntPtr]::Zero,2,3000,[ref]$result)) {
+        throw 'BM_CLICK failed'
+    }
+}
+function Save-View($App, $Name) {
+    Start-Sleep -Milliseconds 350
+    $handle = $App.MainWindowHandle
+    Assert-Window $App $handle
+    $rect = New-Object NekoWindow+Rect
+    if (![NekoWindow]::GetClientRect($handle,[ref]$rect)) { throw 'No client area' }
+    $dpi = [NekoWindow]::GetDpiForWindow($handle)
+    Write-Host "$Name client $($rect.right) x $($rect.bottom) at $dpi DPI"
+    $bitmap = [System.Drawing.Bitmap]::new($rect.right, $rect.bottom)
+    try {
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $dc = $graphics.GetHdc()
+            try {
+                if (![NekoWindow]::PrintWindow($handle,$dc,1)) { throw 'Client render failed' }
+            } finally { $graphics.ReleaseHdc($dc) }
+        } finally { $graphics.Dispose() }
+        Assert-Window $App $handle
+        $colors = [Collections.Generic.HashSet[int]]::new()
+        for ($x=4; $x -lt $bitmap.Width; $x+=7) {
+            for ($y=4; $y -lt $bitmap.Height; $y+=7) { [void]$colors.Add($bitmap.GetPixel($x,$y).ToArgb()) }
+        }
+        if ($colors.Count -lt 8) { throw 'View is blank or incomplete' }
+        $bitmap.Save((Join-Path $OutDir "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        return $bitmap.GetPixel(4,4).ToArgb()
+    } finally { $bitmap.Dispose() }
+}
+foreach ($size in 'compact','standard','wide') {
+    $arguments = @('--demo','--no-tray')
+    if ($size -ne 'standard') { $arguments += "--$size" }
+    $app = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru
+    try {
+        for ($i=0; $i -lt 50 -and !$app.HasExited -and !$app.MainWindowHandle; $i++) {
+            Start-Sleep -Milliseconds 100
+            $app.Refresh()
+        }
+        Assert-Window $app $app.MainWindowHandle
+        $light = Save-View $app "$size-light"
+        Invoke-Button $app 0x8005
+        $dark = Save-View $app "$size-dark"
+        if ($light -eq $dark) { throw 'Theme did not change' }
+        Invoke-Button $app 0x8004
+        if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'Exit failed' }
+    } finally {
+        if (!$app.HasExited) { $app.Kill() }
+        $app.Dispose()
+    }
+}

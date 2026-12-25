@@ -364,7 +364,15 @@ pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: usize, lp: i
                 }
                 return 1;
             }
-            WM_ERASEBKGND => return 1,
+            WM_ERASEBKGND | WM_PRINTCLIENT => {
+                let mut r = RECT::default();
+                GetClientRect(hwnd, &mut r);
+                let dc = wp as HDC;
+                let bg = Colors::get(snapshot().is_some_and(|s| s.dark)).bg;
+                SetDCBrushColor(dc, bg.swap_bytes() >> 8);
+                FillRect(dc, &r, GetStockObject(DC_BRUSH));
+                return 1;
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
