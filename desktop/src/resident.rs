@@ -30,14 +30,27 @@ const QUIT: u32 = WM_APP + 4;
 const CLOCK: usize = 1;
 const PAUSE: u32 = WM_APP + 5;
 const REFRESH: u32 = WM_APP + 6;
+const TRAY_CHANGED: u32 = WM_APP + 7;
 
 #[cfg(not(test))]
 pub fn refresh() {
+    notify(REFRESH);
+}
+
+/// Opening the menu can blur a one-off preview and cancel its transfer.
+/// Never dismiss that same menu or edit it inside TrackPopupMenu.
+#[cfg(not(test))]
+pub fn tray_changed() {
+    notify(TRAY_CHANGED);
+}
+
+#[cfg(not(test))]
+fn notify(message: u32) {
     // SAFETY: only a notification, with no borrowed memory or privileges.
     unsafe {
         let sink = FindWindowW(w!("NekoDesktop.Resident.v1"), null());
         if !sink.is_null() {
-            PostMessageW(sink, REFRESH, 0, 0);
+            PostMessageW(sink, message, 0, 0);
         }
     }
 }
@@ -266,6 +279,7 @@ struct Pending {
     open: bool,
     exit: bool,
     tick: bool,
+    tray_changed: bool,
     display_changed: bool,
     restore: bool,
     menu: Option<(usize, isize)>,
@@ -300,6 +314,7 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     let mut pending = PENDING.get();
     match msg {
         REFRESH => pending.tick = true,
+        TRAY_CHANGED => pending.tray_changed = true,
         WM_TIMER if wp == CLOCK => pending.tick = true,
         WM_WTSSESSION_CHANGE => {
             crate::desktop_guard::interrupt();
@@ -419,7 +434,7 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
             } else if pending.tick && !active && tray_retries > 0 {
                 tray_retries -= 1;
                 tray.add();
-            } else if pending.tick || pending.menu.is_some() {
+            } else if pending.tick || pending.tray_changed || pending.menu.is_some() {
                 tray.check();
             }
             if active != tray.active {

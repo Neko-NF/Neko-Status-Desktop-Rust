@@ -15,7 +15,9 @@ impl Desktop {
                         let step = s.picture.scroll_step();
                         if before != step || change {
                             if before != step && w.is_visible() && w.is_window_active() {
-                                let target = if s.picture.open() {
+                                let target = if matches!(s.picture.step, Step::Review(_)) {
+                                    OpenPicture
+                                } else if s.picture.open() {
                                     CancelPicture
                                 } else {
                                     Privacy
@@ -47,7 +49,8 @@ impl Desktop {
         let window = guard::Foreground::read(w);
         let epoch = self.picture.epoch;
         let hwnd = self.picture.hwnd;
-        let foreground = || w.is_window_active() && w.is_visible() && window.valid();
+        let foreground =
+            || w.is_window_active() && w.is_visible() && trigger::preview_allowed(window);
         if !self.picture.open() {
             return false;
         }
@@ -97,7 +100,7 @@ impl Desktop {
                     if !self.ready_for_picture()
                         || self.target() != self.picture.recipient
                         || !self.profile.current()
-                        || !window.valid()
+                        || !trigger::preview_allowed(window)
                         || epoch != guard::generation()
                     {
                         return Err(DISCARD);
@@ -115,15 +118,23 @@ impl Desktop {
                     self.picture.fail(DISCARD, w);
                     return true;
                 }
-                if preview.painted.get() == Some(Err(())) {
+                if preview.visibility.get() == Visibility::Failed {
                     self.picture.fail("图片显示失败，已丢弃。", w);
                     return true;
                 }
-                if !preview.ready && preview.seen() {
-                    preview.ready = true;
-                    return true;
+                let state = preview.visibility.get();
+                if state == Visibility::Reviewed {
+                    return false;
                 }
-                false
+                // Monitor movement and unrelated topmost windows can change
+                // the physical coverage even if GPUI does not repaint.
+                let next = match preview.area.get() {
+                    None => Visibility::Clipped,
+                    Some(_) if !guard::screen_on() => Visibility::ScreenUnavailable,
+                    Some(area) => state.observe(area.fits(window), Instant::now()),
+                };
+                preview.visibility.set(next);
+                state != next && !matches!(next, Visibility::Timing { .. })
             }
             Step::Sending(transfer, start) => {
                 if let Some(feedback) = transfer.poll() {

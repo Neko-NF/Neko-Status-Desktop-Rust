@@ -4,11 +4,13 @@
 
 ## 现在能操作什么
 
-- 前一远端基线 handoff e835b73，[PR #20](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/20)。[矩阵证据](FEATURE-PARITY.md#证据索引)串联关键变更。本地监控、托盘、GPUI 横向界面、配对、显式状态授权、有限的附加上报与排除、迁移和回退已有实现。按 [desktop/README](../desktop/README.md) 分清 Windows 普通模式、隔离评估和演示。
+- 本轮基线 handoff 3707f03，[PR #25](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/25)。[矩阵证据](FEATURE-PARITY.md#证据索引)串联关键变更。本地监控、托盘、GPUI 横向界面、配对、显式状态授权、有限的附加上报与排除、迁移和回退已有实现。按 [desktop/README](../desktop/README.md) 分清 Windows 普通模式、隔离评估和演示。
 - 设置可导入 v1 定时深色、当前主题色与自定义备用色、5–3600 秒上报间隔、保护图自动和定时间隔及 v2 减少动态效果。手动切换保留时段。损坏设置不会当作空名单授权。Ctrl+, 输入自定义间隔或深色时间段，回车应用。多代旧设置可手选主文件或备份，核对后导入，可还原。保留旧称，减少界面里的实现说明。
 - [PR #10](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/10) 有获准隔离服务五轮协议证据。a5809d4 加入无凭据就绪检查与第六轮仅应用上报，已复查数据库。Windows 桌面仍待验。联验遇到旧图留存、绑定副作用和不同在线时限，逐项见差距表。Linux X11 软件 Vulkan、Wine 合成 Win32、Windows CI 各自仅证明覆盖范围。旧 Win32 备用进程和 GPUI 不同时运行。
 - [PR #22](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/22) 已合入 handoff 5942bad，可逐项记住启动授权并在前台取消。[PR #23](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/23) 已合入 063b18e，账号编辑与换头像见[路径与限制](../desktop/README.md#账号)。12b 的兼容试验中，仅切开关就会让旧服务显示设备在线，不能在暂停或未授权时发送。
 - [PR #24](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/24) 已合入 handoff 778c684。账号和配对可管理常用服务器。概览 Ctrl+4 的网速监测只读本机，配对页「测试连接」单独测服务器。
+
+- 清晰截图预览要求连续显示全图 850 毫秒。检查应用内裁切、屏幕状态、单屏工作区和置顶遮挡。滚出、遮挡或检查中断会重新计时，看完后可以滚到确认区。确认按钮显示不全时不能发送。从放大返回须重新看全图。从「丢弃截图」按 Shift+Tab 可定位全图。托盘在单次操作开始、结束和取消时请求刷新，右键菜单打开时延至关闭后再更新。在 Linux 隔离窗口中用合成图复查预览、键盘和发送，见 M1。未读取真实桌面。Windows 主屏、锁屏、混合 DPI 和 Explorer 的实际行为仍待验证。
 
 ## 接着做
 

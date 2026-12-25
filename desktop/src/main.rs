@@ -353,6 +353,29 @@ impl Desktop {
         } else {
             (Page::Overview, Home)
         };
+        // A partly visible focus ring can leave the top of the preview
+        // clipped. Reveal the whole target for keyboard-only review.
+        for id in [
+            OpenPicture,
+            CancelPicture,
+            ZoomPicture,
+            SendPicture,
+            BackToPicture,
+            ConfirmPicture,
+        ] {
+            cx.on_focus(&keys[id as usize], window, move |s, w, cx| {
+                if let Some(scroll) = s.picture.review_scroll() {
+                    if id == OpenPicture {
+                        scroll.set_offset(Default::default());
+                    } else if w.last_input_was_keyboard() {
+                        // Moving a button on mouse-down would lose the click.
+                        scroll.scroll_to_bottom();
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         keys[focus as usize].focus(window, cx);
         let persist = std::env::var_os("NEKO_NEXT_HOME").is_none()
             && !flag("--demo")
@@ -898,6 +921,22 @@ impl Desktop {
         if key.modifiers != gpui::Modifiers::control() && key.modifiers.modified() {
             return;
         }
+        // The server address can span more than one screen. Keep some
+        // context between pages when reading it without a pointing device.
+        if !key.modifiers.control
+            && matches!(key.key.as_str(), "pageup" | "pagedown")
+            && let Some(scroll) = self.picture.review_scroll()
+        {
+            let mut offset = scroll.offset();
+            let step = scroll.bounds().size.height * 0.75;
+            let dy = if key.key == "pageup" { step } else { -step };
+            offset.y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
+            scroll.set_offset(offset);
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let action = match (key.modifiers.control, key.key.as_str()) {
             (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
             (true, ".") if self.picture.open() => CancelPicture,
@@ -1063,6 +1102,19 @@ impl Desktop {
                 }
             })
             .on_click(cx.listener(move |s, event, w, cx| {
+                // Paging, the wheel and resizing all preserve focus. A first
+                // keyboard activation must reveal an offscreen action only.
+                if matches!(
+                    id,
+                    CancelPicture | ZoomPicture | SendPicture | BackToPicture | ConfirmPicture
+                ) && let gpui::ClickEvent::Keyboard(key) = event
+                    && let Some(scroll) = s.picture.review_scroll()
+                    && !picture::action_visible(key.bounds, scroll.bounds())
+                {
+                    scroll.scroll_to_bottom();
+                    cx.notify();
+                    return;
+                }
                 if matches!(
                     id,
                     OpenPicture
@@ -1245,11 +1297,18 @@ impl Desktop {
                 .child(text(name, 14., p.text))
                 .child(bold(value, 14., p.text))
         };
+        let back_label = if self.picture.review_scroll().is_some() {
+            "丢弃截图并返回隐私"
+        } else if self.picture.open() {
+            "返回隐私"
+        } else {
+            "返回概览"
+        };
         let mut body = col().gap(px(12.)).w_full().max_w(px(780.)).child(
             row()
                 .gap(px(12.))
                 .child(
-                    self.button(Back, "返回概览", false, cx)
+                    self.button(Back, back_label, false, cx)
                         .child(Icon::Back.draw(p.text, 18.))
                         .child("返回")
                         .a11y_disabled(false),
@@ -1310,6 +1369,37 @@ impl Desktop {
             _ => return self.privacy_body(body, area, w, cx),
         }
         body
+    }
+
+    fn scroll_body(&self, content: Div, active: bool) -> AnyElement {
+        if let Some(scroll) = self.picture.review_scroll() {
+            return div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    content
+                        .size_full()
+                        .id("picture-scroll")
+                        .overflow_y_scroll()
+                        .track_scroll(scroll),
+                )
+                .child(gpui_kit::component::scroll::Scrollbar::vertical(scroll))
+                .into_any_element();
+        }
+        // Reopen at the live controls on start, or the stopped state
+        // even when reading older reports.
+        let section = self.page as usize
+            + 32 * (self.connect.scroll_step()
+                + self.transfer.scroll_step()
+                + self.user.scroll_step())
+            + 512 * self.picture.scroll_step()
+            + 16 * usize::from(self.page == Page::Privacy && active)
+            + 8 * usize::from(self.transfer.busy() || self.connect.editing());
+        content
+            .overflow_y_scrollbar()
+            .id(("body", section))
+            .into_any_element()
     }
 }
 impl Render for Desktop {
@@ -1410,26 +1500,17 @@ impl Render for Desktop {
                             .when(self.page != Page::Overview, |e| {
                                 e.p(px(if small {
                                     14.
-                                } else if matches!(self.page, Page::Privacy | Page::Settings | Page::Account) {
+                                } else if matches!(
+                                    self.page,
+                                    Page::Privacy | Page::Settings | Page::Account
+                                ) {
                                     24.
                                 } else {
                                     36.
                                 }))
                             })
                             .child(body.flex_none())
-                            .overflow_y_scrollbar()
-                            .id((
-                                "body",
-                                self.page as usize
-                                    // Reopen at the live controls on start, or the
-                                    // stopped state even when reading older reports.
-                                    + 32 * (self.connect.scroll_step() + self.transfer.scroll_step() + self.user.scroll_step())
-                                    + 512*self.picture.scroll_step()
-                                    + 16 * usize::from(self.page == Page::Privacy && report.active)
-                                    + 8 * usize::from(
-                                        self.transfer.busy() || self.connect.editing(),
-                                    ),
-                            )),
+                            .map(|content| self.scroll_body(content, report.active)),
                     ),
             )
     }

@@ -149,6 +149,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test --manifest-path desktop/Cargo.toml --locked
           cargo test --manifest-path desktop/Cargo.toml --locked -- --ignored --exact network_info::windows::tests::native_snapshot_has_no_rate_without_a_baseline
+          cargo test --manifest-path desktop/Cargo.toml --locked -- --ignored --exact desktop_guard::visibility::native::topmost_on_private_desktop
           cargo build --manifest-path desktop/Cargo.toml --locked
       - name: Check desktop EXE dependencies
         run: ./tools/ci/check-runtime.ps1 -Exe desktop/target/debug/neko-desktop.exe

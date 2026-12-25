@@ -42,9 +42,7 @@ impl Desktop {
 
     fn picture_button(&self, id: Intent, label: &'static str, cx: &Context<Self>) -> AnyElement {
         self.button(id, label, false, cx)
-            .when(id != ConfirmPicture, |e| {
-                e.border_color(rgb(self.ink.muted))
-            })
+            .border_color(rgb(self.ink.muted))
             .child(label)
             .a11y_disabled(false)
             .into_any_element()
@@ -127,9 +125,7 @@ impl Desktop {
     fn review_picture(&self, panel: Div, view: &Preview, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let (width, height) = view.frame.size();
-        let available = (w.viewport_size().width.as_f32() - 90.).min(858.);
         let h = (w.viewport_size().height.as_f32() - 406.).clamp(124., 500.);
-        let zoomable = width as f32 > available || height as f32 > h;
         let detail = format!(
             "{width} × {height}  ·  {} 秒后丢弃",
             view.start.remaining(SECONDS)
@@ -141,9 +137,24 @@ impl Desktop {
                     .child(self.picture_title("截图预览"))
                     .child(text(detail, 13., p.quiet)),
             )
-            .child(view.image(h, self.picture.epoch, p));
+            .child(
+                // The entry button is absent throughout review. Its focus
+                // handle now anchors the image, above the scrollable actions.
+                view.image(h, self.picture.epoch, p)
+                    .id("picture-review-image")
+                    .track_focus(&self.keys[OpenPicture as usize])
+                    .role(Role::Image)
+                    .aria_label("截图预览")
+                    .focus_visible(move |e| {
+                        e.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), rgb(p.focus).into())
+                                .spread_radius(px(2.)),
+                        ])
+                    }),
+            );
+        view.confirm_area.set(None);
         let mut actions = controls().child(self.picture_button(CancelPicture, "丢弃截图", cx));
-        if view.zoom || (zoomable && view.ready && view.confirm.is_none()) {
+        if view.zoom || (view.zoomable.get() && view.reviewed() && view.confirm.is_none()) {
             let label = if view.zoom {
                 "查看全图"
             } else {
@@ -154,20 +165,46 @@ impl Desktop {
         if let Some((_, site)) = &self.picture.recipient {
             panel = panel
                 .child(connection::destination(site, p))
-                .child(text("先用设备指纹核对配对。随图上报在线或离开状态、电量、充电和屏幕状态、客户端版本和会话标识。", 13., p.quiet))
-                .child(text("截图本身可能包含应用名和窗口标题。其他人可能通过链接查看，停发不会删除图片。", 14., p.warning));
+                .child(text("先用设备指纹核对配对。随图发送在线或离开状态、电量、充电与屏幕状态、版本和会话标识。", 13., p.quiet))
+                .child(text("截图可能含应用名和窗口标题。拿到链接的人也可能看到，停发不会删除图片。", 14., p.warning));
+            if let Some(message) = view.blocked {
+                panel = panel.child(text(message, 14., p.warning));
+            }
             if view.confirm.is_some() {
                 actions = actions.child(self.picture_button(BackToPicture, "返回预览", cx));
                 if view.can_send() {
-                    actions =
-                        actions.child(self.picture_button(ConfirmPicture, "确认发送一次", cx));
+                    let area = view.confirm_area.clone();
+                    let visible = canvas(
+                        |_, _, _| (),
+                        move |bounds, _, w, _| {
+                            let full = action_visible(bounds, w.content_mask().bounds);
+                            area.set(full.then(|| guard::PaintedArea::read(bounds, w)));
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full();
+                    actions = actions.child(
+                        self.button(ConfirmPicture, "确认发送一次", false, cx)
+                            .relative()
+                            .child("确认发送一次")
+                            .child(visible)
+                            .a11y_disabled(false),
+                    );
                 } else {
                     actions = actions.child(text("确认发送一次", 14., p.quiet).a11y_disabled(true));
                 }
-            } else if view.ready && !view.zoom {
+            } else if view.reviewed() && !view.zoom {
                 actions = actions.child(self.picture_button(SendPicture, "发送截图", cx));
             } else if !view.zoom {
-                actions = actions.child(text("请先查看完整预览。", 14., p.quiet));
+                let hint = match view.visibility.get() {
+                    Visibility::ScreenUnavailable => "暂时无法确认屏幕已点亮，请稍候",
+                    Visibility::Clipped => "向上滚动，查看完整截图",
+                    Visibility::Obscured => "请让截图完整显示在同一屏幕上，移开遮挡的窗口",
+                    _ => "请先查看完整截图",
+                };
+                actions = actions.child(text(hint, 14., p.quiet));
             }
         } else {
             panel = panel.child(text(
@@ -187,19 +224,28 @@ fn controls() -> Div {
 impl Preview {
     fn image(&self, height: f32, epoch: u64, p: Ink) -> Div {
         let display = self.display.clone();
-        let painted = self.painted.clone();
+        let visibility = self.visibility.clone();
+        let area = self.area.clone();
+        let zoomable = self.zoomable.clone();
+        let (width, height_px) = self.frame.size();
+        // GPUI may skip this canvas when a scroll moves it completely out of view.
+        area.set(None);
         let picture = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
                 if epoch != guard::generation()
                     || !window.is_visible()
                     || !window.is_window_active()
-                    || !guard::Foreground::read(window).valid()
+                    || !trigger::preview_allowed(guard::Foreground::read(window))
                 {
-                    painted.set(Some(Err(())));
+                    visibility.set(Visibility::Failed);
                     return;
                 }
                 let image = ObjectFit::Contain.get_bounds(bounds, display.size(0));
+                // Use the actual painted size, including sidebar and panel insets.
+                zoomable.set(
+                    image.size.width < px(width as f32) || image.size.height < px(height_px as f32),
+                );
                 let visible = image.intersect(&window.content_mask().bounds);
                 let full = visible.size.width > px(2.)
                     && visible.size.height > px(2.)
@@ -209,9 +255,10 @@ impl Preview {
                     .paint_image(bounds, image, Default::default(), display, 0, false)
                     .is_err()
                 {
-                    painted.set(Some(Err(())));
-                } else if full && painted.get().is_none() {
-                    painted.set(Some(Ok(Instant::now())));
+                    visibility.set(Visibility::Failed);
+                } else {
+                    area.set(full.then(|| guard::PaintedArea::read(image, window)));
+                    visibility.set(visibility.get().paint(full));
                 }
             },
         )

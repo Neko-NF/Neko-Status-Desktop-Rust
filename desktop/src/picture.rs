@@ -21,6 +21,9 @@ use std::{
 use zeroize::Zeroizing;
 mod monitor;
 mod view;
+mod visibility;
+use visibility::Visibility;
+pub(super) use visibility::action_visible;
 
 const UNAVAILABLE: &str = "本机设置或桌面不可用。请先检查隐私规则和锁屏状态。";
 const DISCARD: &str = "已丢弃截图，请重新截取。";
@@ -62,10 +65,14 @@ struct Preview {
     start: Start,
     frame: manual::Frame,
     display: Arc<RenderImage>,
-    painted: Rc<Cell<Option<Result<Instant, ()>>>>,
-    ready: bool,
+    visibility: Rc<Cell<Visibility>>,
+    area: Rc<Cell<Option<guard::PaintedArea>>>,
+    scroll: gpui::ScrollHandle,
     zoom: bool,
     confirm: Option<Instant>,
+    confirm_area: Rc<Cell<Option<guard::PaintedArea>>>,
+    blocked: Option<&'static str>,
+    zoomable: Rc<Cell<bool>>,
 }
 
 impl Preview {
@@ -80,22 +87,24 @@ impl Preview {
             frame,
             display,
             start: Start::now(),
-            painted: Default::default(),
-            ready: false,
+            visibility: Default::default(),
+            area: Default::default(),
+            scroll: Default::default(),
             zoom: false,
             confirm: None,
+            confirm_area: Default::default(),
+            blocked: None,
+            zoomable: Default::default(),
         })
     }
 
-    fn seen(&self) -> bool {
-        self.painted
-            .get()
-            .is_some_and(|v| v.is_ok_and(|paint| paint.elapsed() >= Duration::from_millis(850)))
+    fn reviewed(&self) -> bool {
+        self.visibility.get() == Visibility::Reviewed
     }
+
     fn can_send(&self) -> bool {
-        self.ready
+        self.reviewed()
             && !self.zoom
-            && self.seen()
             && self.start.remaining(SECONDS) > 0
             && self
                 .confirm
@@ -130,6 +139,13 @@ impl Panel {
     pub fn open(&self) -> bool {
         !matches!(self.step, Step::Closed)
     }
+    pub(super) fn review_scroll(&self) -> Option<&gpui::ScrollHandle> {
+        match &self.step {
+            Step::Review(view) => Some(&view.scroll),
+            _ => None,
+        }
+    }
+
     pub fn scroll_step(&self) -> usize {
         match self.step {
             Step::Closed => 0,
@@ -200,11 +216,11 @@ impl Desktop {
         let epoch = self.picture.epoch;
         let hwnd = window.handle();
         if !self.ready_for_picture()
-            || !window.valid()
+            || !trigger::preview_allowed(window)
             || epoch != guard::generation()
             || !self
                 .profile
-                .prepare_grant(|| window.valid() && epoch == guard::generation())
+                .prepare_grant(|| trigger::preview_allowed(window) && epoch == guard::generation())
         {
             return Err(UNAVAILABLE);
         }
@@ -244,12 +260,12 @@ impl Desktop {
     fn submit_picture(&mut self, w: &mut Window) -> Result<(), &'static str> {
         let window = guard::Foreground::read(w);
         if !self.ready_for_picture()
-            || !window.valid()
+            || !trigger::preview_allowed(window)
             || window.handle() != self.picture.hwnd
             || self.picture.epoch != guard::generation()
             || self.target() != self.picture.recipient
             || !self.profile.current()
-            || !window.valid()
+            || !trigger::preview_allowed(window)
         {
             return Err(DISCARD);
         }
@@ -312,13 +328,15 @@ impl Desktop {
                 let Step::Review(view) = &mut self.picture.step else {
                     return;
                 };
-                if !view.ready || view.confirm.is_some() {
+                if !view.reviewed() || view.confirm.is_some() {
                     return;
                 }
+                view.blocked = None;
                 view.zoom = !view.zoom;
                 if !view.zoom {
-                    view.painted.set(None);
-                    view.ready = false;
+                    view.visibility.set(Visibility::Waiting);
+                    view.area.set(None);
+                    focus = OpenPicture;
                 } else {
                     focus = ZoomPicture;
                 }
@@ -327,14 +345,32 @@ impl Desktop {
                 let Step::Review(view) = &mut self.picture.step else {
                     return;
                 };
-                if view.zoom || !view.seen() || !view.ready || self.picture.recipient.is_none() {
+                if view.zoom || !view.reviewed() || self.picture.recipient.is_none() {
                     return;
                 }
                 match id {
-                    SendPicture if view.confirm.is_none() => view.confirm = Some(Instant::now()),
+                    SendPicture if view.confirm.is_none() => {
+                        view.blocked = None;
+                        view.confirm = Some(Instant::now());
+                    }
                     BackToPicture => view.confirm = None,
                     ConfirmPicture if view.can_send() => {
-                        if let Err(reason) = self.submit_picture(w) {
+                        let foreground = guard::Foreground::read(w);
+                        view.blocked = if !guard::screen_on() {
+                            Some("未发送。暂时无法确认屏幕已点亮，请稍后重试。")
+                        } else if !view
+                            .confirm_area
+                            .get()
+                            .is_some_and(|area| area.fits(foreground))
+                        {
+                            Some("未发送。请让确认按钮完整显示在同一屏幕上，移开遮挡的窗口后重试。")
+                        } else {
+                            None
+                        };
+                        if view.blocked.is_some() {
+                            view.confirm = None;
+                            view.scroll.scroll_to_bottom();
+                        } else if let Err(reason) = self.submit_picture(w) {
                             self.picture.fail(reason, w)
                         }
                     }
