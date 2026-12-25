@@ -318,7 +318,7 @@ fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
     state.dispatch(Inclusion {
         title: true,
         screen: true,
-        reason: None,
+        ..Default::default()
     });
     assert!(state.narrow(uuid::Uuid::new_v4(), both).is_none());
     let remove_title = Scope {
@@ -390,7 +390,7 @@ fn retry_survives_pause_and_image_failure_does_not_retry_a_confirmed_status() {
     state.dispatch(Inclusion {
         title: true,
         screen: true,
-        reason: None,
+        ..Default::default()
     });
     state.finish(Ok(ImageStatus::Failed));
     assert!(state.snapshot().receipt.contains("状态已确认 · 图失败"));
@@ -415,4 +415,46 @@ fn stale_snapshot_cannot_be_dispatched_even_with_a_live_grant() {
     assert!(!snapshot.active);
     assert_eq!(snapshot.receipt, "尚无发送记录");
     assert!(grant.stop.load(Ordering::Acquire));
+}
+
+#[test]
+fn withdrawal_preserves_short_retry_and_long_origin_limit() {
+    for seconds in [0, 600] {
+        let mut state = Ledger::default();
+        let both = Scope {
+            title: true,
+            screen: true,
+        };
+        let grant = Arc::new(Grant {
+            scope: both,
+            interval: 300,
+            ..synthetic()
+        });
+        assert!(state.begin(grant.clone()));
+        state.finish(Err(if seconds == 0 {
+            Error::Network
+        } else {
+            Error::Limited(seconds)
+        }));
+        let before = state.wait();
+        state.narrow(grant.id, both).unwrap();
+        let after = state.wait();
+        assert!(after <= before && !after.is_zero());
+        if seconds != 0 {
+            assert!(after > Duration::from_secs(590));
+        }
+    }
+}
+
+#[test]
+fn a_missing_caption_cannot_hide_a_failed_screen_observation() {
+    let mut state = Ledger::default();
+    assert!(state.begin(Arc::new(synthetic())));
+    state.dispatch(Inclusion {
+        title_reason: Some("没有可用标题"),
+        screen_reason: Some("采集条件不足"),
+        ..Default::default()
+    });
+    let detail = state.snapshot().delivery;
+    assert!(detail.contains("没有可用标题") && detail.contains("采集条件不足"));
 }

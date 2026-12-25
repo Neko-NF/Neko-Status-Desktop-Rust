@@ -584,11 +584,27 @@ impl Desktop {
                 let needs_review = (optional.title || optional.screen)
                     && self.profile.rules_pending()
                     && self.connect.reviewed.is_none();
-                let scope = if *minutes == 0 {
+                let mut scope = if *minutes == 0 {
                     format!("{} · 直到暂停或退出", optional.label())
                 } else {
                     format!("{} · {minutes} 分钟", optional.label())
                 };
+                if optional.title || optional.screen {
+                    let count = self
+                        .connect
+                        .reviewed
+                        .as_ref()
+                        .unwrap_or(&self.profile.rules)
+                        .len();
+                    let action = if self.connect.reviewed.is_some() {
+                        "保存排除项"
+                    } else {
+                        "前台排除"
+                    };
+                    scope.push_str(&format!(" · {action} {count} 条"));
+                } else if self.connect.reviewed.is_some() {
+                    scope.push_str(" · 放弃名单草稿");
+                }
                 let mut fields = actions().child(option(
                     AllowBase,
                     if *base {
@@ -620,31 +636,15 @@ impl Desktop {
                     .child(text(notice, 13., p.quiet))
                     .child(note("收起后继续，主动退出时通知服务。CPU、内存仅留本机。"))
                     .child(fields)
-                    .when(optional.title, |e| {
-                        e.child(note(
-                            "将发送前台程序名和窗口标题，可能包含文档名称、聊天内容。",
-                        ))
-                    })
-                    .when(optional.screen, |e| {
-                        e.child(note(
-                            "仅读取主屏的缩小图，发送 16 × 10 色块。可能透露其他窗口的配色与布局。",
-                        ))
-                    })
+                    .child(note(
+                        "应用与标题会发送前台程序名和窗口标题，可能包含文件名和聊天内容。",
+                    ))
+                    .child(note(
+                        "保护图将主屏缩为 16 × 10 色块，可能透露后台窗口的配色与布局。",
+                    ))
                     .when(optional.title || optional.screen, |e| {
                         e.child(text(
-                            format!(
-                                "仅排除前台程序（{} {} 条）。服务可能保留历史数据。",
-                                if self.connect.reviewed.is_some() {
-                                    "待保存"
-                                } else {
-                                    "本机"
-                                },
-                                self.connect
-                                    .reviewed
-                                    .as_ref()
-                                    .unwrap_or(&self.profile.rules)
-                                    .len()
-                            ),
+                            "仅检查前台程序。服务可能保留历史数据。",
                             13.,
                             p.warning,
                         ))

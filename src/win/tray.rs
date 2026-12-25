@@ -6,7 +6,7 @@ pub const NOTIFY: u32 = WM_APP + 40;
 const OPEN: usize = 10;
 const EXIT: usize = 11;
 const PAUSE: usize = 12;
-type ShareMenu = (u32, fn() -> bool);
+type ShareMenu = (u32, fn() -> Option<&'static str>);
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 
 pub fn is_action(lp: LPARAM) -> bool {
@@ -21,7 +21,7 @@ pub struct Tray {
     menu: HMENU,
     pub active: bool,
     sharing: Option<ShareMenu>,
-    live: bool,
+    scope: Option<&'static str>,
 }
 
 impl Tray {
@@ -46,7 +46,7 @@ impl Tray {
             menu: null_mut(),
             active: false,
             sharing,
-            live: false,
+            scope: None,
         };
         if disabled || icon.is_null() {
             return tray;
@@ -79,42 +79,54 @@ impl Tray {
         tray
     }
     fn refresh_status(&mut self) -> bool {
-        let Some((_, active)) = self.sharing else {
-            return true;
-        };
-        let live = active();
-        if live == self.live {
+        match self.sharing {
+            Some((_, read)) => self.set_scope(read()),
+            None => true,
+        }
+    }
+    fn set_scope(&mut self, scope: Option<&'static str>) -> bool {
+        if self.scope == scope {
             return true;
         }
-        let (label, tip) = if live {
-            (w!("分享中 · 仅设备状态"), "Neko · 分享设备状态，右键暂停")
-        } else {
-            (w!("仅本机 · 未分享"), "Neko Status · 仅本机，未分享")
+        let (label, tip) = match scope {
+            Some(name) => (
+                wide(&format!("分享中 · {name}")),
+                wide(&format!("Neko · {name}，右键暂停")),
+            ),
+            None => (
+                wide("仅本机 · 未分享"),
+                wide("Neko Status · 仅本机，未分享"),
+            ),
         };
-        // SAFETY: self owns this menu on the shell thread. Labels are static.
+        if tip.len() > self.data.szTip.len() {
+            return false;
+        }
+        // SAFETY: on the owning GUI thread. The API copies each terminated
+        // UTF-16 label. Scope-only changes keep the single existing pause item.
         let ok = unsafe {
             ModifyMenuW(
                 self.menu,
                 0,
                 MF_BYPOSITION | MF_GRAYED | MF_STRING,
                 0,
-                label,
+                label.as_ptr(),
             ) != 0
-                && if live {
-                    InsertMenuW(
-                        self.menu,
-                        2,
-                        MF_BYPOSITION | MF_STRING,
-                        PAUSE,
-                        w!("立即暂停分享"),
-                    ) != 0
-                } else {
-                    DeleteMenu(self.menu, PAUSE as u32, MF_BYCOMMAND) != 0
+                && match (self.scope, scope) {
+                    (None, Some(_)) => {
+                        InsertMenuW(
+                            self.menu,
+                            2,
+                            MF_BYPOSITION | MF_STRING,
+                            PAUSE,
+                            w!("立即暂停分享"),
+                        ) != 0
+                    }
+                    (Some(_), None) => DeleteMenu(self.menu, PAUSE as u32, MF_BYCOMMAND) != 0,
+                    _ => true,
                 }
         };
         if ok {
-            self.live = live;
-            let tip = wide(tip);
+            self.scope = scope;
             self.data.szTip.fill(0);
             self.data.szTip[..tip.len()].copy_from_slice(&tip);
         }
@@ -231,4 +243,46 @@ pub fn icon() -> HICON {
     }
     // SAFETY: correct 32×32 packed mask and color buffer sizes. Caller owns the icon.
     unsafe { CreateIcon(null_mut(), 32, 32, 1, 32, mask.as_ptr(), pixels.as_ptr()) }
+}
+
+#[cfg(test)]
+#[test]
+fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
+    // Exercise a private native popup without adding an icon to Explorer.
+    let mut tray = Tray::new(null_mut(), null_mut(), true, None);
+    // SAFETY: on this thread only. Drop owns the menu. Each native string
+    // output buffer is sized in UTF-16 units and read only on success.
+    unsafe {
+        tray.menu = CreatePopupMenu();
+        assert!(!tray.menu.is_null());
+        assert_ne!(
+            AppendMenuW(tray.menu, MF_GRAYED, 0, w!("仅本机 · 未分享")),
+            0
+        );
+        assert_ne!(AppendMenuW(tray.menu, MF_STRING, OPEN, w!("打开 Neko")), 0);
+        for scope in [
+            Some("状态、标题与保护图"),
+            Some("状态与保护图"),
+            Some("仅设备状态"),
+            None,
+            Some("状态与标题"),
+            None,
+        ] {
+            assert!(tray.set_scope(scope));
+            assert!(tray.set_scope(scope));
+            let mut text = [0u16; 128];
+            let len = GetMenuStringW(tray.menu, 0, text.as_mut_ptr(), 128, MF_BYPOSITION);
+            assert!(len > 0);
+            let expected = scope.unwrap_or("未分享");
+            assert!(String::from_utf16_lossy(&text[..len as usize]).contains(expected));
+            assert!(String::from_utf16_lossy(&tray.data.szTip).contains(expected));
+            assert_eq!(
+                GetMenuItemCount(tray.menu),
+                if scope.is_some() { 3 } else { 2 }
+            );
+            if scope.is_some() {
+                assert_eq!(GetMenuItemID(tray.menu, 2), PAUSE as u32);
+            }
+        }
+    }
 }

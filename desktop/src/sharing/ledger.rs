@@ -179,8 +179,13 @@ impl Ledger {
             self.stage = Stage::Limited;
         }
         self.before_report = true;
-        let scheduled = Instant::now() + Duration::from_secs(u64::from(next.interval));
-        self.next = Some(due.map_or(scheduled, |t| scheduled.max(t)));
+        // An idle worker keeps its original cadence (including Retry-After).
+        // A cancelled in-flight cycle is never replayed immediately.
+        let now = Instant::now();
+        self.next = Some(
+            due.filter(|t| *t > now)
+                .unwrap_or_else(|| now + Duration::from_secs(u64::from(next.interval))),
+        );
         self.grant = Some(next.clone());
         self.active().then_some(next)
     }
@@ -334,9 +339,16 @@ impl Ledger {
             fields.push("保护图");
         }
         let mut details = format!("最近交付 · {}", fields.join("、"));
-        if let Some(reason) = last.included.reason {
-            details.push_str(" · ");
-            details.push_str(reason);
+        match (last.included.title_reason, last.included.screen_reason) {
+            (Some(t), Some(s)) if t == s => details.push_str(&format!(" · {t}")),
+            (title, screen) => {
+                if let Some(reason) = title {
+                    details.push_str(&format!(" · 标题跳过（{reason}）"));
+                }
+                if let Some(reason) = screen {
+                    details.push_str(&format!(" · 保护图跳过（{reason}）"));
+                }
+            }
         }
         details.push_str(match last.image {
             ImageStatus::None => "",

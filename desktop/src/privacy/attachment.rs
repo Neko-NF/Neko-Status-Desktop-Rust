@@ -35,7 +35,8 @@ pub struct Attachment {
 pub struct Inclusion {
     pub title: bool,
     pub screen: bool,
-    pub reason: Option<&'static str>,
+    pub title_reason: Option<&'static str>,
+    pub screen_reason: Option<&'static str>,
 }
 
 #[cfg(test)]
@@ -71,7 +72,8 @@ pub fn collect(
         return Some((
             Attachment::default(),
             Inclusion {
-                reason: Some("重连首轮仅发状态"),
+                title_reason: scope.title.then_some("重连首轮仅发状态"),
+                screen_reason: scope.screen.then_some("重连首轮仅发状态"),
                 ..Default::default()
             },
         ));
@@ -103,12 +105,8 @@ pub fn collect(
         let sent = Inclusion {
             title: result.title.is_ok(),
             screen: result.screen.is_ok(),
-            reason: result
-                .title
-                .as_ref()
-                .err()
-                .and_then(reason)
-                .or_else(|| result.screen.as_ref().err().and_then(reason)),
+            title_reason: result.title.as_ref().err().and_then(reason),
+            screen_reason: result.screen.as_ref().err().and_then(reason),
         };
         let extra = Attachment {
             caption: result.title.ok().map(|c| Caption {
@@ -125,7 +123,8 @@ pub fn collect(
         Some((
             Attachment::default(),
             Inclusion {
-                reason: Some("当前环境不采集"),
+                title_reason: scope.title.then_some("当前环境不采集"),
+                screen_reason: scope.screen.then_some("当前环境不采集"),
                 ..Default::default()
             },
         ))
@@ -144,6 +143,7 @@ mod tests {
         assert!(collect(scope, false, &[], || false).is_none());
         let (extra, included) = collect(scope, true, &[], || true).unwrap();
         assert!(extra.caption.is_none() && extra.screen.is_none());
-        assert_eq!(included.reason, Some("重连首轮仅发状态"));
+        assert_eq!(included.title_reason, included.screen_reason);
+        assert_eq!(included.title_reason, Some("重连首轮仅发状态"));
     }
 }

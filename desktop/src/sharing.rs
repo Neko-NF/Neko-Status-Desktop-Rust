@@ -46,11 +46,12 @@ pub struct Sharing {
 static TRAY: Mutex<std::sync::Weak<Grant>> = Mutex::new(std::sync::Weak::new());
 
 #[cfg(windows)]
-pub fn is_live() -> bool {
+pub fn tray_scope() -> Option<&'static str> {
     TRAY.lock()
         .ok()
         .and_then(|g| g.upgrade())
-        .is_some_and(|g| g.live(&g.stop))
+        .filter(|g| g.live(&g.stop))
+        .map(|g| g.scope.label())
 }
 
 struct Grant {
@@ -158,6 +159,7 @@ impl Sharing {
             || !matches!(minutes, 0 | 15 | 30 | 60)
             || protocol::origin(origin).as_deref() != Some(origin)
             || !protocol::valid_key(key)
+            || ((scope.title || scope.screen) && profile.rules_pending())
             || !profile.current()
         {
             return false;
