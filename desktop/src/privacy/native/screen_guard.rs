@@ -24,14 +24,6 @@ fn block(why: ScreenBlock) -> Failure {
     Failure::Omit(Omitted::Screen(why))
 }
 
-fn identifiable(name: &str) -> Attempt<()> {
-    // The owner of a UWP frame may be unrelated to the hosted application.
-    if name.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
-        return Err(block(ScreenBlock::Unknown));
-    }
-    Ok(())
-}
-
 impl Layout {
     fn primary(mut self, focus: Focus) -> Attempt<Self> {
         let [width, height] = self.size;
@@ -86,7 +78,9 @@ impl Layout {
             if keys.contains(&key) {
                 return Err(block(ScreenBlock::Excluded));
             }
-            identifiable(&name)?;
+            if super::hosted(&name) {
+                return Err(block(ScreenBlock::Unknown));
+            }
             owners.push((pid, process));
         }
         Ok(owners)
@@ -96,14 +90,10 @@ impl Layout {
 pub(super) fn capture(
     source: &impl Inspect,
     focus: Focus,
-    name: &str,
     rules: &[String],
     current: &dyn Fn() -> bool,
     stable: impl Fn() -> Attempt<()>,
 ) -> Attempt<Option<mosaic::Protected>> {
-    if !rules.is_empty() {
-        identifiable(name)?;
-    }
     let inspect = || {
         let observed = source.layout(focus, current);
         stable()?;

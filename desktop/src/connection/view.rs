@@ -204,7 +204,7 @@ impl Desktop {
                     let action = if self.connect.reviewed.is_some() {
                         "保存排除项"
                     } else {
-                        "前台排除"
+                        "排除名单"
                     };
                     scope.push_str(&format!(" · {action} {count} 条"));
                 } else if self.connect.reviewed.is_some() {

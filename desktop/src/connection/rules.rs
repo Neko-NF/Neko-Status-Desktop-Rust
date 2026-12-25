@@ -12,6 +12,7 @@ pub(super) struct Editor {
     picker: Option<Picker>,
     initial: Vec<String>,
     page: usize,
+    save_delay: Option<Instant>,
     handles: [FocusHandle; PAGE],
     input: Entity<InputState>,
     warning: Option<&'static str>,
@@ -56,10 +57,17 @@ impl Form {
             None => 2 * editor.page,
         })
     }
-    pub(super) fn poll_picker(&mut self) -> bool {
+    pub(super) fn poll_rules(&mut self) -> bool {
         let Some(editor) = &mut self.editor else {
             return false;
         };
+        if editor
+            .save_delay
+            .is_some_and(|start| start.elapsed() >= Duration::from_millis(600))
+        {
+            editor.save_delay = None;
+            return true;
+        }
         editor
             .picker
             .as_mut()
@@ -81,6 +89,20 @@ impl Form {
             format!("已排除 {} 个应用", profile.rules.len())
         }
     }
+}
+
+fn restore_saved(names: &mut Vec<String>, original: &str) -> Result<(), &'static str> {
+    // Some migrated profiles contain different spellings with the same
+    // runtime match key. Undo follows the original storage equality.
+    if names.len() >= 64 {
+        return Err("名单已满。请先移除一项，再撤销移除。");
+    }
+    names.push(original.to_owned());
+    if !privacy::valid_rules(names) {
+        names.pop();
+        return Err("名单中已有这个程序。");
+    }
+    Ok(())
 }
 
 fn edit(names: &mut Vec<String>, name: String, add: bool) -> Result<(), &'static str> {
@@ -187,6 +209,7 @@ impl Desktop {
                 picker: None,
                 initial: names.clone(),
                 page: 0,
+                save_delay: None,
                 handles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                 input,
                 names,
@@ -203,7 +226,14 @@ impl Desktop {
             self.pick_action(id, w, cx);
             return;
         }
-        if self.connect.picking() {
+        if self.connect.picking()
+            || (id == SaveRules
+                && self
+                    .connect
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.save_delay.is_some()))
+        {
             return;
         }
         let Some(mut editor) = self.connect.editor.take() else {
@@ -275,7 +305,11 @@ impl Desktop {
         if restore && !editor.initial.iter().any(|n| n == name) {
             return;
         }
-        editor.warning = edit(&mut editor.names, name.to_owned(), restore).err();
+        editor.warning = if restore {
+            restore_saved(&mut editor.names, name).err()
+        } else {
+            edit(&mut editor.names, name.to_owned(), false).err()
+        };
         editor.retain_originals();
         editor.page = editor.page.min(editor.last_page());
         if editor.input.read(cx).value().to_lowercase() == name.to_lowercase()
@@ -406,26 +440,52 @@ impl Desktop {
                     .when(editor.page < last, |e| e.child(button(NextRules, "下一页"))),
             );
         }
+        let label = if consent {
+            "确认名单并返回"
+        } else {
+            "保存名单"
+        };
         panel.child(
             row()
                 .gap(px(8.))
                 .flex_wrap()
                 .child(button(CloseRules, "放弃修改"))
-                .child(button(
-                    SaveRules,
-                    if consent {
-                        "确认名单并返回"
-                    } else {
-                        "保存名单"
+                .when_else(
+                    editor.save_delay.is_none(),
+                    |e| e.child(button(SaveRules, label)),
+                    |e| {
+                        e.child(
+                            row()
+                                .h(px(36.))
+                                .px(px(12.))
+                                .rounded(px(8.))
+                                .bg(rgb(p.base))
+                                .id("rules-wait")
+                                .role(Role::Button)
+                                .aria_label(label)
+                                .child(text(label, 14., p.quiet))
+                                .a11y_disabled(true),
+                        )
                     },
-                )),
+                ),
         )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::edit;
+    use super::{edit, restore_saved};
+    #[test]
+    fn can_restore_the_original_spelling_next_to_a_legacy_alias() {
+        let mut names = vec!["Cafe\u{301}.exe".into()];
+        restore_saved(&mut names, "Café.exe").unwrap();
+        assert_eq!(names, ["Cafe\u{301}.exe", "Café.exe"]);
+        assert!(restore_saved(&mut names, "CAFÉ.exe").is_err());
+        assert_eq!(names.len(), 2);
+        let mut full: Vec<_> = (0..64).map(|i| format!("{i}.exe")).collect();
+        assert!(restore_saved(&mut full, "last.exe").is_err());
+        assert_eq!(full.len(), 64);
+    }
     #[test]
     fn never_replace_or_remove_similar_exclusions_implicitly() {
         let mut names = vec!["Café.exe".to_string()];

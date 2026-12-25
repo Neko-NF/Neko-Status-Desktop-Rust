@@ -200,6 +200,11 @@ impl Desktop {
             }
             _ => return,
         }
+        // The new Save control may sit under Add Selected or Back.
+        // The second click must never confirm a newly displayed draft.
+        if editor.picker.is_none() {
+            editor.save_delay = Some(Instant::now());
+        }
         self.keys[focus as usize].focus(w, cx);
         cx.notify();
     }

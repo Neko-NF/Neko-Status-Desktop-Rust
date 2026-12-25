@@ -112,7 +112,7 @@ impl Form {
             });
             return true;
         }
-        if self.poll_picker() {
+        if self.poll_rules() {
             return true;
         }
         if let Step::Site { check, .. } = &mut self.stage {

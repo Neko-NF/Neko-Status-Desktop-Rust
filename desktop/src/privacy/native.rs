@@ -27,6 +27,7 @@ pub(super) enum Omitted {
     Retry,
     Locked,
     Excluded,
+    UnknownOwner,
     Screen(ScreenBlock),
     Unavailable,
     NoCaption,
@@ -196,6 +197,11 @@ fn observe(
         return Err(Failure::Omit(Omitted::Excluded));
     }
 
+    // A UWP frame can display a different application's title. The host
+    // basename cannot establish that the real app passed the exclusions.
+    if !scope.rules.is_empty() && hosted(&name) {
+        return Err(Failure::Omit(Omitted::UnknownOwner));
+    }
     let read = || {
         stable()?;
         let units = source.length(focus).ok_or(UNAVAILABLE)?;
@@ -217,11 +223,10 @@ fn observe(
     let first = caption.then(read).transpose()?;
     let screen = if scope.screen {
         stable()?;
-        let protected =
-            match screen_guard::capture(source, focus, &name, scope.rules, &current, stable) {
-                Err(Failure::Omit(why @ Omitted::Screen(_))) => Err(why),
-                result => result?.ok_or(Omitted::Unavailable),
-            };
+        let protected = match screen_guard::capture(source, focus, scope.rules, &current, stable) {
+            Err(Failure::Omit(why @ Omitted::Screen(_))) => Err(why),
+            result => result?.ok_or(Omitted::Unavailable),
+        };
         // Reopen and match the executable before another caption query.
         // A failed image still needs this check to keep an authorized title.
         if identify()?.0 != name || caption.then(read).transpose()? != first {
@@ -253,6 +258,10 @@ fn observe(
 enum Text {
     Skipped(usize),
     Read(Zeroizing<String>),
+}
+
+fn hosted(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ApplicationFrameHost.exe")
 }
 
 fn exact(buffer: &[u16], units: usize) -> Option<Zeroizing<String>> {

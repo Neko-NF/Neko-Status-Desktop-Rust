@@ -257,13 +257,35 @@ fn unidentifiable_host_or_lost_foreground_is_not_a_clear_screen() {
     let host = Fixture::default();
     host.path
         .set(r"C:\Windows\System32\ApplicationFrameHOST.exe");
-    let items = host.run(Scope {
-        app: AppMode::Off,
-        rules: &["Mail.exe".into()],
-        ..both()
-    });
-    assert!(items.screen.err() == Some(Omitted::Screen(ScreenBlock::Unknown)));
-    assert_eq!((host.seen(Length), host.seen(Prepare)), (0, 0));
+    for app in [AppMode::Name, AppMode::WithTitle, AppMode::Off] {
+        for screen in [false, true] {
+            let items = host.run(Scope {
+                app,
+                screen,
+                rules: &["Mail.exe".into()],
+                ..both()
+            });
+            assert!(
+                items.app.err()
+                    == Some(if app == AppMode::Off {
+                        Omitted::Off
+                    } else {
+                        Omitted::UnknownOwner
+                    })
+            );
+            assert!(
+                items.screen.err()
+                    == Some(if screen {
+                        Omitted::UnknownOwner
+                    } else {
+                        Omitted::Off
+                    })
+            );
+        }
+    }
+    for step in [Length, Step::Text, Inspect, Prepare, Copy] {
+        assert_eq!(host.seen(step), 0);
+    }
 
     let lost = Fixture {
         layout: |s| {
