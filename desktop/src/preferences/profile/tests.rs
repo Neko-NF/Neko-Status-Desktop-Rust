@@ -460,3 +460,53 @@ fn invalid_duplicate_stale_and_poisoned_edits_fail_closed() {
     assert!(fresh.save_rules(vec![], || true).is_err());
     assert_eq!(dir.open().rules, ["Other.exe"]);
 }
+
+#[test]
+fn a_restored_settings_file_cannot_resurrect_a_revoked_startup_choice() {
+    use crate::{
+        privacy::{AppMode, Scope},
+        vault::{Vault, startup::Plan},
+    };
+    let dir = Fixture::new();
+    let mut p = dir.open();
+    assert!(p.prepare_grant(|| true));
+    let mut v = Vault::fixture();
+    v.save("https://fixture.example", "synthetic-only", || true)
+        .unwrap();
+    let plan = Plan {
+        scope: Scope {
+            app: AppMode::WithTitle,
+            screen: true,
+        },
+        minutes: 15,
+        device_id: 7,
+    };
+    let original = v.remember_startup(plan, &p, || true).unwrap();
+    let prefs = Preferences {
+        mode: Mode::Dark,
+        ..p.prefs
+    };
+    assert!(p.save(prefs, p.interval));
+    assert!(v.startup_current(&original));
+    assert!(original.plan(&dir.open()) == Some(plan));
+    let preview = dir.preview();
+    {
+        let _edit = v.invalidate_startup().unwrap();
+        p.import(&preview, || true).unwrap();
+    }
+    {
+        let _edit = v.invalidate_startup().unwrap();
+        p.undo(|| true).unwrap();
+    }
+    assert!(v.startup().unwrap().is_none());
+    assert!(!v.startup_current(&original));
+    let next = v.remember_startup(plan, &p, || true).unwrap();
+    {
+        let _edit = v.invalidate_startup().unwrap();
+        assert!(p.save_rules(vec!["Private.exe".into()], || false).is_err());
+    }
+    assert!(p.rules_pending());
+    assert!(!dir.open().rules_pending());
+    assert!(!v.startup_current(&next));
+    assert!(v.startup().unwrap().is_none());
+}

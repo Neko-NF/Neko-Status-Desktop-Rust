@@ -90,6 +90,7 @@ pub enum Icon {
     Cpu,
     Memory,
     Power,
+    Timer,
     Expand,
     Collapse,
     Next,
@@ -100,6 +101,7 @@ impl Icon {
     // Original paths on a 24-unit grid. Bell has its own provenance and motion.
     pub fn draw(self, color: u32, side: f32) -> Svg {
         let path = match self {
+            Self::Timer => "M9 2h6M12 2v3M18 7l2-2M20 13a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM12 9v4l3 2",
             Self::Check => "M4 12l5 5L20 6",
             Self::Home => "M3 10 12 3l9 7v9q0 2-2 2h-5v-7h-4v7H5q-2 0-2-2Z",
             Self::Account => {

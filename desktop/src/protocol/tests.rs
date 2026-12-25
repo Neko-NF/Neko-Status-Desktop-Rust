@@ -645,6 +645,36 @@ fn cancel_while_waiting_drops_the_request_and_prevents_exchange() {
 }
 
 #[test]
+fn scheduled_reports_with_saved_authorization_need_the_same_device_receipt() {
+    for (body, expected) in [
+        (r#"{"success":true,"deviceId":81}"#, Ok(ImageStatus::None)),
+        (r#"{"success":true}"#, Err(Error::Unconfirmed)),
+        (r#"{"success":true,"deviceId":82}"#, Err(Error::Conflict)),
+        (
+            r#"{"success":true,"deviceId":"81"}"#,
+            Err(Error::Unconfirmed),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || {
+            report(
+                &target,
+                "fixture-key",
+                Some(81),
+                basic(),
+                Attachment::default(),
+                &AtomicBool::new(false),
+                || true,
+            )
+        });
+        let (stream, _) = fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
+        answer(stream, 200, "", body);
+        assert_eq!(worker.join().unwrap(), expected);
+    }
+}
+
+#[test]
 fn never_report_an_unobserved_charge_or_screen_as_a_fact() {
     for screen in [None, Some("off")] {
         let fixture = Fixture::new();
@@ -653,6 +683,7 @@ fn never_report_an_unobserved_charge_or_screen_as_a_fact() {
             report(
                 &target,
                 "fixture-key",
+                None,
                 Basic {
                     away: false,
                     battery: None,
@@ -706,6 +737,7 @@ fn late_revocation_blocks_every_route_before_dispatch() {
         report(
             &target,
             "fixture",
+            None,
             basic(),
             Attachment::fixture(AppMode::WithTitle, true),
             &stop,
@@ -856,6 +888,7 @@ fn a_known_limit_outlives_the_grant_and_covers_manual_and_periodic_reports() {
                 report(
                     &site,
                     "fixture",
+                    None,
                     basic(),
                     Attachment::default(),
                     &stop,
@@ -930,6 +963,7 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
             report(
                 &target,
                 "fixture-key",
+                None,
                 basic(),
                 Attachment::default(),
                 &AtomicBool::new(false),
@@ -1003,6 +1037,7 @@ fn app_mode_and_protected_image_travel_independently_and_acknowledge_separately(
             report(
                 &target,
                 "fixture-key",
+                None,
                 basic(),
                 Attachment::fixture(app, screen),
                 &AtomicBool::new(false),
@@ -1184,6 +1219,7 @@ fn isolated_server_import_round_trip() {
         let image = report(
             target,
             &key,
+            None,
             Basic {
                 away: false,
                 battery: Some(86),
@@ -1247,7 +1283,15 @@ fn isolated_server_import_manual() {
         ..basic()
     };
     assert_eq!(
-        report(target, &key, later, Attachment::default(), &stop, || true),
+        report(
+            target,
+            &key,
+            None,
+            later,
+            Attachment::default(),
+            &stop,
+            || true
+        ),
         Ok(ImageStatus::None)
     );
 }

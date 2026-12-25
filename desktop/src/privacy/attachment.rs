@@ -150,6 +150,7 @@ pub fn collect(
     retry: bool,
     rules: &[String],
     current: impl Fn() -> bool,
+    recheck: impl Fn() -> bool,
 ) -> Option<(Attachment, Inclusion)> {
     if !current() {
         return None;
@@ -181,13 +182,14 @@ pub fn collect(
                 rules,
             },
             &current,
+            recheck,
         )
         .ok()?;
         current().then(|| from_observation(result))
     }
     #[cfg(any(not(windows), test))]
     {
-        let _ = rules;
+        let _ = (rules, recheck);
         omit("当前环境不采集")
     }
 }
@@ -216,8 +218,8 @@ mod tests {
     fn no_protected_input_before_validation_or_during_retry() {
         for app in [AppMode::Name, AppMode::WithTitle] {
             let scope = Scope { app, screen: true };
-            assert!(collect(scope, false, &[], || false).is_none());
-            let (extra, included) = collect(scope, true, &[], || true).unwrap();
+            assert!(collect(scope, false, &[], || false, || true).is_none());
+            let (extra, included) = collect(scope, true, &[], || true, || true).unwrap();
             assert!(extra.app.is_none() && extra.screen.is_none());
             assert_eq!(included.app, AppMode::Off);
             assert_eq!(included.app_reason, included.screen_reason);

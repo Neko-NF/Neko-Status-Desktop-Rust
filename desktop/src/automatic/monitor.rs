@@ -1,0 +1,167 @@
+use super::*;
+
+impl Desktop {
+    pub(super) fn watch_automatic(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.automatic.task = Some(cx.spawn_in(w, async move |weak, cx| {
+            let mut enabled = false;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(125))
+                    .await;
+                let keep = weak.update_in(cx, |s, w, cx| s.automatic_tick(&mut enabled, w, cx));
+                if !keep.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn automatic_tick(
+        &mut self,
+        enabled: &mut bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.automatic.busy() {
+            return false;
+        }
+        let previous = self.automatic.scroll_step();
+        let changed = self.poll_automatic(w, cx);
+        let phase = self.automatic.scroll_step();
+        if previous != phase {
+            let focus = if self.automatic.busy() {
+                CancelStartup
+            } else if self.host.borrow().snapshot().active {
+                Pause
+            } else {
+                Privacy
+            };
+            self.keys[focus as usize].focus(w, cx);
+        }
+        let ready = matches!(&self.automatic.phase,
+            Phase::Confirm(_, _, at) if at.elapsed() >= Duration::from_millis(800));
+        if changed || previous != phase || ready != *enabled {
+            *enabled = ready;
+            cx.notify();
+        }
+        self.automatic.busy()
+    }
+
+    fn poll_automatic(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        let window = guard::Foreground::read(w);
+        let visible = w.is_visible()
+            && w.is_window_active()
+            && privacy::manual::trigger::preview_allowed(window);
+        if self.page != Page::Privacy
+            || self.ask_close
+            || !self.tray
+            || !guard::monitor_ready()
+            || self.host.borrow().snapshot().active
+        {
+            self.cancel_automatic();
+            return true;
+        }
+        match &mut self.automatic.phase {
+            Phase::Countdown(pending) => {
+                if pending.cold.epoch != guard::generation() {
+                    self.automatic.end("桌面已切换。本次未启动上报。", true);
+                    return true;
+                }
+                let area = pending
+                    .visible
+                    .get()
+                    .filter(|a| visible && guard::screen_on() && a.fits(window));
+                let shown = area.is_some();
+                if pending.counter.is_none() {
+                    if !pending.cold.fresh()
+                        || pending.cold.created.elapsed() >= Duration::from_secs(5)
+                    {
+                        self.automatic
+                            .end("未能完整显示倒计时。本次未启动上报。", true);
+                        return true;
+                    }
+                    if !shown {
+                        return false;
+                    }
+                    pending.counter = Some(Countdown::new());
+                    return true;
+                }
+                let Some(left) = pending.counter.as_mut().and_then(|timer| timer.tick(shown))
+                else {
+                    self.automatic.end(
+                        if shown {
+                            "倒计时中断。本次未启动上报。"
+                        } else {
+                            "未能完整显示倒计时。本次未启动上报。"
+                        },
+                        true,
+                    );
+                    return true;
+                };
+                if left != 0 {
+                    return std::mem::replace(&mut pending.left, left) != left;
+                }
+                let Some(area) = area else {
+                    self.cancel_automatic();
+                    return true;
+                };
+                let plan = pending.plan;
+                let consent = sharing::Consent {
+                    startup: Some((pending.cold.ticket.clone(), area)),
+                    epoch: pending.cold.epoch,
+                    window,
+                    scope: plan.scope,
+                    minutes: plan.minutes,
+                    screen_interval: self
+                        .profile
+                        .prefs
+                        .screenshot
+                        .interval()
+                        .filter(|_| plan.scope.screen),
+                };
+                if self.host.borrow_mut().start(consent, &self.profile) {
+                    self.automatic.phase = Phase::Idle;
+                    self.automatic.note = None;
+                    self.retry_motion = None;
+                    self.history_open = false;
+                    Self::observe_reports(cx);
+                } else {
+                    self.refresh_automatic();
+                    self.automatic
+                        .end("未能启动上报。请核对配对和本机设置。", true);
+                }
+                true
+            }
+            _ if !visible => {
+                self.cancel_automatic();
+                true
+            }
+            Phase::Checking(check, scope, minutes) => {
+                let Some(result) = check.poll() else {
+                    return false;
+                };
+                let plan = match result {
+                    Ok(device_id) => Plan {
+                        device_id,
+                        scope: *scope,
+                        minutes: *minutes,
+                    },
+                    Err(reason) => {
+                        self.automatic.end(reason, true);
+                        return true;
+                    }
+                };
+                let Phase::Checking(check, _, _) = std::mem::take(&mut self.automatic.phase) else {
+                    return false;
+                };
+                self.automatic.phase = Phase::Confirm(check, plan, Instant::now());
+                true
+            }
+            Phase::Confirm(check, ..) if !check.live() => {
+                self.automatic.end("确认已过期。未记住授权。", true);
+                true
+            }
+            _ => false,
+        }
+    }
+}

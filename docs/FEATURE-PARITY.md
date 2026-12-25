@@ -5,6 +5,7 @@
 - M 指 [main/src/main](https://github.com/Neko-NF/Neko-Status-Desktop/tree/83349259253ccdaaab290e7cbca887b918c30f71/src/main)，P 指同版 src/renderer/js/pages 下对应的 .page.js，A 指 native/presence-agent/src，V 指 [rewrite-v2/client](https://github.com/Neko-NF/Neko-Status-Desktop/tree/493bd0a7699765d7c236e1fdf958360b15d21af4/client) 的 host/*.ts 或所列子目录。主导航、设置、弹层查 src/renderer/index.html 第 58–70、1039–1240、2020–2400、2534–2998 行。实际发行物及历史查决定页。
 - S 指授权 server-import 1d1303e 的 nekostatus/app/api 对应 route.ts，R 指 [desktop/src](../desktop/src) 下的 Rust 模块。初核基线为 32e2245，以下包含本轮已落地变化。原版源码或仅有计划不证明该能力有效。
 - MISSING 缺少，SCAFFOLD 只有骨架，DEMO_ONLY 仅演示，PARTIAL 部分路径可用，IMPLEMENTED 路径已实现待验，VERIFIED 实际用户路径验收通过，IMPROVED 已验收且有同条件改进证据。只有 Windows 同候选真实路径才可提升至后两种。多步骤以未闭合部分为准。
+- 14 只记录开机自启动的默认路径。另行开启 37 后，登录启动也要显示窗口和可取消倒计时，不能在托盘静默恢复上报。
 
 |编号|用户任务|旧版行为与定位|实现状态|当前实现、差距和证据|完成条件与下一步|
 |---|---|---|---|---|---|
@@ -49,7 +50,7 @@
 |35|P3 旧外观、实验室、数学曲线、辅助线和控制台|P ui-lab、renderer/js/components/{loading-curves,developer-mode,developer-console}、M app-shell|MISSING|无旧实验入口。R palette、motion 继续承担新版品质|旧预设和调试入口不进入普通模式。保持 GPUI 图标、主题、高对比和状态反馈。开发诊断另隔离|
 |36|P3 Chromium 缓存和本地测试账号|M main.js:207–248、ipc/auth.ipc.js:117、P settings。多处开关分别写同一配置|MISSING|R main 仅显式 --demo、--pair-lab 启用 Windows 演示。普通模式若继承旧版隔离变量则停止，手动启动有恢复提示。无假账号回退|普通模式无虚假登录和演示数据。开发模式不能写真实凭据或发送数据|
 |36b|P3 重复入口、重复设置|M app-shell.js 与 P dashboard、settings 共享多处开关|PARTIAL|R main、resident 复用部分动作，菜单与窗口状态仍需联验|修改后所有入口同步显示同一状态，旧入口无额外权限|
-|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|MISSING|当前版本只支持本次授权，逐项记住与倒计时未接入|默认关闭。逐项另选，每次启动上报前有可取消的可见倒计时。取消、到期、撤回、锁屏、目标或规则变化时不恢复。不得恢复清晰图授权|
+|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，首条仅状态，后续可选应用名、标题、保护图。待 Windows 实机 · M2|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
 
 ## 证据索引
 
@@ -68,3 +69,4 @@
 - K　[独立账号](../desktop/README.md#账号)。Linux X11 原生 GPUI 在隔离桌面用合成账号、内存凭据槽、回环限定源站和替代前台检测，直连原 S 空库。注册、登录、刷新、续期、改错再改对密码、退出、再登录退出共 12 次请求，5 条刷新会话均撤销，无设备、上报或退出事件。另验未替换适配器的协议测试。不能替代 Windows WinCred、锁屏和实际桌面验收。
 - L　[截图间隔](../desktop/src/sharing/timing.rs)。Linux X11 原生 GPUI 设 47 秒，换自动、重启、恢复定时、只读失败与重试、示例导入还原。真实临时文件另验兼容和回退。隔离调度测试用合成图、5 秒状态和 10 秒截图，在 35 秒内 9 次上报、4 次取图，含断线、回执丢失、重连及缩权。原生桌面、跨屏和睡眠仍待验。
 - M1　[立即截图](../desktop/src/picture.rs)。Linux GPUI 私有 X11 以合成主屏、前台、设备与内存凭据替代 Windows，直连授权 S 原包空库。预览取消、到期、最小化及重启均无流量。1120×720 明暗及 344×401 窄窗实看，1600×900 合成大图放大、滚动与返回。键盘或双击在最终确认前零流量，各一次设备校验和一次上报，320×180 PNG 逐字节相同，无应用、标题、报告指纹、退出事件或重传。协议另测后续基础上报仍保留旧图。真实 Windows 路径未验。
+- M2　[启动后上报](../desktop/src/automatic.rs)与[本机确认](../desktop/src/vault/startup.rs)。隔离 Linux GPUI、临时凭据与合成设备直连授权 S 原包空库。重启后首个可取消帧 15 秒内无流量，随后核对并收到一次基础上报回执。主动退出 1 次通知，暂停后退出 0 次。另验全选重启取消、失焦、最小化、关闭启动后上报再启动，均未多发。显示器、会话、托盘与凭据由适配器替代。另用 Wine 合成窗口实测重叠检测函数。非激活置顶、工具窗、半透明和单像素遮挡会阻止，纯边缘接触与全透明放行。未覆盖瞬时浮层和所有合成器，Windows 真实登录、辅助工具、跨屏、撤回和关机恢复仍需实测。

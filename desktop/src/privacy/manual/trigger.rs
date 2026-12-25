@@ -15,6 +15,16 @@ pub(crate) enum Method {
 
 const CANCELLED: &str = "已取消截图";
 
+/// Keep the same input-desktop and DWM visibility requirements after capture.
+/// A virtual desktop can hide this window without clearing WS_VISIBLE.
+pub(crate) fn preview_allowed(window: desktop_guard::Foreground) -> bool {
+    #[cfg(all(windows, not(test)))]
+    if !windows::on_preview_desktop(window.handle()) {
+        return false;
+    }
+    window.valid()
+}
+
 /// Run on a fresh dedicated thread, never on the UI thread or a worker pool.
 /// The initial click and operation lifetime must still match. Minimization
 /// during this operation is expected and does not itself revoke the request.

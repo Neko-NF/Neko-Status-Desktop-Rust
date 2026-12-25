@@ -1,5 +1,152 @@
 use super::*;
 
+fn waiting(label: &'static str, p: Ink) -> impl IntoElement {
+    row()
+        .h(px(36.))
+        .px(px(11.))
+        .rounded(px(8.))
+        .bg(rgb(p.base))
+        .text_size(px(14.))
+        .text_color(rgb(p.quiet))
+        .id("confirm-wait")
+        .role(Role::Button)
+        .aria_label(label)
+        .child(label)
+        .a11y_disabled(true)
+}
+
+impl Desktop {
+    pub(crate) fn consent_summary(&self, panel: Div, cx: &Context<Self>) -> Option<Div> {
+        let Step::Consent {
+            startup,
+            base,
+            optional,
+            minutes,
+            since,
+        } = &self.connect.stage
+        else {
+            return None;
+        };
+        let p = self.ink;
+        let host = self.host.borrow();
+        let preview = host.preview();
+        let note = |s: &'static str| text(s, 13., p.quiet);
+        // GPUI Kit scrolls the innermost marked control into view on Tab.
+        // Include the focus ring without changing the button's hit box.
+        let button = |id, label| {
+            div()
+                .py(px(8.))
+                .my(px(-8.))
+                .child(self.button(id, label, false, cx).child(label))
+                .a11y_disabled(false)
+        };
+        let action = if *startup {
+            "核对设备"
+        } else if preview {
+            "开始模拟"
+        } else {
+            "开始上报"
+        };
+        let too_short = *startup && optional.any() && self.interval >= minutes.saturating_mul(60);
+        let needs_review =
+            optional.any() && self.profile.rules_pending() && self.connect.reviewed.is_none();
+        let mut scope = if *minutes == 0 {
+            format!("{} · 直到暂停或退出", optional.label())
+        } else {
+            format!("{} · {minutes} 分钟", optional.label())
+        };
+        if *startup && optional.any() {
+            scope.push_str(&format!(" · 排除名单 {} 条", self.profile.rules.len()));
+        }
+        let available = !self.storage_unavailable();
+        let summary = panel
+            .child(
+                row()
+                    .gap(px(9.))
+                    .child(Icon::Shield.draw(p.accent, 20.))
+                    .child(bold(
+                        if *startup {
+                            "下次启动时"
+                        } else {
+                            "本次上报"
+                        },
+                        17.,
+                        p.text,
+                    )),
+            )
+            .child(note("服务器"))
+            .child(destination(host.origin().unwrap_or_default(), p))
+            .child(div().h(px(1.)).bg(rgb(p.line)))
+            .child(if *base {
+                bold(scope, 14., p.text)
+            } else {
+                note("请先选择设备状态。")
+            })
+            .when(*startup, |e| e.child(note("每次启动时有 15 秒可以取消。")))
+            .when(*startup && optional.any(), |e| {
+                e.child(note(
+                    "第一条只发设备状态。从第二条开始分享所选内容，按已保存的名单排除。",
+                ))
+            })
+            .map(|panel| self.rule_entry(panel, cx))
+            .when(needs_review, |e| {
+                e.child(text(
+                    "名单上次保存失败，需重新核对才能附加内容。",
+                    14.,
+                    p.danger,
+                ))
+            })
+            .when(!optional.any() && self.connect.reviewed.is_some(), |e| {
+                e.child(text("仅选设备状态时，名单草稿不会保存。", 13., p.warning))
+            })
+            .when(too_short, |e| {
+                e.child(text(
+                    "当前时长只够发一条设备状态。请延长时长，或在设置中缩短上报间隔。",
+                    14.,
+                    p.warning,
+                ))
+            })
+            .when(!preview, |e| {
+                e.child(note(match (self.prefs.close, self.tray) {
+                    (preferences::CloseAction::Tray, true) => {
+                        "关闭窗口后继续上报，可从托盘暂停。主动退出时会尝试通知服务器。"
+                    }
+                    (preferences::CloseAction::Ask, _) => {
+                        "最小化后继续上报。主动退出时会尝试通知服务器。"
+                    }
+                    (preferences::CloseAction::Tray, false) => {
+                        "点 × 退出并停发。Ctrl+W 最小化后继续上报。退出时会尝试通知服务器。"
+                    }
+                    (preferences::CloseAction::Exit, _) => {
+                        "点 × 或按 Ctrl+W 退出并停发。最小化后继续上报。退出时会尝试通知服务器。"
+                    }
+                }))
+            })
+            .child(div().h(px(1.)).bg(rgb(p.line)))
+            .child(note(if *startup {
+                "现在只核对设备指纹，不会上报。确认后才会记住你的选择。"
+            } else if preview {
+                "离线示例，不会向服务器发送数据。"
+            } else {
+                "当前未上报。开始前会核对设备指纹。"
+            }))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(button(CancelDevice, "取消"))
+                    .child(
+                        if *base && available && since.is_none() && !needs_review && !too_short {
+                            button(StartShare, action).into_any_element()
+                        } else {
+                            waiting(action, p).into_any_element()
+                        },
+                    ),
+            );
+        Some(summary)
+    }
+}
+
 impl Desktop {
     // Preserve the hit targets of Edit and Cancel as a wait expires.
     pub(crate) fn submit_when_ready(
@@ -88,20 +235,7 @@ impl Desktop {
                 .a11y_disabled(false)
         };
         let button = |id, label| option(id, label, false);
-        let pending = |label: &'static str| {
-            row()
-                .h(px(36.))
-                .px(px(11.))
-                .rounded(px(8.))
-                .bg(rgb(p.base))
-                .text_size(px(14.))
-                .text_color(rgb(p.quiet))
-                .id("confirm-wait")
-                .role(Role::Button)
-                .aria_label(label)
-                .child(label)
-                .a11y_disabled(true)
-        };
+        let pending = |label| waiting(label, p);
         let note = |s: &'static str| text(s, 13., p.quiet);
         let actions = || row().flex_wrap().gap(px(8.));
         let label = |s: &'static str| bold(s, 14., p.text);
@@ -121,6 +255,7 @@ impl Desktop {
         };
         let report = host.snapshot();
         let title = match self.connect.stage {
+            Step::Consent { startup: true, .. } => "启动后上报",
             Step::Consent { .. } => "设置上报内容",
             Step::Removing(_) => "移除本机配对",
             Step::Register(_) => "注册账号",
@@ -163,10 +298,11 @@ impl Desktop {
         }
         match &self.connect.stage {
             Step::Consent {
+                startup,
                 base,
                 optional,
                 minutes,
-                since,
+                ..
             } => {
                 let mut choices = actions();
                 for (id, name, m) in [
@@ -175,41 +311,14 @@ impl Desktop {
                     (Timed60, "60 分钟", 60),
                     (UntilStop, "直到暂停", 0),
                 ] {
-                    choices = choices.child(option(id, name, *minutes == m));
+                    if !startup || m != 0 {
+                        choices = choices.child(option(id, name, *minutes == m));
+                    }
                 }
-                let action = if preview {
-                    "开始模拟"
-                } else {
-                    "开始上报"
-                };
                 let notice = format!(
                     "每 {} 秒上报在线或离开状态、版本和会话标识，以及可用的电量、充电和屏幕状态。上报前会验证设备指纹。",
                     self.interval
                 );
-                let needs_review = optional.any()
-                    && self.profile.rules_pending()
-                    && self.connect.reviewed.is_none();
-                let mut scope = if *minutes == 0 {
-                    format!("{} · 直到暂停或退出", optional.label())
-                } else {
-                    format!("{} · {minutes} 分钟", optional.label())
-                };
-                if optional.any() {
-                    let count = self
-                        .connect
-                        .reviewed
-                        .as_ref()
-                        .unwrap_or(&self.profile.rules)
-                        .len();
-                    let action = if self.connect.reviewed.is_some() {
-                        "保存排除项"
-                    } else {
-                        "排除名单"
-                    };
-                    scope.push_str(&format!(" · {action} {count} 条"));
-                } else if self.connect.reviewed.is_some() {
-                    scope.push_str(" · 放弃名单草稿");
-                }
                 let mut fields = actions().child(option(AllowBase, "设备状态", *base));
                 for (id, name, enabled) in [
                     (AllowApp, "仅应用", optional.app == privacy::AppMode::Name),
@@ -235,6 +344,7 @@ impl Desktop {
                     };
                 }
                 panel
+                    .child(label("上报内容"))
                     .child(text(notice, 13., p.quiet))
                     .when(self.interval >= 300, |e| {
                         e.child(text(
@@ -254,48 +364,17 @@ impl Desktop {
                     })
                     .when(optional.screen, |e| e
                        .child(bold(format!("截图间隔 · {}",settings::screenshot::frequency(self.prefs.screenshot.interval())),14.,p.text))
-                       .child(text("只发送 16 × 10 色块的隐私保护图，仍可能看出窗口布局。请先收起 Neko。停发不会删除已上传的截图。",13.,p.warning))
+                       .child(text("只发送 16 × 10 色块的隐私保护图，仍可能看出窗口布局。收起 Neko 后才会分享截图。停发不会删除已上传的截图。",13.,p.warning))
                     )
                     .when(optional.any(), |e| e.child(note(
                         if optional.screen {
-                            "将在本机检查前台应用和主屏窗口。设有排除名单时会核对这些窗口的程序名，发现排除项或无法确认就跳过截图。"
+                            "本机检查前台应用和主屏窗口。设有排除名单时会核对程序名，遇到排除项或无法确认时跳过截图。"
                         } else {
                             "前台应用在排除名单中时，不上报应用名和窗口标题。"
                         },
                     )))
-                    .when(needs_review, |e| {
-                        e.child(text(
-                            "名单上次保存失败，需重新核对才能附加内容。",
-                            14.,
-                            p.danger,
-                        ))
-                    })
-                    .when(
-                        !optional.any() && self.connect.reviewed.is_some(),
-                        |e| e.child(text("仅选设备状态时，名单草稿不会保存。", 13., p.warning)),
-                    )
                     .child(label("上报时长"))
                     .child(choices)
-                    .child(note("服务器"))
-                    .child(destination(host.origin().unwrap_or_default(), p))
-                    .child(if *base {
-                        text(scope, 14., p.text)
-                    } else {
-                        note("请先选择设备状态，确认后才会开始。")
-                    })
-                    .when(!preview, |e| e.child(note(match (self.prefs.close, self.tray) {
-                        (preferences::CloseAction::Tray, true) => "关闭窗口后继续上报，可从托盘暂停。主动退出时会尝试通知服务器。",
-                        (preferences::CloseAction::Ask, _) => "最小化后继续上报。主动退出时会尝试通知服务器。",
-                        (preferences::CloseAction::Tray, false) => "点 × 退出并停发。Ctrl+W 最小化后继续上报。退出时会尝试通知服务器。",
-                        (preferences::CloseAction::Exit, _) => "点 × 或按 Ctrl+W 退出并停发。最小化后继续上报。退出时会尝试通知服务器。",
-                    })))
-                    .child(actions().child(button(CancelDevice, "取消")).child(
-                        if *base && since.is_none() && !needs_review {
-                            button(StartShare, action).into_any_element()
-                        } else {
-                            pending(action).into_any_element()
-                        },
-                    ))
             }
             Step::Closed if state == State::Local && self.storage_unavailable() => {
                 panel.child(note("本机设置不可读。请恢复设置后再配对。"))
@@ -311,12 +390,11 @@ impl Desktop {
                     State::Locked => {
                         "凭据不可读或已更换。请用原 Windows 账户重开核对，或移除本机配对。"
                     }
-                    State::RemovalFailed => {
-                        "已停用内存密钥。Windows 可能仍有凭据，请重试移除或重开核对。"
+                    State::RemovalFailed if self.automatic.configured() => {
+                        "本次已停发。启动上报仍可能开启，请先关闭启动上报，再重试移除配对。"
                     }
-                    State::Paired { remembered: true } => {
-                        "密钥保存在当前用户的 Windows 凭据管理器。重启后不会恢复上报。"
-                    }
+                    State::RemovalFailed => "本次已停发。请重试移除本机配对。",
+                    State::Paired { remembered: true } => "当前 Windows 账户已记住这台设备。",
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };
                 let reason = if !preview && !guard::monitor_ready() {
@@ -491,7 +569,7 @@ impl Desktop {
                 )),
             Step::Removing(since) => panel
                 .child(note(
-                    "停止上报，删除本机密钥和上报记录。服务器上的设备、密钥和已上传内容仍会保留。",
+                    "停止上报，关闭启动上报，并删除本机密钥和上报记录。服务器上的设备、密钥和已上传内容仍会保留。",
                 ))
                 .child(
                     actions()

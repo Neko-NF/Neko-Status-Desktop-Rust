@@ -227,6 +227,10 @@ impl Window {
     }
 }
 
+pub(super) fn on_preview_desktop(hwnd: isize) -> bool {
+    Window::read(hwnd as HWND).is_some_and(|w| w.pid == std::process::id())
+}
+
 pub(super) fn restore(hwnd: isize, epoch: u64) -> bool {
     let current = || desktop_guard::generation() == epoch && !desktop_guard::closing();
     if !current() || !desktop_guard::available() {

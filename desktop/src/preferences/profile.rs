@@ -131,6 +131,10 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub(crate) fn saved(&self) -> bool {
+        matches!(self.storage, Some((_, Revision::Saved(_))))
+    }
+
     pub fn available(&self) -> bool {
         self.storage.is_some()
     }

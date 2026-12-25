@@ -21,7 +21,7 @@
 
 | 事件 | Electron 的反应 |
 | --- | --- |
-| 常规启动或登录启动 | 通常打开窗口。带 `--background` 且托盘可用时只显示托盘。单击、双击托盘或再次启动都能唤回 |
+| 常规启动或登录启动 | 通常打开窗口。带 `--background` 且托盘可用时默认只显示托盘。单独授权的启动上报需要前台倒计时。单击、双击托盘或再次启动都能唤回 |
 | 关闭或收起 | 托盘可用时取消未确认配对和授权草稿，保留已授权任务。正常构建隐藏 20 秒后销毁仍隐藏的窗口。最小化也撤销表单，但不触发销毁定时器 |
 | 重建窗口 | 重新读取快照。可恢复首页、记录或偏好页及滚动位置。窗口默认 520 × 716，最小 360 × 440，实际受当前显示器工作区限制 |
 | 托盘不可用 | 收起改为最小化，点 × 退出。图标、提示或菜单更新失败就放弃该托盘。如果窗口也无法从任务栏找回，先暂停，再尝试打开窗口 |
@@ -42,7 +42,7 @@
 
 ## 登录启动和注册表
 
-**Rust 当前路径**　[启动项](../desktop/src/startup.rs)与[后台设置](../desktop/src/background.rs)沿用 main 页面「开机自启动」。参考 [Microsoft Run](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) 的登录语义和 [PowerToys](https://github.com/microsoft/PowerToys/blob/22ea44f880ac3d029b34fdf1a5d8bc9ece492ed4/src/runner/general_settings.cpp#L233) 的机器状态回读。只操作 HKCU Run 的 NekoStatusDesktopRust，要求带引号的当前绝对路径加 ` --background` 精确匹配。只读系统禁用提示，未知编码不能推断登录可运行。同句柄校验与回读不能完全排除并发外部修改。仅后台参数且首次托盘登记成功才收起，普通二次启动唤回。无图标时回前台，使用已有节拍有限重试。
+**Rust 当前路径**　[启动项](../desktop/src/startup.rs)与[后台设置](../desktop/src/background.rs)沿用 main 页面「开机自启动」。参考 [Microsoft Run](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) 的登录语义和 [PowerToys](https://github.com/microsoft/PowerToys/blob/22ea44f880ac3d029b34fdf1a5d8bc9ece492ed4/src/runner/general_settings.cpp#L233) 的机器状态回读。只操作 HKCU Run 的 NekoStatusDesktopRust，要求带引号的当前绝对路径加 ` --background` 精确匹配。只读系统禁用提示，未知编码不能推断登录可运行。同句柄校验与回读不能完全排除并发外部修改。仅后台参数、无启动倒计时且首次托盘登记成功才收起，普通二次启动唤回。无图标时回前台，使用已有节拍有限重试。
 
 在一次性 Windows 用户下启用、注销登录、从托盘打开，确认仅本机。检查在系统启动设置禁用、恢复、关闭登记、重登、移动路径、外来同名项、权限不足、Explorer 中断、无托盘与卸载。核对未写 StartupApproved，未接管旧项。以下是 Electron v2 行为参考。
 

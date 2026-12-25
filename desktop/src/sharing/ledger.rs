@@ -74,6 +74,12 @@ impl Ledger {
         self.grant.as_ref().is_some_and(|g| Arc::ptr_eq(g, grant)) && self.active()
     }
 
+    pub(super) fn cancel_unstarted(&mut self) {
+        if self.grant.as_ref().is_some_and(|g| g.first_automatic()) {
+            self.halt(Stage::Blocked("窗口已切换。本次未启动上报。"));
+        }
+    }
+
     pub(super) fn start_issue(&self) -> Option<&'static str> {
         match self.stage {
             Stage::Denied => Some("设备验证未通过。请核对绑定，移除本机配对后重新连接。"),
@@ -202,6 +208,8 @@ impl Ledger {
             // ongoing capture. Removing screenshots severs that link.
             screen_timer: old.screen_timer.clone().filter(|_| scope.screen),
             single: None,
+            startup: old.startup.clone(),
+            dispatched: old.dispatched.load(Ordering::Acquire).into(),
             id,
             origin: old.origin.clone(),
             key: old.key.clone(),
@@ -240,6 +248,9 @@ impl Ledger {
     }
 
     pub(super) fn dispatch(&mut self, included: Inclusion) {
+        if let Some(grant) = &self.grant {
+            grant.dispatched.store(true, Ordering::Release);
+        }
         self.stage = Stage::Sending;
         self.before_report = false;
         self.serial += 1;
@@ -285,6 +296,11 @@ impl Ledger {
             }
             Err(Error::Conflict | Error::Rejected | Error::Invalid) => {
                 self.halt(Stage::Denied);
+            }
+            Err(Error::Unconfirmed) if grant.startup.is_some() && !self.before_report => {
+                self.halt(Stage::Blocked(
+                    "未收到此设备的有效回执，已暂停上报。请核对设备。",
+                ));
             }
             Err(Error::Identity) => {
                 self.halt(Stage::Blocked("设备信息不可用，请检查后重试"));

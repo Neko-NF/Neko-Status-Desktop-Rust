@@ -1,6 +1,8 @@
 //! One resident grant, never persisted. The worker owns slow calls. The small
 //! ledger lock covers only state transitions, so pause does not wait for I/O.
 mod ledger;
+mod resume;
+use resume::Resume;
 pub(crate) mod single;
 #[cfg(test)]
 mod tests;
@@ -106,6 +108,8 @@ struct Grant {
     scope: Scope,
     screen_timer: Option<Arc<ScreenTimer>>,
     single: Option<guard::Foreground>,
+    startup: Option<Resume>,
+    dispatched: AtomicBool,
     origin: String,
     key: Zeroizing<String>,
     vault: Arc<Mutex<Vault>>,
@@ -140,10 +144,22 @@ impl Grant {
         if !self.live(stop) {
             return Err(Stage::Paused);
         }
-        if self.single.is_some_and(|window| !window.valid()) {
+        if self
+            .single
+            .is_some_and(|window| !privacy::manual::trigger::preview_allowed(window))
+        {
             return Err(Stage::Paused);
         }
-        if !self.vault.lock().is_ok_and(|v| v.unchanged()) {
+        if !self.startup_visible() {
+            return Err(Stage::Blocked("启动上报已取消"));
+        }
+        if !self.vault.lock().is_ok_and(|v| {
+            v.unchanged()
+                && self
+                    .startup
+                    .as_ref()
+                    .is_none_or(|resume| resume.current(&v))
+        }) {
             return Err(Stage::Storage);
         }
         // Use the checked profile source captured at consent, even after the
@@ -160,7 +176,17 @@ impl Grant {
             return Err(Stage::Profile);
         }
         (self.desktop)()?;
-        if !self.live(stop) || self.single.is_some_and(|window| !window.valid()) {
+        // Another sign-in session can revoke this installation's choice
+        // during slow settings, desktop or legacy-process checks.
+        if !self.remembered_current() {
+            return Err(Stage::Storage);
+        }
+        if !self.live(stop)
+            || !self.startup_visible()
+            || self
+                .single
+                .is_some_and(|window| !privacy::manual::trigger::preview_allowed(window))
+        {
             return Err(Stage::Paused);
         }
         Ok(())
@@ -194,6 +220,7 @@ pub struct Consent {
     pub epoch: u64,
     pub window: guard::Foreground,
     pub minutes: u32,
+    pub startup: Option<(crate::vault::startup::Ticket, guard::PaintedArea)>,
 }
 
 impl Sharing {
@@ -212,6 +239,7 @@ impl Sharing {
             return false;
         }
         let Consent {
+            startup,
             scope,
             screen_interval,
             epoch,
@@ -232,7 +260,24 @@ impl Sharing {
         let Some(read_profile) = profile.share_reader() else {
             return false;
         };
+        let startup = if let Some((ticket, area)) = startup {
+            let Some(plan) = ticket.plan(profile) else {
+                return false;
+            };
+            if plan.minutes != minutes
+                || plan.scope != scope
+                || !vault.try_lock().is_ok_and(|v| v.startup_current(&ticket))
+                || lock(&self.state).cooldown(origin)
+            {
+                return false;
+            }
+            Some(Resume::new(ticket, plan.device_id, window, area))
+        } else {
+            None
+        };
         let grant = Arc::new(Grant {
+            startup,
+            dispatched: AtomicBool::new(false),
             id: uuid::Uuid::new_v4(),
             scope,
             screen_timer: screen_interval.map(ScreenTimer::new),
@@ -265,6 +310,15 @@ impl Sharing {
         let Some(reduced) = lock(&self.state).narrow(id, remove) else {
             return false;
         };
+        if !reduced.narrow_startup(remove) {
+            let mut data = lock(&self.state);
+            if data.current(&reduced) {
+                data.halt(Stage::Blocked(
+                    "本次已暂停。未确认下次启动的范围，请重试关闭启动上报。",
+                ));
+            }
+            return false;
+        }
         if !guard::watch(&reduced.stop, reduced.epoch) {
             self.pause();
             return false;
@@ -295,6 +349,10 @@ impl Sharing {
         true
     }
 
+    pub fn limited(&self, origin: &str) -> bool {
+        lock(&self.state).cooldown(origin)
+    }
+
     pub fn active(&self) -> bool {
         lock(&self.state).active()
     }
@@ -305,6 +363,10 @@ impl Sharing {
 
     pub fn retry(&mut self, id: uuid::Uuid) -> bool {
         lock(&self.state).retry(id)
+    }
+
+    pub fn cancel_unstarted(&mut self) {
+        lock(&self.state).cancel_unstarted();
     }
 
     pub fn pause(&mut self) {
@@ -347,7 +409,7 @@ impl ExitWait {
         stop: Arc<AtomicBool>,
         started: Instant,
     ) -> Option<Self> {
-        if grant.single.is_some() {
+        if grant.single.is_some() || !grant.dispatched.load(Ordering::Acquire) {
             return None;
         }
         let budget = grant.remaining().unwrap_or(EXIT_WAIT).min(EXIT_WAIT);
@@ -477,7 +539,7 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
     if !checked() {
         return Err(Error::Cancelled);
     }
-    let result = protocol::validate(&g.origin, &g.key, &g.stop, checked).and_then(|()| {
+    let result = g.validate_device(state, checked).and_then(|()| {
         if !checked() {
             return Err(Error::Cancelled);
         }
@@ -487,9 +549,16 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
         let (extra, sent) = g
             .collect(retry, || lock(state).current(g))
             .ok_or(Error::Cancelled)?;
-        protocol::report(&g.origin, &g.key, base, extra, &g.stop, || {
-            allowed(state, g, Some((sent, sampled)))
-        })
+        let expected_device = g.startup.as_ref().map(Resume::device_id);
+        protocol::report(
+            &g.origin,
+            &g.key,
+            expected_device,
+            base,
+            extra,
+            &g.stop,
+            || allowed(state, g, Some((sent, sampled))),
+        )
     });
     if checked() {
         result

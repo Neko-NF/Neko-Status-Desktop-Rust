@@ -6,9 +6,6 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-#[cfg(all(windows, not(test)))]
-mod gate;
-
 const HEADER: &[u8] = b"NekoStatusDesktopRust/Account\x01";
 const MAX_BLOB: usize = 2560;
 
@@ -154,7 +151,7 @@ impl AccountVault {
             return Err(AccountError::Interrupted);
         }
         #[cfg(all(windows, not(test)))]
-        let _guard = gate::acquire()?;
+        let _guard = super::gate::acquire("Account").map_err(|_| AccountError::Busy)?;
         let Some(blob) = self.current()? else {
             self.state = State::Locked;
             return Err(AccountError::Locked);
@@ -215,7 +212,7 @@ impl AccountVault {
         let mut bytes = encode(r)?;
         let expected = stamp(&bytes);
         #[cfg(all(windows, not(test)))]
-        let _guard = gate::acquire()?;
+        let _guard = super::gate::acquire("Account").map_err(|_| AccountError::Busy)?;
         if self.current()?.is_some() {
             self.state = State::Locked;
             return Err(AccountError::Locked);

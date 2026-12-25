@@ -364,6 +364,7 @@ enum ReportContent {
 pub fn report(
     target: &str,
     key: &str,
+    expected_device: Option<i32>,
     basic: Basic,
     extra: Attachment,
     stop: &AtomicBool,
@@ -374,7 +375,7 @@ pub fn report(
         key,
         basic,
         ReportContent::Scheduled(extra),
-        None,
+        expected_device,
         stop,
         on_dispatch,
     )
