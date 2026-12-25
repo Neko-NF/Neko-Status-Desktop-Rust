@@ -431,6 +431,7 @@ fn withdrawal_preserves_short_retry_and_long_origin_limit() {
             ..synthetic()
         });
         assert!(state.begin(grant.clone()));
+        state.dispatch(Inclusion::default());
         state.finish(Err(if seconds == 0 {
             Error::Network
         } else {
@@ -442,6 +443,12 @@ fn withdrawal_preserves_short_retry_and_long_origin_limit() {
         assert!(after <= before && !after.is_zero());
         if seconds != 0 {
             assert!(after > Duration::from_secs(590));
+            assert!(!state.retry(grant.id));
+        } else {
+            assert!(state.snapshot().detail.contains("结果未知"));
+            assert!(state.retry(grant.id));
+            assert!(state.retrying());
+            assert!(!state.retry(grant.id));
         }
     }
 }

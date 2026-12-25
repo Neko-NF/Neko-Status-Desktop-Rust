@@ -192,12 +192,16 @@ impl Ledger {
             desktop: old.desktop,
         });
         let due = self.next;
-        let limited = self.stage == Stage::Limited;
-        self.halt(Stage::Reduced);
-        if limited {
-            self.stage = Stage::Limited;
+        // Narrowing a grant must not remove a valid manual retry or
+        // reclassify an already dispatched report as unsent.
+        let stage = match self.stage {
+            Stage::Waiting(_) | Stage::Limited => self.stage,
+            _ => Stage::Reduced,
+        };
+        self.halt(stage);
+        if !matches!(stage, Stage::Waiting(_)) {
+            self.before_report = true;
         }
-        self.before_report = true;
         // An idle worker keeps its original cadence (including Retry-After).
         // A cancelled in-flight cycle is never replayed immediately.
         let now = Instant::now();

@@ -248,18 +248,19 @@ impl Desktop {
                         .child(text(item.detail.clone(), 13., p.quiet)),
                 );
             }
-            // Keep all live controls ahead of the list in narrow windows.
-            if !wide && report.active {
-                return body.child(
-                    col()
-                        .w_full()
-                        .gap(px(16.))
-                        .child(info)
-                        .child(left)
-                        .child(records),
-                );
-            }
             history = Some(records);
+        }
+        // Keep live controls in the same place during failed validation,
+        // retry and first dispatch, even before there is a history item.
+        if !wide && report.active && !self.connect.busy() {
+            return body.child(
+                col()
+                    .w_full()
+                    .gap(px(16.))
+                    .child(info)
+                    .child(left)
+                    .children(history),
+            );
         }
         // While entering credentials or reviewing consent, keep simulated
         // switches out of the decision and the live state alongside it.
