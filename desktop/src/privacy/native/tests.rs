@@ -462,3 +462,72 @@ fn excluded_name_only_short_circuits_before_any_caption_or_image() {
         (0, 0, 0)
     );
 }
+
+#[test]
+fn picker_only_returns_distinct_valid_basename_rules() {
+    let source = Fixture::default();
+    let applications = picker::names(
+        &source,
+        &[1, 2, 3, 4, 5, 6],
+        true,
+        |hwnd| {
+            let mut window = source.window.get();
+            window.hwnd = hwnd;
+            match hwnd {
+                1 => return None, // hidden or inaccessible
+                2 => window.pid = std::process::id(),
+                3 => source.path.set(r"C:\Apps\Σ.exe"),
+                4 => source.path.set(r"\\test\share\ς.EXE"),
+                5 => source.path.set(r"C:\Apps\invalid.exe:alternate"),
+                6 => source.path.set(r"C:\Apps\Editor.exe"),
+                _ => unreachable!(),
+            }
+            Some(window)
+        },
+        || true,
+    )
+    .unwrap_or_else(|_| panic!("valid desktop"));
+    assert_eq!(applications.names, ["Editor.exe", "Σ.exe"]);
+    assert!(applications.limited);
+    assert_eq!(source.seen(Open), 4);
+    assert_eq!(source.seen(Path), 4);
+    assert_eq!(source.events.borrow().len(), 8);
+}
+
+#[test]
+fn picker_rechecks_the_owner_and_never_releases_a_cancelled_partial_list() {
+    for step in [Open, Path] {
+        let source = Fixture::default();
+        let window = || {
+            let mut observed = source.window.get();
+            if source.seen(step) > 0 {
+                observed.tid += 1;
+            }
+            observed
+        };
+        let apps = picker::names(&source, &[1], false, |_| Some(window()), || true)
+            .unwrap_or_else(|_| panic!("valid desktop"));
+        assert!(apps.names.is_empty());
+        assert_eq!(source.seen(Path), usize::from(step == Path));
+
+        let source = Fixture::default();
+        let result = picker::names(
+            &source,
+            &[1, 2, 3],
+            false,
+            |hwnd| {
+                Some(super::Focus {
+                    hwnd,
+                    ..source.window.get()
+                })
+            },
+            || source.seen(step) < 2,
+        );
+        assert!(matches!(
+            result,
+            Err(crate::privacy::PickerError::Cancelled)
+        ));
+        assert_eq!(source.seen(Open), 2);
+        assert_eq!(source.seen(Path), 1 + usize::from(step == Path));
+    }
+}

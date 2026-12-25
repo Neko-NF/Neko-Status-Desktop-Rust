@@ -13,7 +13,42 @@ use icu_properties::{
     CodePointMapData, CodePointSetData,
     props::{DefaultIgnorableCodePoint, GeneralCategory, GeneralCategoryGroup},
 };
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+pub(crate) struct RunningApps {
+    pub names: Vec<String>,
+    pub limited: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerError {
+    Cancelled,
+    Unavailable,
+}
+
+/// One explicit request from the rule editor. No live discovery in previews,
+/// tests, or while the form has lost the foreground.
+pub(crate) fn running_apps(
+    window: crate::desktop_guard::Foreground,
+    epoch: u64,
+    stop: &AtomicBool,
+) -> Result<RunningApps, PickerError> {
+    if epoch != crate::desktop_guard::generation() || stop.load(Ordering::Acquire) {
+        return Err(PickerError::Cancelled);
+    }
+    #[cfg(all(windows, not(test)))]
+    if std::env::var_os("NEKO_NEXT_HOME").is_none()
+        && !std::env::args_os().any(|arg| arg == "--demo" || arg == "--pair-lab")
+        && crate::desktop_guard::monitor_ready()
+    {
+        return native::picker::list(window, epoch, stop);
+    }
+    let _ = window;
+    Err(PickerError::Unavailable)
+}
 
 pub const SCENES: [&str; 4] = ["编辑器", "便笺", "无标题", "未识别"];
 

@@ -5,6 +5,7 @@ use super::{
 };
 use zeroize::Zeroizing;
 
+pub(super) mod picker;
 #[cfg(windows)]
 mod windows;
 
