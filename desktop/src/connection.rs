@@ -244,10 +244,21 @@ impl Desktop {
                     return;
                 }
                 self.connect = Default::default();
+                if !preview
+                    && (self.interval != self.profile.interval
+                        || !self
+                            .profile
+                            .prepare_grant(|| epoch == guard::generation() && window.valid()))
+                {
+                    self.connect
+                        .fail("设置已更改或不可读，请重开窗口核对后再授权。");
+                    cx.notify();
+                    return;
+                }
                 if self
                     .host
                     .borrow_mut()
-                    .start(minutes, epoch, window, self.interval)
+                    .start(minutes, epoch, window, &self.profile)
                 {
                     Self::observe_reports(cx);
                     focus = Pause;

@@ -16,7 +16,7 @@ impl Desktop {
         self.ink = self.scheme.ink(self.prefs.accent);
         self.apply(w, cx);
         if save && self.persist {
-            self.save_failed = !self.prefs.save();
+            self.save_failed = !self.profile.save(self.prefs, self.interval);
         }
         cx.notify();
     }
@@ -47,7 +47,7 @@ impl Desktop {
         }
         self.refresh_theme(w, cx, true);
     }
-    pub(super) fn settings(&self, body: Div, narrow: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn settings(&self, body: Div, narrow: bool, wide: bool, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let prefs = self.prefs;
         let section = || {
@@ -89,6 +89,9 @@ impl Desktop {
             (Dark, "深色", Mode::Dark),
         ] {
             modes = modes.child(option(id, label, prefs.mode == mode));
+        }
+        if self.transfer.busy() {
+            return body.child(self.import_review(section(), cx));
         }
         let choices = responsive("外观模式").child(modes);
         let divider = || div().h(px(1.)).bg(rgb(p.line)).w_full().flex_none();
@@ -176,39 +179,55 @@ impl Desktop {
         ] {
             layouts = layouts.child(option(id, label, self.layout == layout));
         }
-        body.child(
-            section()
-                .child(choices)
-                .child(divider())
-                .child(contrast)
-                .child(divider())
-                .child(motion),
-        )
-        .child(
-            section()
-                .child(
-                    row()
-                        .justify_between()
-                        .child(bold("强调色", 15., p.text))
-                        .child(
-                            self.button(Reset, "恢复默认外观", false, cx)
-                                .h(px(30.))
-                                .child(text("恢复默认外观", 13., p.accent))
-                                .a11y_disabled(false),
-                        ),
-                )
-                .child(swatches)
-                .child(custom)
-                .child(text(
-                    note,
-                    13.,
-                    if self.invalid { p.danger } else { p.quiet },
-                )),
-        )
-        .child(section().child(responsive("本次窗口布局").child(layouts)))
-        .child(text(
+        let appearance = section()
+            .child(choices)
+            .child(divider())
+            .child(contrast)
+            .child(divider())
+            .child(motion);
+        let colors = section()
+            .child(
+                row()
+                    .justify_between()
+                    .child(bold("强调色", 15., p.text))
+                    .child(
+                        self.button(Reset, "恢复默认外观", false, cx)
+                            .h(px(30.))
+                            .child(text("恢复默认外观", 13., p.accent))
+                            .a11y_disabled(false),
+                    ),
+            )
+            .child(swatches)
+            .child(custom)
+            .child(text(
+                note,
+                13.,
+                if self.invalid { p.danger } else { p.quiet },
+            ));
+        let layout = section().child(responsive("本次窗口布局").child(layouts));
+        let reporting = self.report_preferences(section(), narrow, cx);
+        let transfer = self.import_options(section(), cx);
+        let body = if wide {
+            let group = || col().flex_1().gap(px(14.));
+            body.max_w(px(1020.)).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(16.))
+                    .child(group().child(appearance).child(colors))
+                    .child(group().child(reporting).child(transfer).child(layout)),
+            )
+        } else {
+            body.child(appearance)
+                .child(colors)
+                .child(reporting)
+                .child(transfer)
+                .child(layout)
+        };
+        body.child(text(
             if self.save_failed {
-                "无法保存外观，当前选择仅本次有效。"
+                "设置未保存，请检查本机配置和写入权限。"
             } else if self.tray && self.persist {
                 "外观自动保存在本机。关闭窗口或按 Ctrl+W 收起至托盘，Ctrl+Q 退出。"
             } else if self.tray {

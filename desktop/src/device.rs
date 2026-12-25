@@ -35,6 +35,7 @@ pub enum State {
 }
 
 pub struct Device {
+    pub revisions: crate::preferences::Revisions,
     vault: Option<Arc<Mutex<Vault>>>,
     sharing: crate::sharing::Sharing,
     rehearsal: Option<(Instant, u32, bool)>,
@@ -138,6 +139,7 @@ impl Device {
             identity,
             state,
             sharing: Default::default(),
+            revisions: Default::default(),
             rehearsal: None,
             limited_demo: crate::flag("--demo") && crate::flag("--demo-limited"),
         }
@@ -291,7 +293,7 @@ impl Device {
         minutes: u32,
         epoch: u64,
         window: guard::Foreground,
-        interval: u32,
+        profile: &crate::preferences::Profile,
     ) -> bool {
         if self.snapshot().active
             || !self.recheck()
@@ -304,18 +306,18 @@ impl Device {
             return false;
         };
         if let Some(vault) = &self.vault {
-            if !window.valid() {
-                return false;
-            }
             let started = self.sharing.start(
                 &identity.origin,
                 &identity.key,
                 vault.clone(),
-                minutes,
-                epoch,
-                interval,
+                crate::sharing::Consent {
+                    epoch,
+                    window,
+                    minutes,
+                },
+                profile,
             );
-            #[cfg(windows)]
+            #[cfg(all(windows, not(test)))]
             crate::resident::refresh();
             started
         } else {
@@ -356,7 +358,7 @@ impl Device {
             *paused = true;
         }
         self.sharing.pause();
-        #[cfg(windows)]
+        #[cfg(all(windows, not(test)))]
         if !self.preview() {
             crate::resident::refresh();
         }
@@ -487,3 +489,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests;

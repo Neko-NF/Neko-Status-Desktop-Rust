@@ -14,6 +14,7 @@ pub(super) enum Stage {
     Expired,
     Denied,
     Storage,
+    Profile,
     Blocked(&'static str),
 }
 
@@ -241,6 +242,7 @@ impl Ledger {
             Stage::Expired => ("授权已到期", "继续前需重新授权".into()),
             Stage::Denied => ("设备绑定异常", "请核对设备并重新配对".into()),
             Stage::Storage => ("凭据已变化", "请检查凭据并重启".into()),
+            Stage::Profile => ("配置已变化", "请重新打开窗口核对设置后再授权".into()),
             Stage::Blocked(reason) => ("已暂停", reason.into()),
         };
         Snapshot {

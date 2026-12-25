@@ -206,6 +206,13 @@ impl Slot for Option<Blob> {
 
 #[cfg(test)]
 impl Vault {
+    /// The caller supplies only a UUID, never a production credential name.
+    #[cfg(windows)]
+    pub(crate) fn test_target(id: uuid::Uuid) -> (Self, Load) {
+        let name = format!("Neko-NF/NekoStatusDesktopRust/test-{id}");
+        Self::load(win::Target::new(&name))
+    }
+
     pub fn readback_failure(deny_delete: bool) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         struct InterruptedSlot {

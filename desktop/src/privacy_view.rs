@@ -1,9 +1,11 @@
 use super::*;
+use crate::privacy::preview::{Condition, Item};
+use gpui_kit::component::Disableable;
 
 pub(super) struct Trial {
     pub scene: usize,
-    caption: bool,
-    screen: bool,
+    scope: privacy::preview::Trial,
+    pub condition: Condition,
     exclude: bool,
 }
 
@@ -11,8 +13,8 @@ impl Default for Trial {
     fn default() -> Self {
         Self {
             scene: 0,
-            caption: true,
-            screen: true,
+            scope: Default::default(),
+            condition: Default::default(),
             exclude: true,
         }
     }
@@ -112,12 +114,16 @@ impl Desktop {
     fn trial_panel(&self, panel: Div, narrow: bool, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let t = &self.trial;
-        let rules = if t.exclude {
-            vec!["Notes.exe".into()]
-        } else {
-            vec![]
-        };
-        let example = privacy::trial(t.scene, t.caption, t.screen, &rules);
+        let mut rules = self.profile.rules.clone();
+        let notes_excluded = rules
+            .iter()
+            .any(|rule| privacy::exclusion_key(rule) == privacy::exclusion_key("Notes.exe"));
+        if t.exclude && !notes_excluded && rules.len() < 64 {
+            rules.push("Notes.exe".into());
+        }
+        let simulation = t.scope.show(t.scene, t.condition, &rules);
+        let example = simulation.example;
+        let base = t.scope.selected(Item::Base);
         let mut choices = row().flex_wrap().gap(px(4.));
         for (i, id) in [Editor, Notes, Untitled, UnknownApp]
             .into_iter()
@@ -132,7 +138,22 @@ impl Desktop {
                     .a11y_disabled(false),
             );
         }
+        let mut situation = row().flex_wrap().gap(px(4.));
+        for (id, label, condition) in [
+            (NormalTrial, "正常", Condition::Normal),
+            (LockedTrial, "锁屏", Condition::Locked),
+            (RetryTrial, "重连首轮", Condition::Retry),
+        ] {
+            situation = situation.child(
+                self.button(id, label, t.condition == condition, cx)
+                    .h(px(30.))
+                    .px(px(9.))
+                    .child(label)
+                    .a11y_disabled(false),
+            );
+        }
         let mut panel = panel
+            .gap(px(10.))
             .child(
                 row()
                     .gap(px(9.))
@@ -140,40 +161,59 @@ impl Desktop {
                     .child(bold("隐私试算", 18., p.text)),
             )
             .child(text(
-                "仅使用虚构窗口，不读取桌面，也不改变分享授权。",
+                "只用虚构窗口，不读取桌面，也不改变分享授权。",
                 13.,
                 p.quiet,
             ))
-            .child(choices);
-        for (i, (label, value)) in [
-            ("模拟应用与标题", t.caption),
-            ("模拟主屏保护图", t.screen),
-            ("排除便笺 · Notes.exe", t.exclude),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            .child(choices)
+            .child(situation);
+        for (label, item) in [
+            ("模拟设备状态", Some(Item::Base)),
+            ("模拟应用与标题", Some(Item::Title)),
+            ("模拟主屏保护图", Some(Item::Screen)),
+            (
+                if notes_excluded {
+                    "便笺 · 已在本机名单"
+                } else if self.profile.rules.len() >= 64 {
+                    "便笺 · 名单已满"
+                } else {
+                    "模拟排除便笺 · Notes.exe"
+                },
+                None,
+            ),
+        ] {
+            let disabled = match item {
+                Some(Item::Base) => false,
+                Some(_) => !base,
+                None => notes_excluded || self.profile.rules.len() >= 64,
+            };
+            let checked = item.map_or(
+                notes_excluded || t.exclude && self.profile.rules.len() < 64,
+                |i| t.scope.selected(i),
+            );
             panel = panel.child(
                 row()
                     .w_full()
                     .justify_between()
-                    .child(text(label, 14., p.text))
+                    .child(text(label, 14., if disabled { p.quiet } else { p.text }))
                     .child(
                         Switch::new(label)
                             .accessibility_label(label)
-                            .checked(value)
+                            .checked(checked)
                             .color(rgb(p.accent))
-                            .on_change(cx.listener(move |s, value: &bool, _, cx| {
-                                match i {
-                                    0 => s.trial.caption = *value,
-                                    1 => s.trial.screen = *value,
-                                    _ => s.trial.exclude = *value,
+                            .disabled(disabled)
+                            .on_change(cx.listener(move |s, v: &bool, _, cx| {
+                                if let Some(i) = item {
+                                    s.trial.scope.set(i, *v);
+                                } else {
+                                    s.trial.exclude = *v;
                                 }
                                 cx.notify();
                             })),
                     ),
             );
         }
+        panel = panel.child(text(simulation.reason, 13., p.accent));
         let output = col()
             .gap(px(6.))
             .flex_1()
@@ -211,7 +251,10 @@ impl Desktop {
                     .child(tile),
             )
             .child(text(
-                "排除只看前台程序。即使处理成色块，保护图仍可能透露主屏配色和窗口布局。",
+                format!(
+                    "本机规则 {} 条，仅检查前台。色块仍可能透露配色与布局。",
+                    self.profile.rules.len()
+                ),
                 13.,
                 p.quiet,
             ))

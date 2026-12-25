@@ -7,6 +7,7 @@ mod tests;
 use crate::{
     conflict::{self, Conflict},
     desktop_guard as guard,
+    preferences::Profile,
     protocol::{self, Basic, Error},
     vault::Vault,
 };
@@ -59,6 +60,8 @@ struct Grant {
     wall: SystemTime,
     limit: Option<Duration>,
     interval: u32,
+    rules: Vec<String>,
+    read_profile: Box<dyn Fn() -> Option<Profile> + Send + Sync>,
     desktop: fn() -> Result<(), Stage>,
 }
 
@@ -83,6 +86,14 @@ impl Grant {
         }
         if !self.vault.lock().is_ok_and(|v| v.unchanged()) {
             return Err(Stage::Storage);
+        }
+        // Use the checked profile source captured at consent, even after the
+        // window has closed. Appearance edits can change the file's revision
+        // but must never silently change the cadence or any exclusion.
+        if !(self.read_profile)()
+            .is_some_and(|p| p.interval == self.interval && p.rules == self.rules)
+        {
+            return Err(Stage::Profile);
         }
         (self.desktop)()?;
         if !self.live(stop) {
@@ -111,26 +122,41 @@ fn lock(state: &Mutex<Ledger>) -> MutexGuard<'_, Ledger> {
     })
 }
 
+/// An authorization decision is tied to a foreground window. A running
+/// grant is independent of that window and retains only the session epoch.
+pub struct Consent {
+    pub epoch: u64,
+    pub window: guard::Foreground,
+    pub minutes: u32,
+}
+
 impl Sharing {
     pub fn start(
         &mut self,
         origin: &str,
         key: &str,
         vault: Arc<Mutex<Vault>>,
-        minutes: u32,
-        epoch: u64,
-        interval: u32,
+        consent: Consent,
+        profile: &Profile,
     ) -> bool {
+        let Consent {
+            epoch,
+            window,
+            minutes,
+        } = consent;
         if self.active()
             || epoch != guard::generation()
-            || !matches!(interval, 5 | 10 | 15 | 30 | 60 | 120 | 300)
+            || !matches!(profile.interval, 5 | 10 | 15 | 30 | 60 | 120 | 300)
             || !matches!(minutes, 0 | 15 | 30 | 60)
             || protocol::origin(origin).as_deref() != Some(origin)
             || !protocol::valid_key(key)
-            || !guard::available()
+            || !profile.current()
         {
             return false;
         }
+        let Some(read_profile) = profile.share_reader() else {
+            return false;
+        };
         let grant = Arc::new(Grant {
             origin: origin.to_owned(),
             key: Zeroizing::new(key.to_owned()),
@@ -140,11 +166,17 @@ impl Sharing {
             scheduler: OnceLock::new(),
             start: Instant::now(),
             wall: SystemTime::now(),
-            interval,
+            interval: profile.interval,
+            rules: profile.rules.clone(),
+            read_profile: Box::new(read_profile),
             desktop,
             limit: (minutes > 0).then(|| Duration::from_secs(u64::from(minutes) * 60)),
         });
-        if !guard::watch(&grant.stop, epoch) || !lock(&self.state).begin(grant.clone()) {
+        // Even a local settings read can block while the user switches away.
+        if !window.valid()
+            || !guard::watch(&grant.stop, epoch)
+            || !lock(&self.state).begin(grant.clone())
+        {
             return false;
         }
         #[cfg(windows)]

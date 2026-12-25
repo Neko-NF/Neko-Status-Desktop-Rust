@@ -11,9 +11,79 @@ fn synthetic() -> Grant {
         start: Instant::now(),
         wall: SystemTime::now(),
         interval: 10,
+        rules: Vec::new(),
+        read_profile: Box::new(|| Some(Profile::default())),
         desktop: || Ok(()),
         limit: Some(Duration::from_secs(900)),
     }
+}
+
+#[test]
+fn changed_settings_before_dispatch_or_during_upload_stop_the_grant() {
+    use crate::preferences::Mode;
+    for after_dispatch in [false, true] {
+        let edited = Arc::new(AtomicBool::new(false));
+        let changed = edited.clone();
+        let grant = Arc::new(Grant {
+            rules: vec!["Notes.exe".into()],
+            read_profile: Box::new(move || {
+                // The appearance may change at any point, including while
+                // delivery is pending. Only the consent-relevant edits stop it.
+                let mut profile = Profile::default();
+                profile.prefs.mode = Mode::Dark;
+                profile.rules.push("Notes.exe".into());
+                if changed.load(Ordering::Acquire) {
+                    if after_dispatch {
+                        profile.rules.clear();
+                    } else {
+                        profile.interval = 60;
+                    }
+                }
+                Some(profile)
+            }),
+            ..synthetic()
+        });
+        let sharing = Sharing::default();
+        assert!(lock(&sharing.state).begin(grant.clone()));
+        assert!(allowed(&sharing.state, &grant, false));
+        if after_dispatch {
+            assert!(allowed(&sharing.state, &grant, true));
+            assert_eq!(sharing.snapshot().status, "等待确认");
+        }
+        edited.store(true, Ordering::Release);
+        assert!(!allowed(&sharing.state, &grant, !after_dispatch));
+        let snapshot = sharing.snapshot();
+        assert!(!snapshot.active);
+        assert_eq!(snapshot.status, "配置已变化");
+        assert!(grant.stop.load(Ordering::Acquire));
+        if after_dispatch {
+            assert!(snapshot.receipt.contains("结果未知"));
+        } else {
+            assert_eq!(snapshot.receipt, "尚无发送记录");
+        }
+    }
+}
+
+#[test]
+fn unavailable_settings_block_exit_even_when_the_grant_used_defaults() {
+    use std::net::{Ipv4Addr, TcpListener};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let observed = Arc::new(AtomicBool::new(false));
+    let checked = observed.clone();
+    let grant = Arc::new(Grant {
+        origin: format!("http://{}", listener.local_addr().unwrap()),
+        read_profile: Box::new(move || {
+            checked.store(true, Ordering::Release);
+            None
+        }),
+        ..synthetic()
+    });
+    let mut sharing = Sharing::default();
+    assert!(lock(&sharing.state).begin(grant));
+    sharing.exit(false);
+    assert!(observed.load(Ordering::Acquire));
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
 }
 
 #[test]
@@ -166,6 +236,11 @@ fn confirmed_session_exits_once_under_the_same_runtime_identity() {
     let grant = Arc::new(Grant {
         origin: fixture.target(),
         interval: 120,
+        read_profile: Box::new(|| {
+            let mut profile = Profile::default();
+            profile.interval = 120;
+            Some(profile)
+        }),
         ..synthetic()
     });
     let state = sharing.state.clone();

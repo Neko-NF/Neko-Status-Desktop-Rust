@@ -93,6 +93,13 @@ impl Fixture {
         format!("http://{}", self.0.local_addr().unwrap())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn idle(&self) -> bool {
+        self.0
+            .accept()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+    }
+
     pub(crate) fn receive(&self, path: &str, auth: Option<&str>) -> (TcpStream, Value) {
         let start = Instant::now();
         let stream = loop {
