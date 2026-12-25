@@ -64,7 +64,7 @@ fn window_choice_import_reopen_and_undo_never_touch_launch_or_grants() {
         let legacy = format!(r#"{{"closeAction":"{old}","autoStart":true,"enableReport":true}}"#);
         fs::write(dir.old(), &legacy).unwrap();
         let preview = inspect(&dir.0).unwrap();
-        assert_eq!(preview.appearance.apply(prior).close, expected);
+        assert_eq!(preview.portable.apply(prior).close, expected);
         assert!(profile.import(&preview, || false).is_err());
         assert_eq!(fs::read_to_string(dir.0.join(SETTINGS)).unwrap(), before);
         profile.import(&preview, || true).unwrap();
@@ -128,7 +128,7 @@ fn timed_theme_two_colors_and_custom_interval_survive_grant_reopen_and_rollback(
     assert!(review.ignored.is_empty());
     let mut profile = dir.open();
     let original = profile.prefs;
-    let predicted = review.appearance.apply(original);
+    let predicted = review.portable.apply(original);
     profile.import(&review, || true).unwrap();
     let mut reopened = dir.open();
     assert_eq!(reopened.prefs, predicted);
@@ -150,6 +150,46 @@ fn timed_theme_two_colors_and_custom_interval_survive_grant_reopen_and_rollback(
     assert_eq!(dir.open().prefs, original);
     assert_eq!(dir.open().interval, 10);
     assert_eq!(fs::read_to_string(dir.old()).unwrap(), legacy);
+}
+
+#[test]
+fn screenshot_preference_survives_import_restart_and_undo_without_capabilities() {
+    let dir = Fixture::new();
+    dir.preview();
+    let mut p = dir.open();
+    let mut before = p.prefs;
+    before.screenshot.seconds = 345;
+    assert!(p.save(before, 21));
+    let old = r#"{"screenshotMode":"interval","syncScreenshotInterval":false,"screenshotInterval":283,"enableScreenshot":true,"screenshotBlur":false}"#;
+    fs::write(dir.old(), old).unwrap();
+    let preview = inspect(&dir.0).unwrap();
+    assert_eq!(
+        preview.portable.apply(before).screenshot.interval(),
+        Some(283)
+    );
+    assert!(p.import(&preview, || false).is_err());
+    assert_eq!(dir.open().prefs, before);
+    p.import(&preview, || true).unwrap();
+    let mut reopened = dir.open();
+    assert_eq!(reopened.interval, 21);
+    assert!(reopened.prepare_grant(|| true));
+    assert_eq!(
+        reopened.share_reader().unwrap()()
+            .unwrap()
+            .prefs
+            .screenshot
+            .interval(),
+        Some(283)
+    );
+    let data = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
+    assert!(!data.contains("enableScreenshot") && !data.contains("screenshotBlur"));
+    reopened.undo(|| true).unwrap();
+    assert_eq!(dir.open().prefs, before);
+    assert_eq!(fs::read_to_string(dir.old()).unwrap(), old);
+    let mut invalid = before;
+    invalid.screenshot.seconds = 9;
+    assert!(!reopened.save(invalid, 21));
+    assert_eq!(dir.open().prefs, before);
 }
 
 #[test]

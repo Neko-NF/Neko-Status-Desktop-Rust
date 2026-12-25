@@ -6,6 +6,34 @@ mod profile;
 pub use profile::{Profile, Revisions};
 
 pub const REPORT_SECONDS: std::ops::RangeInclusive<u32> = 5..=3600;
+pub const SCREENSHOT_SECONDS: std::ops::RangeInclusive<u32> = 10..=u32::MAX;
+
+/// Frequency alone grants no access to the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenshotTiming {
+    pub timed: bool,
+    pub seconds: u32,
+}
+
+impl Default for ScreenshotTiming {
+    fn default() -> Self {
+        Self {
+            timed: false,
+            seconds: 60,
+        }
+    }
+}
+
+impl ScreenshotTiming {
+    pub fn interval(self) -> Option<u32> {
+        self.timed.then_some(self.seconds)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Night {
@@ -94,6 +122,7 @@ impl CloseAction {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
     pub close: CloseAction,
+    pub screenshot: ScreenshotTiming,
     pub mode: Mode,
     pub night: Night,
     pub accent: Accent,
@@ -107,6 +136,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             close: CloseAction::default(),
+            screenshot: ScreenshotTiming::default(),
             mode: Mode::System,
             night: Night::default(),
             accent: Accent::Preset(0),
@@ -250,6 +280,7 @@ impl Preferences {
         };
         let prefs = Self {
             close: CloseAction::default(),
+            screenshot: ScreenshotTiming::default(),
             mode,
             night,
             accent,
@@ -299,6 +330,7 @@ mod tests {
             ] {
                 let prefs = Preferences {
                     close: CloseAction::default(),
+                    screenshot: ScreenshotTiming::default(),
                     mode,
                     night: Night::parse("21:11", "07:03").unwrap(),
                     accent,

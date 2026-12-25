@@ -41,6 +41,7 @@ struct Simulation {
     recovered: bool,
     scope: crate::privacy::Scope,
     original: crate::privacy::Scope,
+    screen_interval: Option<u32>,
     id: uuid::Uuid,
 }
 
@@ -314,8 +315,17 @@ impl Device {
         window: guard::Foreground,
         profile: &crate::preferences::Profile,
         scope: crate::privacy::Scope,
+        screen_interval: Option<u32>,
     ) -> bool {
-        if self.snapshot().active
+        let consent = crate::sharing::Consent {
+            epoch,
+            window,
+            minutes,
+            scope,
+            screen_interval,
+        };
+        if !consent.valid_timing()
+            || self.snapshot().active
             || !self.recheck()
             || epoch != guard::generation()
             || !matches!(minutes, 0 | 15 | 30 | 60)
@@ -330,12 +340,7 @@ impl Device {
                 &identity.origin,
                 &identity.key,
                 vault.clone(),
-                crate::sharing::Consent {
-                    epoch,
-                    window,
-                    minutes,
-                    scope,
-                },
+                consent,
                 profile,
             );
             #[cfg(all(windows, not(test)))]
@@ -349,6 +354,7 @@ impl Device {
                 recovered: false,
                 scope,
                 original: scope,
+                screen_interval,
                 id: uuid::Uuid::new_v4(),
             });
             true
@@ -363,6 +369,7 @@ impl Device {
             recovered,
             scope,
             original,
+            screen_interval,
             id,
         }) = self.rehearsal
         {
@@ -405,6 +412,7 @@ impl Device {
                 history,
                 can_retry: self.retry_demo && active && !recovered,
                 scope: if active { scope } else { Default::default() },
+                screen_interval: screen_interval.filter(|_| active && scope.screen),
                 grant_id: id,
                 delivery: String::new(),
                 status: if paused {

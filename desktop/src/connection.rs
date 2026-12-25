@@ -396,6 +396,8 @@ impl Desktop {
                 self.connect = Default::default();
                 if !preview
                     && (self.interval != self.profile.interval
+                        || (optional.screen
+                            && self.prefs.screenshot != self.profile.prefs.screenshot)
                         || !self
                             .profile
                             .prepare_grant(|| epoch == guard::generation() && window.valid()))
@@ -405,11 +407,14 @@ impl Desktop {
                     cx.notify();
                     return;
                 }
-                if self
-                    .host
-                    .borrow_mut()
-                    .start(minutes, epoch, window, &self.profile, optional)
-                {
+                if self.host.borrow_mut().start(
+                    minutes,
+                    epoch,
+                    window,
+                    &self.profile,
+                    optional,
+                    self.prefs.screenshot.interval().filter(|_| optional.screen),
+                ) {
                     self.history_open = false;
                     self.retry_motion = None;
                     Self::observe_reports(cx);

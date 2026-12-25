@@ -1,7 +1,9 @@
 //! Borrow raw fields from the zeroizing input, only deserializing the public
 //! preferences. Unknown fields in a v1 file can include plaintext secrets.
-use super::{Appearance, Mode, READ, RULES, Result, merge, valid_rules};
-use crate::preferences::{CloseAction, Night, REPORT_SECONDS};
+use super::{Mode, Portable, READ, RULES, Result, merge, valid_rules};
+use crate::preferences::{
+    CloseAction, Night, REPORT_SECONDS, SCREENSHOT_SECONDS, ScreenshotTiming,
+};
 use serde_json::{from_str, value::RawValue};
 use std::collections::{HashMap, HashSet};
 
@@ -10,7 +12,7 @@ const FORMAT: &str = "旧配置格式不受支持。请核对原文件。";
 const AMBIGUOUS: &str = "旧配置存在重复字段或结构过于复杂，未导入。";
 
 pub(super) struct Settings {
-    pub appearance: Appearance,
+    pub portable: Portable,
     pub interval: Option<u32>,
     pub ignored: Vec<&'static str>,
     pub rules: Vec<String>,
@@ -158,7 +160,7 @@ fn v2(row: &Object<'_>) -> Result<Settings> {
         return Err(RULES);
     }
     Ok(Settings {
-        appearance: Appearance {
+        portable: Portable {
             theme: Some(theme(&prefs, true).ok_or(FORMAT)?),
             reduced: Some(prefs["reduced"].get() == "true"),
             ..Default::default()
@@ -171,6 +173,33 @@ fn v2(row: &Object<'_>) -> Result<Settings> {
         ignored: vec![],
         rules,
     })
+}
+
+/// The old manual button left the sync flag unchanged. Never infer
+/// automatic sharing from that stale bit or from enableScreenshot.
+fn timing(row: &Object<'_>) -> Option<ScreenshotTiming> {
+    let mode = match value(row, "screenshotMode") {
+        None => None,
+        Some("\"interval\"") => Some(true),
+        Some("\"auto\"") => Some(false),
+        _ => return None,
+    };
+    let timed = match value(row, "syncScreenshotInterval") {
+        None => mode?,
+        Some("true") => false,
+        Some("false") => true,
+        _ => return None,
+    };
+    if mode.is_some_and(|m| m != timed) {
+        return None;
+    }
+    let seconds = match value(row, "screenshotInterval") {
+        Some(raw) => from_str::<u32>(raw)
+            .ok()
+            .filter(|s| SCREENSHOT_SECONDS.contains(s))?,
+        None => ScreenshotTiming::default().seconds,
+    };
+    Some(ScreenshotTiming { timed, seconds })
 }
 
 fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
@@ -188,7 +217,9 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
             "exit" => Some(CloseAction::Exit),
             _ => None,
         });
-    let appearance = Appearance {
+    let screenshot = timing(row);
+    let portable = Portable {
+        screenshot,
         close,
         theme: mode.filter(|mode| *mode != Mode::Scheduled || night.is_some()),
         night,
@@ -199,16 +230,31 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     let interval = interval(row, "reportInterval");
     let ignored = [
         (
+            screenshot.is_none()
+                && [
+                    "screenshotMode",
+                    "syncScreenshotInterval",
+                    "screenshotInterval",
+                ]
+                .iter()
+                .any(|key| row.contains_key(*key)),
+            if value(row, "screenshotMode") == Some("\"manual\"") {
+                "手动截图（需单独操作）"
+            } else {
+                "截图间隔"
+            },
+        ),
+        (
             row.contains_key("closeAction") && close.is_none(),
             "关闭方式",
         ),
         (has_schedule && night.is_none(), "深色时间段"),
         (
-            row.contains_key("themeMode") && appearance.theme.is_none(),
+            row.contains_key("themeMode") && portable.theme.is_none(),
             "主题模式",
         ),
-        (seed.is_some() && appearance.seed.is_none(), "主题色"),
-        (swatch.is_some() && appearance.swatch.is_none(), "自定义色"),
+        (seed.is_some() && portable.seed.is_none(), "主题色"),
+        (swatch.is_some() && portable.swatch.is_none(), "自定义色"),
         (
             row.contains_key("reportInterval") && interval.is_none(),
             "上报间隔",
@@ -219,13 +265,13 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     .collect();
     let incoming = value(row, "privacyRules").unwrap_or("[]");
     let rules = merge(&[], &from_str::<Vec<String>>(incoming).map_err(|_| RULES)?)?;
-    if appearance == Appearance::default() && interval.is_none() && rules.is_empty() {
+    if portable == Portable::default() && interval.is_none() && rules.is_empty() {
         // A recognized config with no portable values is authoritative. Do
         // not revive older exclusions or preferences from a different copy.
         return Err("旧配置没有可导入的外观、窗口、间隔或排除项。");
     }
     Ok(Some(Settings {
-        appearance,
+        portable,
         ignored,
         interval,
         rules,

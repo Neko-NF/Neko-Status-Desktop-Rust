@@ -252,10 +252,10 @@ impl Desktop {
                             privacy::AppMode::Off => e,
                         }
                     })
-                    .when(optional.screen, |e| e.child(text(
-                        "主屏截图只上传 16 × 10 色块，仍可能看出窗口布局。请先收起 Neko。停发不会删除已上传的截图。",
-                        13.,p.warning,
-                    )))
+                    .when(optional.screen, |e| e
+                       .child(bold(format!("截图间隔 · {}",settings::screenshot::frequency(self.prefs.screenshot.interval())),14.,p.text))
+                       .child(text("只发送 16 × 10 色块的隐私保护图，仍可能看出窗口布局。请先收起 Neko。停发不会删除已上传的截图。",13.,p.warning))
+                    )
                     .when(optional.any(), |e| e.child(note(
                         if optional.screen {
                             "将在本机检查前台应用和主屏窗口。设有排除名单时会核对这些窗口的程序名，发现排除项或无法确认就跳过截图。"

@@ -32,6 +32,8 @@ struct Values {
     // Preserve the canonical bytes of profiles from before close preferences.
     #[serde(default, skip_serializing_if = "CloseAction::is_tray")]
     close: CloseAction,
+    #[serde(default, skip_serializing_if = "super::ScreenshotTiming::is_default")]
+    screenshot: super::ScreenshotTiming,
     interval: u32,
     rules: Vec<String>,
 }
@@ -41,6 +43,7 @@ impl Values {
         let values = Self {
             appearance: prefs.encode().ok_or(FAILED)?,
             close: prefs.close,
+            screenshot: prefs.screenshot,
             interval,
             rules,
         };
@@ -49,11 +52,15 @@ impl Values {
     }
 
     fn validate(&self) -> Result<Preferences> {
-        if !super::REPORT_SECONDS.contains(&self.interval) || !valid_rules(&self.rules) {
+        if !super::REPORT_SECONDS.contains(&self.interval)
+            || !super::SCREENSHOT_SECONDS.contains(&self.screenshot.seconds)
+            || !valid_rules(&self.rules)
+        {
             return Err(CHANGED);
         }
         let mut prefs = Preferences::parse(&self.appearance).ok_or(CHANGED)?;
         prefs.close = self.close;
+        prefs.screenshot = self.screenshot;
         Ok(prefs)
     }
 }
@@ -298,7 +305,7 @@ impl Profile {
         }
         let prior = Values::new(self.prefs, self.interval, self.rules.clone())?;
         let next = Values::new(
-            preview.appearance.apply(self.prefs),
+            preview.portable.apply(self.prefs),
             preview.interval.unwrap_or(self.interval),
             preview.merged_rules(&self.rules)?,
         )?;

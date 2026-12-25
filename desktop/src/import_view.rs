@@ -261,9 +261,9 @@ impl Desktop {
         } else if demo {
             "可预览示例，原设置不受影响。"
         } else if undo {
-            "可还原外观、关闭方式和上报间隔，移除导入的排除项。"
+            "可还原外观、关闭方式、上报与截图间隔，移除导入的排除项。"
         } else {
-            "导入主题、关闭方式、上报间隔和排除名单，保留原文件。"
+            "导入主题、关闭方式、上报与截图间隔和排除名单，保留原文件。"
         };
         panel
             .child(
@@ -316,6 +316,10 @@ impl Desktop {
                     "演示 · v1 主文件",
                     Preferences {
                         close: preferences::CloseAction::Ask,
+                        screenshot: preferences::ScreenshotTiming {
+                            timed: true,
+                            seconds: 300,
+                        },
                         mode: Mode::Dark,
                         accent: Accent::Custom(0x755bc4),
                         still: true,
@@ -343,7 +347,7 @@ impl Desktop {
             } else {
                 let file = file.ok_or(EXPIRED)?;
                 let rules = file.merged_rules(&self.profile.rules)?;
-                let next = file.appearance.apply(self.prefs);
+                let next = file.portable.apply(self.prefs);
                 let seconds = file.interval.unwrap_or(self.interval);
                 if rules == self.profile.rules && next == self.prefs && seconds == self.interval {
                     if !file.ignored.is_empty() {
@@ -426,6 +430,7 @@ impl Desktop {
                         self.prefs = self.profile.prefs;
                         self.interval = self.profile.interval;
                         self.sync_period(w, cx);
+                        self.image_time.sync(self.prefs.screenshot.seconds, w, cx);
                         self.sync_night(w, cx);
                         self.save_failed = false;
                         self.invalid = false;
@@ -484,7 +489,7 @@ impl Desktop {
             .when(review.backup, |e|e.child(text("这是备份，请核对最近添加的排除项是否齐全。",14.,p.warning)))
             .child(text(
                 if undo {
-                    "将恢复导入前的外观、关闭方式和上报间隔，移除导入的排除项。手动新增与删除的规则会保留。"
+                    "将恢复导入前的外观、关闭方式、上报与截图间隔，移除导入的排除项。手动新增与删除的规则会保留。"
                 } else {
                     "服务器、账号、上报权限和启动项保持不变。"
                 },
@@ -599,6 +604,17 @@ impl Desktop {
                 "上报间隔",
                 format!("{} 秒  →  {} 秒", self.interval, review.seconds),
             ))
+            .when(self.prefs.screenshot != review.next.screenshot, |e| {
+                e.child(line(
+                    "截图间隔",
+                    format!(
+                        "{}  →  {}",
+                        settings::screenshot::preview(self.prefs.screenshot),
+                        settings::screenshot::preview(review.next.screenshot)
+                    ),
+                ))
+                .child(text("仅更改间隔，不会开启截图。", 13., p.quiet))
+            })
             .when(review.seconds >= 300, |e| {
                 e.child(text(
                     "间隔达到 5 分钟，服务可能在下次上报前显示离线。",

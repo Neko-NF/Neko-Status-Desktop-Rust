@@ -110,6 +110,16 @@ impl Desktop {
             );
         }
         info = info
+            .when(report.active && report.scope.screen, |e| {
+                e.child(text(
+                    format!(
+                        "截图间隔 · {}",
+                        settings::screenshot::frequency(report.screen_interval)
+                    ),
+                    13.,
+                    p.quiet,
+                ))
+            })
             .child(text(report.receipt, 13., p.quiet))
             .when(report.has_session, |e| {
                 e.child(text(report.detail, 13., p.quiet))

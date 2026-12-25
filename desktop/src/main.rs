@@ -163,6 +163,16 @@ enum Intent {
     Every120,
     Every300,
     ApplyPeriod,
+    ScreenshotAuto,
+    ScreenshotTimed,
+    Screenshot10,
+    Screenshot30,
+    Screenshot60,
+    Screenshot300,
+    ScreenshotSeconds,
+    ScreenshotMinutes,
+    ScreenshotHours,
+    ApplyScreenshot,
     AccountPage,
     ResumeAccount,
     CheckAccount,
@@ -253,6 +263,7 @@ struct Desktop {
     interval: u32,
     seconds: Entity<InputState>,
     invalid_period: bool,
+    image_time: settings::screenshot::TimingInput,
     time_fields: [Entity<InputState>; 2],
     invalid_night: bool,
     profile: preferences::Profile,
@@ -350,6 +361,8 @@ impl Desktop {
                 .placeholder("5–3600")
                 .default_value(profile.interval.to_string())
         });
+        let image_time =
+            settings::screenshot::TimingInput::new(prefs.screenshot.seconds, window, cx);
         let time_fields = [prefs.night.start, prefs.night.end].map(|m| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -359,6 +372,7 @@ impl Desktop {
         });
         for (input, action) in [
             (&seconds, ApplyPeriod),
+            (&image_time.field, ApplyScreenshot),
             (&field, Apply),
             (&time_fields[0], ApplyNight),
             (&time_fields[1], ApplyNight),
@@ -374,7 +388,9 @@ impl Desktop {
                             gpui_kit::component::input::InputEvent::PressEnter { .. }
                         )
                     {
-                        if action == ApplyPeriod {
+                        if action == ApplyScreenshot {
+                            s.change_screenshot_timing(action, w, cx);
+                        } else if action == ApplyPeriod {
                             s.change_interval(action, w, cx);
                         } else {
                             s.change_settings(action, w, cx);
@@ -462,6 +478,7 @@ impl Desktop {
             interval: profile.interval,
             seconds,
             invalid_period: false,
+            image_time,
             invalid_night: false,
             time_fields,
             profile,
@@ -594,6 +611,9 @@ impl Desktop {
             PreviewSettings | ChooseSource | CancelImport | CommitImport => {
                 return self.transfer_action(id, w, cx);
             }
+            ScreenshotAuto | ScreenshotTimed | Screenshot10 | Screenshot30 | Screenshot60
+            | Screenshot300 | ScreenshotSeconds | ScreenshotMinutes | ScreenshotHours
+            | ApplyScreenshot => self.change_screenshot_timing(id, w, cx),
             Every5 | Every10 | Every15 | Every30 | Every60 | Every120 | Every300 | ApplyPeriod => {
                 self.change_interval(id, w, cx)
             }

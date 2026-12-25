@@ -46,7 +46,8 @@ const SOURCES: [(&str, [&str; 2]); 5] = [
 ];
 
 #[derive(PartialEq, Default)]
-pub struct Appearance {
+pub struct Portable {
+    pub screenshot: Option<crate::preferences::ScreenshotTiming>,
     pub close: Option<crate::preferences::CloseAction>,
     pub theme: Option<Mode>,
     pub night: Option<crate::preferences::Night>,
@@ -55,11 +56,12 @@ pub struct Appearance {
     pub reduced: Option<bool>,
 }
 
-impl Appearance {
+impl Portable {
     pub fn apply(&self, current: Preferences) -> Preferences {
         let accent = self.seed.map(Accent::Custom).unwrap_or(current.accent);
         Preferences {
             close: self.close.unwrap_or(current.close),
+            screenshot: self.screenshot.unwrap_or(current.screenshot),
             mode: self.theme.unwrap_or(current.mode),
             night: self.night.unwrap_or(current.night),
             accent,
@@ -76,7 +78,7 @@ impl Appearance {
 #[derive(PartialEq)]
 pub struct Preview {
     pub source: &'static str,
-    pub appearance: Appearance,
+    pub portable: Portable,
     pub interval: Option<u32>,
     pub ignored: Vec<&'static str>,
     pub rules: Vec<String>,
