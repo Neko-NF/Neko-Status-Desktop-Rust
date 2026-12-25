@@ -5,6 +5,7 @@ use super::{
     valid_registration_password,
 };
 use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
+use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicBool;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::{Uuid, Variant, Version};
@@ -110,6 +111,7 @@ pub struct Session {
 }
 
 pub struct Access {
+    renewal_stamp: [u8; 32],
     origin: String,
     uid: i32,
     instance: Uuid,
@@ -220,6 +222,7 @@ fn session(
     )
     .ok_or(UNKNOWN)?;
     let access = Access {
+        renewal_stamp: Sha256::digest(refresh.as_bytes()).into(),
         origin: target.to_owned(),
         uid: renewal.uid,
         instance,
@@ -288,7 +291,17 @@ impl Access {
             client_id: &self.instance.to_string(),
         };
         let reply = request(route, &self.origin, stop, dispatch)?;
-        session(reply, &self.origin, self.instance, Some(self.uid))
+        let changed = session(reply, &self.origin, self.instance, Some(self.uid))?;
+        // Two JWTs issued within one second can legitimately be identical.
+        // The one-use renewal must always rotate into a new family.
+        let old_as_access: [u8; 32] = Sha256::digest(changed.access.secret.as_bytes()).into();
+        if self.renewal_stamp == changed.access.renewal_stamp
+            || self.renewal_stamp == old_as_access
+            || changed.renewal.token() == self.secret.as_str()
+        {
+            return Err(UNKNOWN);
+        }
+        Ok(changed)
     }
 }
 

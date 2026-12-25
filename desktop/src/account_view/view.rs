@@ -53,7 +53,7 @@ impl Desktop {
             return body.child(
                 panel
                     .child(title("账号信息已隐藏"))
-                    .child(row().child(button(AccountPage, "继续查看"))),
+                    .child(row().child(button(ResumeAccount, "继续查看"))),
             );
         }
         if let Some(message) = self
@@ -64,6 +64,7 @@ impl Desktop {
         {
             let (label, color) = match message {
                 Message::Done(label) => (label, p.success),
+                Message::CurrentPassword => ("当前密码不正确，请重新输入。", p.danger),
                 Message::Problem(label) => (label, p.danger),
             };
             body = body.child(
@@ -178,14 +179,7 @@ impl Desktop {
                     .child(tab(AccountRegister, "注册账号", !is_login)),
             );
             let site = self.user.site.as_str();
-            (
-                site,
-                if is_login {
-                    Operation::Login.seconds(site)
-                } else {
-                    protocol::REGISTRATION.seconds(site)
-                },
-            )
+            (site, editor.seconds(site))
         };
         panel = panel.child(
             row()

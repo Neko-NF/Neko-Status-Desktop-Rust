@@ -37,7 +37,6 @@ impl Editor {
                 match event {
                     InputEvent::Change => {
                         editor.error = None;
-                        s.host.borrow_mut().account.message = None;
                         s.user.warning = None;
                     }
                     InputEvent::PressEnter { .. } => {
@@ -51,11 +50,9 @@ impl Editor {
                             s.account_action(EnterServer, w, cx);
                         } else if mode == Mode::Login && !s.account_preview() {
                             s.account_action(SubmitAccount, w, cx);
-                        } else if !s.account_preview() {
-                            // A new account or a changed password requires
-                            // a second, deliberate activation.
-                            s.keys[SubmitAccount as usize].focus(w, cx);
                         }
+                        // Do not move onto a submit button under a held key.
+                        // Creation and password changes require Tab or a click.
                     }
                     _ => return,
                 }
@@ -103,6 +100,15 @@ impl Editor {
             inputs,
             remember: false,
             error: None,
+        }
+    }
+
+    pub fn seconds(&self, site: &str) -> u64 {
+        match self.mode {
+            Mode::Address => 0,
+            Mode::Login => Operation::Login.seconds(site),
+            Mode::Register => protocol::REGISTRATION.seconds(site),
+            Mode::Password => Operation::Password.seconds(site),
         }
     }
 

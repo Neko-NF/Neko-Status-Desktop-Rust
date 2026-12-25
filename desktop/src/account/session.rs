@@ -12,6 +12,37 @@ const PASSWORD_UNKNOWN: &str = "未确认修改结果，密码可能已更改。
 const NO_LOGOUT: &str = "本机已退出，未收到服务器的退出确认。";
 
 impl Outcome {
+    pub(super) fn publish(mut self, job: Job, valid: bool) -> Self {
+        // A cancelled refresh of profile data must keep the last confirmed
+        // profile. Its previous access and renewal remain usable.
+        match std::mem::replace(&mut self.delivery, Delivery::Existing) {
+            Delivery::Profile(profile) if valid => {
+                if let State::Known(user) = &mut self.state {
+                    user.profile = Some(profile);
+                }
+            }
+            Delivery::Profile(_) => {
+                self.message = Some(Problem("已取消刷新，保留上次的个人信息。"))
+            }
+            Delivery::NewSession if !valid => return Self::interrupted(job),
+            Delivery::LocalRead if !valid => self.state = State::Unopened,
+            _ => {}
+        }
+        self
+    }
+
+    fn reread(permit: &Permit, message: Message) -> Self {
+        Self {
+            state: if permit.valid() {
+                State::read()
+            } else {
+                State::Unopened
+            },
+            message: Some(message),
+            delivery: Delivery::LocalRead,
+        }
+    }
+
     pub(super) fn interrupted(job: Job) -> Self {
         let message = match job {
             Job::Remote(Operation::Password) => PASSWORD_UNKNOWN,
@@ -82,7 +113,7 @@ impl State {
         Outcome {
             state: self,
             message: Some(message),
-            fresh: false,
+            delivery: Delivery::Existing,
         }
     }
 
@@ -94,7 +125,7 @@ impl State {
             (State::Unopened | State::Locked | State::Empty(_), Action::Read) => Outcome {
                 state: Self::read(),
                 message: None,
-                fresh: true,
+                delivery: Delivery::LocalRead,
             },
             (
                 Self::Empty(vault),
@@ -201,11 +232,18 @@ fn install(
             Operation::Refresh => "已重新验证登录。",
             _ => "登录成功。",
         })),
-        fresh: true,
+        delivery: Delivery::NewSession,
     }
 }
 
 impl Material {
+    fn current(&self) -> bool {
+        match self {
+            Self::Temporary(_) => true,
+            Self::Saved(vault) => vault.unchanged(),
+        }
+    }
+
     fn take(self, permit: &Permit) -> Result<(Renewal, Option<AccountVault>), AccountError> {
         match self {
             Self::Temporary(value) => Ok((value, None)),
@@ -232,12 +270,16 @@ impl Member {
                 let Some(access) = active else {
                     return State::Known(self).finish(Problem("请重新验证登录。"));
                 };
-                let result = access.me(stop, valid);
+                let result = access.me(stop, || valid() && self.material.current() && valid());
+                if valid() && !self.material.current() {
+                    return State::Unopened.finish(Problem(RECHECK));
+                }
                 match result {
-                    Ok(profile) if valid() => {
-                        self.profile = Some(profile);
-                        State::Known(self).finish(Done("个人信息已更新。"))
-                    }
+                    Ok(profile) if valid() => Outcome {
+                        state: State::Known(self),
+                        message: Some(Done("个人信息已更新。")),
+                        delivery: Delivery::Profile(profile),
+                    },
                     Ok(_) => State::Known(self).finish(Problem("已取消刷新，保留上次的个人信息。")),
                     Err(Fault::Unconfirmed(_)) => {
                         State::Known(self).finish(Problem("刷新失败，显示的是上次获取的个人信息。"))
@@ -249,8 +291,18 @@ impl Member {
                 let Some(access) = active else {
                     return State::Known(self).finish(Problem("请重新验证登录。"));
                 };
-                let result = access.change_password(&current, &next, stop, valid);
+                let result = access.change_password(&current, &next, stop, || {
+                    valid() && self.material.current() && valid()
+                });
                 drop((current, next));
+                if valid() && !self.material.current() {
+                    let why = match result {
+                        Ok(_) => "密码已修改。本机登录记录有变化，请重新检查。",
+                        Err(Fault::Unconfirmed(_)) => PASSWORD_UNKNOWN,
+                        Err(_) => RECHECK,
+                    };
+                    return State::Unopened.finish(Problem(why));
+                }
                 match result {
                     Ok(session) => {
                         // Only discard the previous login after a matching
@@ -266,6 +318,9 @@ impl Member {
                                 )),
                             };
                         install(session, vault, permit, Operation::Password)
+                    }
+                    Err(Fault::Rejected(Refusal::CurrentPassword)) => {
+                        State::Known(self).finish(Message::CurrentPassword)
                     }
                     Err(Fault::Unconfirmed(_)) => {
                         self.access = None;
@@ -287,10 +342,11 @@ impl Member {
                     Ok(session) => install(session, vault, permit, Operation::Refresh),
                     Err(Fault::Rejected(
                         Refusal::Revoked | Refusal::RefreshExpired | Refusal::RefreshInvalid,
-                    )) => State::read().finish(Problem("登录已过期或被撤销，请重新登录。")),
-                    Err(_) => State::read().finish(Problem(
-                        "未确认续期结果。本机不再使用原登录，请检查网络后重新登录。",
-                    )),
+                    )) => Outcome::reread(permit, Problem("登录已过期或被撤销，请重新登录。")),
+                    Err(_) => Outcome::reread(
+                        permit,
+                        Problem("未确认续期结果。本机不再使用原登录，请检查网络后重新登录。"),
+                    ),
                 }
             }
             Action::Remove | Action::Logout => {
@@ -310,7 +366,7 @@ impl Member {
                 } else {
                     Problem(NO_LOGOUT)
                 };
-                State::read().finish(message)
+                Outcome::reread(permit, message)
             }
             _ => State::Known(self).finish(Problem("请先退出当前账号。")),
         }

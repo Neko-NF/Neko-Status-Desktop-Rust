@@ -252,6 +252,30 @@ fn message_and_status_must_both_establish_rejection() {
 }
 
 #[test]
+fn changing_a_password_requires_fresh_renewal_before_replacing_the_vault() {
+    let stop = AtomicBool::new(false);
+    for (access, renewal, ok) in [
+        ("new-access", "refresh", false),
+        ("refresh", "other", false),
+        ("new-access", "access", false),
+        ("access", "other", true),
+    ] {
+        let fixture = Fixture::new();
+        let previous = signed(&fixture);
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                previous
+                    .access
+                    .change_password("old", "new-password", &stop, || true)
+            });
+            let (stream, _) = fixture.receive("PUT /api/auth/profile", Some("Bearer access"));
+            answer(stream, 200, "", &issued(7, access, renewal).to_string());
+            assert_eq!(worker.join().unwrap().err(), (!ok).then_some(UNKNOWN));
+        });
+    }
+}
+
+#[test]
 fn never_retry_a_refresh_or_reuse_the_answer_as_a_key() {
     let stop = AtomicBool::new(false);
     for (status, body, expected) in [

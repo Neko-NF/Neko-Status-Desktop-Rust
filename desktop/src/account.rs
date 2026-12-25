@@ -66,6 +66,7 @@ impl Action {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Message {
+    CurrentPassword,
     Done(&'static str),
     Problem(&'static str),
 }
@@ -112,6 +113,7 @@ pub enum Status<'a> {
     Known(Identity<'a>),
 }
 
+#[derive(Clone)]
 struct Permit {
     stop: Arc<AtomicBool>,
     epoch: u64,
@@ -133,22 +135,27 @@ impl Permit {
 
 struct Pending {
     job: Job,
-    stop: Arc<AtomicBool>,
-    epoch: u64,
+    permit: Permit,
     rx: Receiver<Outcome>,
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.permit.stop.store(true, Ordering::Release);
     }
 }
 
 struct Outcome {
     state: State,
     message: Option<Message>,
-    // A newly issued session is only published while the original UI is live.
-    fresh: bool,
+    delivery: Delivery,
+}
+
+enum Delivery {
+    Existing,
+    NewSession,
+    LocalRead,
+    Profile(Profile),
 }
 
 #[derive(Default)]
@@ -189,7 +196,7 @@ impl Account {
 
     pub fn cancel(&self) {
         if let Some(p) = &self.pending {
-            p.stop.store(true, Ordering::Release);
+            p.permit.stop.store(true, Ordering::Release);
         }
     }
 
@@ -213,11 +220,12 @@ impl Account {
         // Hand over the identity only after the thread exists.
         let (give, take) = mpsc::channel::<State>();
         let (tx, rx) = mpsc::channel();
+        let dispatch = permit.clone();
         std::thread::Builder::new()
             .name("neko-account".into())
             .spawn(move || {
                 if let Ok(state) = take.recv() {
-                    let _ = tx.send(state.run(action, &permit));
+                    let _ = tx.send(state.run(action, &dispatch));
                 }
             })
             .map_err(|_| "无法开始账号操作，请稍后重试。")?;
@@ -225,14 +233,16 @@ impl Account {
             self.state = state.0;
             return Err("未能开始操作，请重试。");
         }
-        self.pending = Some(Pending {
-            job,
-            stop,
-            epoch,
-            rx,
-        });
+        self.pending = Some(Pending { job, permit, rx });
         self.message = None;
         Ok(())
+    }
+
+    pub fn drain_cancelled(&mut self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.permit.stop.load(Ordering::Acquire))
+            && !self.poll()
     }
 
     pub fn poll(&mut self) -> bool {
@@ -242,12 +252,7 @@ impl Account {
             Err(TryRecvError::Disconnected) => Outcome::interrupted(p.job),
             Ok(result) => result,
         };
-        let late = p.stop.load(Ordering::Acquire) || p.epoch != guard::generation();
-        let result = if result.fresh && late {
-            Outcome::interrupted(p.job)
-        } else {
-            result
-        };
+        let result = result.publish(p.job, p.permit.valid());
         self.pending = None;
         self.state = result.state;
         self.message = result.message;

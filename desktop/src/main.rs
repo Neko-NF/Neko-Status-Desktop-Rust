@@ -164,6 +164,7 @@ enum Intent {
     Every300,
     ApplyPeriod,
     AccountPage,
+    ResumeAccount,
     CheckAccount,
     EnterServer,
     AccountLogin,
@@ -397,12 +398,16 @@ impl Desktop {
         };
         cx.observe_window_visibility(window, |s, v, w, cx| {
             if !v.is_visible() {
+                s.restore_account_focus(w, cx);
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             }
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
+            if w.is_window_active() && s.user.hidden() {
+                s.restore_account_focus(w, cx);
+            }
             #[cfg(windows)]
             if w.is_window_active() && s.page == Page::Settings && !s.ask_close {
                 s.refresh_startup();
@@ -411,6 +416,7 @@ impl Desktop {
             if !w.is_window_active() {
                 s.shortcut_down = false;
                 s.shortcut_release = None;
+                s.restore_account_focus(w, cx);
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled) {
@@ -573,7 +579,7 @@ impl Desktop {
             return;
         }
         match id {
-            AccountPage => return self.open_account(w, cx),
+            AccountPage | ResumeAccount => return self.open_account(w, cx),
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
             | SubmitAccount | RefreshProfile | RenewLogin | ChangePassword | SignOut
             | RemoveLogin | ConfirmAccount | CancelAccount => {

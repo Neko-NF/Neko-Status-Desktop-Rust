@@ -15,6 +15,8 @@ pub(super) struct Panel {
     editor: Option<Editor>,
     confirm: Option<(Intent, Instant)>,
     site: String,
+    confirmed_site: bool,
+    retry_name: Option<(zeroize::Zeroizing<String>, bool)>,
     warning: Option<&'static str>,
     task: Option<Task<()>>,
     epoch: u64,
@@ -22,6 +24,10 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub fn hidden(&self) -> bool {
+        self.task.is_none()
+    }
+
     pub fn editing(&self) -> bool {
         self.confirm.is_some()
             || self.waiting
@@ -49,7 +55,18 @@ impl Panel {
         } else {
             String::new()
         };
-        self.editor = Some(Editor::new(mode, value, w, cx));
+        let previous = self.retry_name.take().filter(|_| mode == Mode::Login);
+        let mut editor = Editor::new(
+            mode,
+            previous.as_ref().map_or(value, |(s, _)| s.to_string()),
+            w,
+            cx,
+        );
+        if let Some((_, remember)) = previous {
+            editor.remember = remember;
+            editor.inputs[1].1.update(cx, |v, cx| v.focus(w, cx));
+        }
+        self.editor = Some(editor);
         self.warning = None;
         self.confirm = None;
     }
@@ -61,9 +78,34 @@ impl Desktop {
     }
 
     pub(super) fn close_account(&mut self, cx: &mut Context<Self>) {
-        self.host.borrow().account.cancel();
+        if self.host.borrow().account.busy() {
+            let host = self.host.clone();
+            host.borrow().account.cancel();
+            // The host survives a closed window. Dispose of cancelled replies
+            // without waiting for the next visit to the account page.
+            cx.spawn(async move |_, cx| {
+                while host.borrow_mut().account.drain_cancelled() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                }
+            })
+            .detach();
+        }
+        if matches!(
+            self.host.borrow().account.message,
+            Some(Message::Done(_) | Message::CurrentPassword)
+        ) {
+            self.host.borrow_mut().account.message = None;
+        }
         self.user = Panel::default();
         cx.notify();
+    }
+
+    pub(super) fn restore_account_focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Account && !self.ask_close {
+            self.keys[ResumeAccount as usize].focus(w, cx);
+        }
     }
 
     pub(super) fn open_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -93,6 +135,7 @@ impl Desktop {
                             || !w.is_visible()
                             || s.user.epoch != guard::generation()
                         {
+                            s.restore_account_focus(w, cx);
                             s.close_account(cx);
                             return false;
                         }
@@ -136,10 +179,12 @@ impl Desktop {
     fn after_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let preview = self.account_preview();
         let host = self.host.borrow();
+        let correcting =
+            self.user.waiting && host.account.message == Some(Message::CurrentPassword);
         self.user.warning = None;
         self.user.waiting = host.account.busy();
         if preview || matches!(host.account.status(), Status::Empty) {
-            let mode = if self.user.site.is_empty() {
+            let mode = if !self.user.confirmed_site || self.user.site.is_empty() {
                 Mode::Address
             } else {
                 Mode::Login
@@ -148,7 +193,23 @@ impl Desktop {
         } else if self.user.waiting {
             self.keys[CancelAccount as usize].focus(w, cx);
         } else {
-            self.keys[AccountPage as usize].focus(w, cx);
+            // A device may belong to another server. Always show and confirm
+            // the account address again after logout or a failed renewal.
+            if let Status::Known(who) = host.account.status() {
+                self.user.site = who.site.to_string();
+            }
+            self.user.confirmed_site = false;
+            self.user.retry_name = None;
+            if correcting {
+                drop(host);
+                self.host.borrow_mut().account.message = None;
+                self.user.edit(Mode::Password, w, cx);
+                if let Some(editor) = &mut self.user.editor {
+                    editor.error = Some((0, "当前密码不正确，请重新输入。"));
+                }
+            } else {
+                self.keys[AccountPage as usize].focus(w, cx);
+            }
         }
         cx.notify();
     }
@@ -160,6 +221,11 @@ impl Desktop {
         self.user.warning = None;
         self.user.confirm = None;
         self.user.editor = None;
+        self.user.retry_name = match &action {
+            Action::Login { name, remember, .. } => Some((name.clone(), *remember)),
+            Action::Register { name, .. } => Some((name.clone(), false)),
+            _ => None,
+        };
         let window = guard::Foreground::read(w);
         let result = self.host.borrow_mut().account.start(action, window);
         match result {
@@ -190,6 +256,7 @@ impl Desktop {
         }
         if self.host.borrow().account.busy() {
             if id == CancelAccount {
+                self.user.retry_name = None;
                 self.host.borrow().account.cancel();
                 self.user.warning = Some("正在停止。已提交的请求可能已生效。");
                 cx.notify();
@@ -204,6 +271,7 @@ impl Desktop {
             EnterServer => {
                 if let Some(site) = editor.and_then(|e| e.target(w, cx)) {
                     self.user.site = site;
+                    self.user.confirmed_site = true;
                     self.host.borrow_mut().account.message = None;
                     self.user.edit(Mode::Login, w, cx);
                 }
@@ -214,13 +282,23 @@ impl Desktop {
                     AccountRegister => Mode::Register,
                     _ => Mode::Address,
                 };
-                if editor.is_some_and(|e| e.mode == mode || e.mode == Mode::Password) {
+                if !self.user.confirmed_site
+                    || editor.is_some_and(|e| e.mode == mode || e.mode == Mode::Password)
+                {
                     return;
                 }
                 self.host.borrow_mut().account.message = None;
                 self.user.edit(mode, w, cx);
             }
             SubmitAccount if !preview => {
+                let Some(form) = editor.as_deref() else {
+                    return;
+                };
+                if (form.mode != Mode::Password && !self.user.confirmed_site)
+                    || form.seconds(&self.user.site) > 0
+                {
+                    return;
+                }
                 if let Some(action) = editor.and_then(|e| e.submit(&self.user.site, w, cx)) {
                     self.run_account(action, w, cx);
                 }

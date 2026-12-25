@@ -137,6 +137,13 @@ impl AccountVault {
         )
     }
 
+    /// Used on the worker before dispatching an existing bearer and again
+    /// before accepting its response. Never release a changed record.
+    pub fn unchanged(&self) -> bool {
+        matches!(&self.state, State::Ready(expected)
+            if matches!(self.slot.read(), Ok(Some(found)) if stamp(&found) == *expected))
+    }
+
     /// Destructive read for a confirmed refresh, sign-out or local removal.
     /// A cancellation after deletion must never put a possibly used value back.
     pub fn take(&mut self, valid: impl Fn() -> bool) -> Result<Renewal, AccountError> {
@@ -159,6 +166,10 @@ impl AccountVault {
         let r = decode(&blob).ok_or(AccountError::Locked)?;
         if !valid() {
             return Err(AccountError::Interrupted);
+        }
+        if !self.unchanged() {
+            self.state = State::Locked;
+            return Err(AccountError::Locked);
         }
         self.state = State::Locked;
         self.erase()?;
@@ -211,6 +222,10 @@ impl AccountVault {
         }
         if !valid() {
             return Err(AccountError::Interrupted);
+        }
+        if self.current()?.is_some() {
+            self.state = State::Locked;
+            return Err(AccountError::Locked);
         }
         self.state = State::Locked;
         self.slot
