@@ -18,7 +18,9 @@ mod settings;
 mod system_accent;
 
 use design::*;
+use gpui_kit::base::A11yDisabledExt;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{
     component::{Theme as KitTheme, ThemeMode, switch::Switch},
     prelude::*,
@@ -126,6 +128,7 @@ impl Desktop {
                     if weak
                         .update_in(cx, |s, w, cx| {
                             sensors::sample(&mut s.history);
+                            cx.set_reduce_motion(s.prefs.still || system_accent::reduce_motion());
                             if s.prefs.accent == Accent::System
                                 && s.scheme.ink(Accent::System) != s.ink
                             {
@@ -205,6 +208,8 @@ impl Desktop {
                 s.leave_lab(cx);
             } else if s.prefs.accent == Accent::System {
                 s.refresh_theme(w, cx, false);
+            } else {
+                cx.set_reduce_motion(s.prefs.still || system_accent::reduce_motion());
             }
         })
         .detach();
@@ -247,6 +252,7 @@ impl Desktop {
         }
     }
     fn apply(&self, w: &mut Window, cx: &mut Context<Self>) {
+        cx.set_reduce_motion(self.prefs.still || system_accent::reduce_motion());
         let p = self.ink;
         KitTheme::change(
             if self.scheme == Scheme::Day {
@@ -455,7 +461,11 @@ impl Desktop {
             row()
                 .w_full()
                 .h(px(if small { 50. } else { 68. }))
-                .px(px(if small { 10. } else { 28. }))
+                .px(px(if small {
+                    10.
+                } else {
+                    ((w.viewport_size().width.as_f32() - MAX_BODY) * 0.5).max(28.)
+                }))
                 .border_b_1()
         }
         .flex_none()
@@ -538,7 +548,8 @@ impl Desktop {
                 .child(
                     self.button(Back, "返回概览", false, cx)
                         .child(Icon::Back.draw(p.text, 18.))
-                        .child("返回"),
+                        .child("返回")
+                        .a11y_disabled(false),
                 )
                 .child(bold(title, if narrow { 18. } else { 22. }, p.text))
                 .when(narrow && self.fixed.is_some(), |e| {
@@ -642,13 +653,13 @@ impl Render for Desktop {
                 col()
                     .flex_1()
                     .min_h_0()
-                    .id(("body", self.page as usize))
-                    .overflow_y_scroll()
                     .items_center()
                     .when(self.page != Page::Overview, |e| {
                         e.p(px(if small { 14. } else { 36. }))
                     })
-                    .child(body.flex_none()),
+                    .child(body.flex_none())
+                    .overflow_y_scrollbar()
+                    .id(("body", self.page as usize)),
             )
     }
 }

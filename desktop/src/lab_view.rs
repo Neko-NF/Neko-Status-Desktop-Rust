@@ -83,11 +83,18 @@ impl Desktop {
         };
         let mut buttons = row().gap(px(12.)).h(px(36.));
         match status {
-            Status::Paired => buttons = buttons.child(action(Forget, "解除模拟配对")),
+            Status::Paired => {
+                buttons = buttons.child(action(Forget, "解除模拟配对").a11y_disabled(false))
+            }
             Status::Checking | Status::Candidate => {
-                buttons = buttons.child(action(Cancel, "取消").w(px(108.)).justify_center());
+                buttons = buttons.child(
+                    action(Cancel, "取消")
+                        .w(px(108.))
+                        .justify_center()
+                        .a11y_disabled(false),
+                );
                 if status == Status::Candidate && self.candidate_seen.is_none() {
-                    buttons = buttons.child(action(Confirm, "确认模拟配对"));
+                    buttons = buttons.child(action(Confirm, "确认模拟配对").a11y_disabled(false));
                 }
             }
             _ => {
@@ -95,7 +102,8 @@ impl Desktop {
                     action(Start, "开始本机演练")
                         .w(px(108.))
                         .justify_center()
-                        .px(px(5.)),
+                        .px(px(5.))
+                        .a11y_disabled(false),
                 )
             }
         }

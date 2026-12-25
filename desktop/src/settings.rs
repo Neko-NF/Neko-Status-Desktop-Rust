@@ -74,11 +74,13 @@ impl Desktop {
             }
         };
         let segments = || row().gap(px(3.)).rounded(px(9.)).bg(rgb(p.base)).p(px(3.));
+        // Kit’s control wrapper reports bounds for keyboard focus scrolling.
         let option = |id, label: &'static str, selected| {
             self.button(id, label, selected, cx)
                 .px(px(if narrow { 7. } else { 12. }))
                 .h(px(32.))
                 .child(label)
+                .a11y_disabled(false)
         };
         let mut modes = segments();
         for (id, label, mode) in [
@@ -123,7 +125,8 @@ impl Desktop {
                     .px(px(9.))
                     .gap(px(6.))
                     .child(div().size(px(14.)).rounded(px(7.)).bg(rgb(color)))
-                    .child(text(label, 13., if active { p.accent } else { p.text })),
+                    .child(text(label, 13., if active { p.accent } else { p.text }))
+                    .a11y_disabled(false),
             );
         }
         if cfg!(windows) {
@@ -135,7 +138,8 @@ impl Desktop {
                     cx,
                 )
                 .h(px(35.))
-                .child("跟随 Windows"),
+                .child("跟随 Windows")
+                .a11y_disabled(false),
             );
         }
         let mut custom = row()
@@ -145,7 +149,11 @@ impl Desktop {
                     .w(px(128.))
                     .child(Input::new(&self.field).aria_label("自定义强调色，六位十六进制")),
             )
-            .child(self.button(Apply, "应用自定义色", false, cx).child("应用"));
+            .child(
+                self.button(Apply, "应用自定义色", false, cx)
+                    .child("应用")
+                    .a11y_disabled(false),
+            );
         if !narrow {
             custom = custom.child(text(format!("当前强调色  #{:06X}", p.accent), 13., p.quiet));
         }
@@ -185,7 +193,8 @@ impl Desktop {
                         .child(
                             self.button(Reset, "恢复默认外观", false, cx)
                                 .h(px(30.))
-                                .child(text("恢复默认外观", 13., p.accent)),
+                                .child(text("恢复默认外观", 13., p.accent))
+                                .a11y_disabled(false),
                         ),
                 )
                 .child(swatches)

@@ -3,7 +3,7 @@ use super::*;
 impl Desktop {
     fn hero(&self, width: f32, height: f32, split: bool, cx: &Context<Self>) -> Div {
         let p = self.ink;
-        let compact = width < 540. && !split;
+        let compact = width < 560. && !split;
         let demo = self.fixed.is_some();
         let show_art = self.scheme != Scheme::Contrast
             && (split && height >= width * 0.45 + 346.
@@ -108,6 +108,42 @@ impl Desktop {
                 .when(!compact, |e| e.mt(px(if split { 6. } else { 12. })))
                 .child(main),
         );
+        let bar = bar.when(split && height >= 766., |bar| {
+            // Summarise the same observations as the plot. Gaps are not zeroes.
+            let now = self.now();
+            let summary = |metric: Metric, name: &'static str| {
+                let mut sum = 0.;
+                let mut peak = 0_f64;
+                let mut n = 0;
+                for (x, v) in self.history.series(now, metric).into_iter().flatten() {
+                    if (1. - x) * 5. > f64::from(self.minutes) + 1e-6 {
+                        continue;
+                    }
+                    peak = peak.max(v);
+                    sum += v;
+                    n += 1;
+                }
+                let value = if n == 0 {
+                    "暂无读数".to_owned()
+                } else {
+                    format!("{:.1}%  /  {peak:.1}%", sum / f64::from(n))
+                };
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(text(name, 14., p.quiet))
+                    .child(bold(value, 14., p.text))
+            };
+            bar.mt_0()
+                .child(div().h(px(1.)).mt(px(14.)).bg(rgb(p.line)))
+                .child(bold(
+                    format!("近 {} 分钟 · 均值 / 峰值", self.minutes),
+                    15.,
+                    p.text,
+                ))
+                .child(summary(Metric::Cpu, "CPU"))
+                .child(summary(Metric::Memory, "内存"))
+        });
         hero.child(bar)
     }
 
@@ -327,21 +363,23 @@ impl Desktop {
         } else {
             28.
         };
-        let width = (width - 2. * pad).clamp(292., 1400.);
-        let top = pad.max((height - 880.) * 0.5);
-        let height = (height - 2. * pad).clamp(300., 880.);
+        let width = (width - 2. * pad).clamp(292., MAX_BODY);
+        let top = pad.max((height - 1120.) * 0.5);
+        let height = (height - 2. * pad).clamp(290., 1120.);
         let split = self.layout == Layout::Split && width >= 850. && height >= 476.;
         let gap = if height < 420. { 10. } else { 20. };
-        let narrow = width < 540.;
+        let narrow = width < 560.;
         let hero_h = if narrow {
             76.
         } else if height < 420. {
             126.
         } else {
-            (height * 0.30).clamp(154., 216.)
+            (height * 0.30)
+                .clamp(154., 216.)
+                .min((width - 210.) * 0.36 + 2.)
         };
         let hero_w = if split {
-            (width * 0.31).clamp(268., 355.)
+            (width * 0.31).clamp(268., if width > 1400. { 400. } else { 355. })
         } else {
             width
         };
@@ -350,7 +388,7 @@ impl Desktop {
         let chart_h = if split {
             height
         } else {
-            (height - h - gap).max(if narrow { 236. } else { 275. })
+            (height - h - gap).max(if narrow { 204. } else { 275. })
         };
         let hero = self.hero(hero_w, h, split, cx);
         let metrics = self.metrics(chart_w, chart_h, cx);

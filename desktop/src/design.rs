@@ -2,6 +2,8 @@
 use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
 
+pub const MAX_BODY: f32 = 1840.;
+
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
 }

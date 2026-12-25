@@ -78,6 +78,22 @@ function Save-Demo($App, $Handle, $Mode, $Width, $Height) {
     }
     $name = "${Width}x${Height}-$Mode"
     Write-Host "$name client $w x $h at $dpi DPI"
+    if (![NekoDesktopProbe]::GetClientRect($Handle,[ref]$inner)) { throw 'Cannot read resized client.' }
+    if ($inner.right -ne $w -or $inner.bottom -ne $h) {
+        # A hosted desktop may be only 1024x768. DefWindowProc normally limits
+        # tracking to this desktop. For an off-screen layout sample only, ask
+        # Windows to size our own demo without WM_WINDOWPOSCHANGING. WM_SIZE
+        # and the renderer still run. This cannot validate Snap or drag sizing.
+        # https://learn.microsoft.com/windows/win32/winmsg/wm-windowposchanging
+        Write-Host "Desktop constrained $name to $($inner.right)x$($inner.bottom). Retrying as an off-screen layout sample."
+        Assert-Demo $App $Handle
+        if (![NekoDesktopProbe]::GetWindowRect($Handle,[ref]$outer)) { throw 'No window rectangle.' }
+        $frameW = $w + $outer.right - $outer.left - $inner.right
+        $frameH = $h + $outer.bottom - $outer.top - $inner.bottom
+        if (![NekoDesktopProbe]::SetWindowPos($Handle,[IntPtr]::Zero,0,0,$frameW,$frameH,0x416)) {
+            throw 'Cannot size off-screen demo.'
+        }
+    }
     $bitmap = [System.Drawing.Bitmap]::new($w,$h,[System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
     try {
         $reason = 'blank'
@@ -86,7 +102,7 @@ function Save-Demo($App, $Handle, $Mode, $Width, $Height) {
             Start-Sleep -Milliseconds 400
             Assert-Demo $App $Handle
             if (![NekoDesktopProbe]::GetClientRect($Handle,[ref]$inner) -or $inner.right -ne $w -or $inner.bottom -ne $h) {
-                throw "Unexpected GPUI client size for $name."
+                throw "Unexpected GPUI client size for $name. Actual $($inner.right)x$($inner.bottom)."
             }
             $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
             try {

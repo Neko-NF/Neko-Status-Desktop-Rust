@@ -16,3 +16,16 @@ pub fn read() -> Option<u32> {
 pub fn read() -> Option<u32> {
     None
 }
+
+/// Respect the OS accessibility preference even if the local switch is off.
+#[cfg(windows)]
+pub fn reduce_motion() -> bool {
+    windows::UI::ViewManagement::UISettings::new()
+        .and_then(|settings| settings.AnimationsEnabled())
+        .is_ok_and(|enabled| !enabled)
+}
+
+#[cfg(not(windows))]
+pub fn reduce_motion() -> bool {
+    false
+}
