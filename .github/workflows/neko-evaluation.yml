@@ -1,0 +1,71 @@
+name: Neko desktop evaluation
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/neko-evaluation.yml
+      - tools/ci/desktop-*.ps1
+      - tools/ci/desktop_notices.py
+      - tools/ci/licenses/**
+  push:
+    branches: [handoff]
+    paths:
+      - .github/workflows/neko-evaluation.yml
+      - .cargo/**
+      - desktop/**
+      - src/**
+      - tools/ci/**
+permissions:
+  contents: read
+concurrency:
+  group: neko-evaluation-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    name: Neko / Windows desktop evaluation
+    runs-on: windows-2025
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build a clean x64 release-profile desktop
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-msvc --release --locked
+          $exe = "$PWD/desktop/target/x86_64-pc-windows-msvc/release/neko-desktop.exe"
+          ./tools/ci/check-runtime.ps1 -Exe $exe
+          New-Item -ItemType Directory -Path out/desktop | Out-Null
+          Copy-Item desktop/assets/icons/PulsoIcon-LICENSE.txt,desktop/README.md out/desktop/
+          python tools/ci/desktop_notices.py out/desktop/THIRD-PARTY.txt
+          ./tools/ci/desktop-release.ps1 -Exe $exe -Resources out/desktop -OutDir out/desktop-evaluation
+      - name: Check extracted synthetic views
+        timeout-minutes: 5
+        id: views
+        run: |
+          ./tools/ci/desktop-window.ps1 -Exe "$PWD/out/desktop-evaluation/unpacked/neko-desktop.exe" -OutDir out/evaluation-views -IncludePages
+      - name: Require usable window content
+        if: steps.views.outputs.result != 'captured'
+        run: throw 'No complete synthetic views for this release build.'
+      - name: Exercise tray, window recovery and clean exit
+        timeout-minutes: 3
+        run: ./tools/ci/desktop-resident.ps1 -Exe "$PWD/out/desktop-evaluation/unpacked/neko-desktop.exe"
+      - name: Measure visible and hidden synthetic process
+        timeout-minutes: 6
+        run: |
+          $wanted = (Get-FileHash -LiteralPath desktop/target/x86_64-pc-windows-msvc/release/neko-desktop.exe -Algorithm SHA256).Hash
+          ./tools/ci/desktop-soak.ps1 -Exe "$PWD/out/desktop-evaluation/unpacked/neko-desktop.exe" -ExpectedSha256 $wanted -OutDir out/desktop-soak -Cycles 10 -IdleSeconds 15
+          if (!(Test-Path out/desktop-soak/desktop-soak.json -PathType Leaf)) { throw 'Missing measurements.' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neko-desktop-evaluation-${{ github.sha }}
+          path: |
+            out/desktop-evaluation/*.zip
+            out/desktop-evaluation/*.zip.sha256
+            out/evaluation-views/*.png
+            out/desktop-soak/desktop-soak.json
+          if-no-files-found: error
+          retention-days: 14

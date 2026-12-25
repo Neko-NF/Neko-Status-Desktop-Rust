@@ -7,13 +7,15 @@
 - [PR #5](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/5) 已合入 [316d5bc](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51807702653)，GPUI 更新至 v0.3.0-dev.1。用 `--demo` 与预填示例走 Ctrl+2 → 账号 → 模拟验证 → 确认来源 → 核对分享范围 → 选择设备状态 → 开始模拟。Ctrl+1 看去向与状态，Ctrl+. 暂停。Ctrl+2 可解除。演示不联网，`--pair-lab` 保留独立回环。普通 Windows 接入两种身份、按需记住、独立授权、逐轮校验、基础报告、回执与托盘暂停。参阅[凭据限制与回退](../desktop/README.md#配对和暂停)。仅用合成身份与隔离服务，不连生产。只读服务依据为 [server-import 1d1303e](https://git.koirin.com:39520/NF/nekostatus/src/commit/1d1303e3d6e12f9e059f58ad296c8f060de29916/)。
 - Linux 原生 GPUI 在同一合成场景复看了分步表单、确认、授权、明暗概览、极窄暂停和键盘操作。Windows CI 另验编译、随机测试凭据目标、程序运行与客户区，核对 PR 最新 SHA 及默认分支 push。未在已授权的真实设备完成服务兼容验收。标题与图片仍只用合成数据试算。
 
-- 继续验证 [设置迁移、隐私试算与还原](../desktop/README.md#迁移与回退)。普通 Windows 程序只在请求时只读查找 Electron 旧配置，按来源核对后导入明暗、分享间隔和排除项。可还原，旧凭据与授权不迁移。窗口关闭或失焦即取消待确认操作。演示可在设置中完整试用合成配置。分享时复查本机设置。Windows 测试以随机凭据项、合成指纹及回环服务覆盖跨进程重开和解除，核对最新 CI 的具体日志。
+- [PR #6](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/6) 已合入 [2444567](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51809128879)。试用[设置迁移、隐私试算与还原](../desktop/README.md#迁移与回退)。普通 Windows 程序只在请求时只读查找 Electron 旧配置，按来源核对后导入明暗、分享间隔和排除项。可还原，旧凭据与授权不迁移。窗口关闭或失焦即取消待确认操作。演示可在设置中完整试用合成配置。分享时复查本机设置。Windows 测试以随机凭据项、合成指纹及回环服务覆盖跨进程重开和解除，[Windows PR CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51808752623) 的 64 项 GPUI 测试通过，含跨进程配对解除和配置回退。
+
+- [Windows 隔离评估](../desktop/README.md#Windows-隔离评估) 独立构建 GPUI release 配置并回读压缩包，复查解压后文件与托盘，测量合成负载。单独看 [Neko desktop evaluation](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-evaluation.yml) 的实际结论、工件和受测 SHA。评估包无候选资格。普通 Windows CI 继续承担测试、开发包和 Win32 独立回退。
 
 ## 验证与缺口
 
 Linux X11 软件 Vulkan 运行真 GPUI，复看三布局、七套明暗主题、HEX 与重启、键盘、高对比、动效和配对。按 100%、125%、150%、175%、200% 分别启动，测试分屏尺寸、最大化与还原。Wine 隔离运行 Win32 合成窗口，以 Windows 客户区复核相同数据和尺寸。修复 Win32 扩窗残影、连击意外确认、解除配对延迟、次按钮按下文字、插画解码、曲线混色、极窄页脚、滚动焦点与最大化留白。动作与复核记录在 PR。Windows 探针区分图形初始化、窗口内容与交互验收，检查日志和实际图片。Linux 上的 Wine 缺少 icuuc.dll，未用它冒充 GPUI Windows 验证。
 
-尚未完成交互式 Windows Explorer 托盘实操、Snap、混合 DPI、系统强调色切换、中文输入法、Narrator、强制颜色、唤醒和实测资源验证。Win32 回退程序仍可独立运行，切换前先退出。开发包未签名且禁止公开发布。项目自有代码与品牌已确认可分发。正式版前核清 mac 0.1.1 与 seahash 4.1.0 等第三方声明及完整依赖许可。不得将未审开发包改名放行。
+尚未完成交互式 Windows Explorer 托盘实操、Snap、混合 DPI、系统强调色切换、中文输入法、Narrator、强制颜色、唤醒和实测资源验证。Win32 回退程序仍可独立运行，切换前先退出。开发包未签名且禁止公开发布。项目自有代码与品牌已确认可分发。mac 0.1.1 已附上游声明与所选 Apache 正文。seahash 4.1.0 附原项目 TFS 署名与后补 MIT 文本，发布版本的署名仍需核对。正式版前要独立审核完整依赖许可。不得将未审开发包改名放行。
 
 ## 从这里继续
 
