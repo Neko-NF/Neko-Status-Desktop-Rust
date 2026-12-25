@@ -168,6 +168,9 @@ impl Owner {
             }
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 CloseHandle(mutex);
+                if crate::startup::background() {
+                    return Err(StartError::AlreadyRunning);
+                }
                 // Another process can be between CreateMutex and CreateWindow.
                 for _ in 0..20 {
                     let other = FindWindowW(class, null());
@@ -366,6 +369,8 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
     let mut msg = MSG::default();
     let mut open = false;
     let mut active = tray.active;
+    let mut tray_retries = 6;
+    let mut display_retries = 6;
     let mut closing = false;
     let mut display = if DEMO.get() {
         None
@@ -395,17 +400,33 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
             if pending.tick {
                 owner.refresh_monitor();
             }
-            if pending.display_changed && !DEMO.get() {
+            if pending.display_changed {
+                display_retries = 6;
+            }
+            if !DEMO.get()
+                && (pending.display_changed
+                    || (pending.tick && display.is_none() && display_retries > 0))
+            {
+                if !pending.display_changed {
+                    display_retries -= 1;
+                }
                 drop(display.take());
                 display = crate::power_status::watch();
             }
             if pending.restore {
+                tray_retries = 6;
+                tray.add();
+            } else if pending.tick && !active && tray_retries > 0 {
+                tray_retries -= 1;
                 tray.add();
             } else if pending.tick || pending.menu.is_some() {
                 tray.check();
             }
             if active != tray.active {
                 active = tray.active;
+                if active {
+                    tray_retries = 6;
+                }
                 if !active && !DEMO.get() {
                     crate::desktop_guard::interrupt();
                 }

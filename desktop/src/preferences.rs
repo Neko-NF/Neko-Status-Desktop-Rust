@@ -68,8 +68,32 @@ pub enum Mode {
     Scheduled,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseAction {
+    Ask,
+    #[default]
+    Tray,
+    Exit,
+}
+
+impl CloseAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "每次询问",
+            Self::Tray => "最小化到托盘",
+            Self::Exit => "退出程序",
+        }
+    }
+
+    fn is_tray(&self) -> bool {
+        *self == Self::Tray
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
+    pub close: CloseAction,
     pub mode: Mode,
     pub night: Night,
     pub accent: Accent,
@@ -82,6 +106,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            close: CloseAction::default(),
             mode: Mode::System,
             night: Night::default(),
             accent: Accent::Preset(0),
@@ -224,6 +249,7 @@ impl Preferences {
             None => Accent::Preset(value.parse().ok()?),
         };
         let prefs = Self {
+            close: CloseAction::default(),
             mode,
             night,
             accent,
@@ -272,6 +298,7 @@ mod tests {
                 Accent::Custom(0x001aff),
             ] {
                 let prefs = Preferences {
+                    close: CloseAction::default(),
                     mode,
                     night: Night::parse("21:11", "07:03").unwrap(),
                     accent,

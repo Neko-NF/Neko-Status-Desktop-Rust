@@ -11,7 +11,7 @@
 |05、05b|S auth/device-key 按账号、指纹和 purpose 处理。device/validate 只读，403 即使有 valid 也拒绝。显式未绑定不能宣称远端绑定。v2/status/report 第 129–163 行可能重绑、清空历史。|逐轮验证，报告用空指纹。禁止用先查再写模拟条件绑定。对空绑定手输密钥，需核实服务新增不覆盖接口或同等方案。|
 |07、08、12|S v2/status/report 需要 multipart 的 data.deviceKey，保存前删除。相同 appName 且相隔不足 10 分钟可合并。缺图或媒体可能沿用旧值。devices 用小于 5 分钟，widget/status 用 15 分钟。|空库确认仅应用的名称，图像停发后旧图可留存。核对显示分组和真实屏幕、电池缺测。状态成功不推断图片成功。校验 lifecycle 事件回显，断网和撤销后不补传，不承诺立即离线或删除旧图。独立 device/meta 不得绕过停发。|
 |09–11|16×10 保护图仍可看出背景布局。只开图也须本地读前台程序名执行排除。旧版独立截图节奏、清晰度、点选和立即截图仍是有效差异。|先验证真实选区、最终像素预览、单次确认、遮挡与整张跳过。明确清晰范围、独立间隔、撤销及留存后再开放相应权限，绝不以色块或演示替代。|
-|13–15、37|已加入 WTS 注册重试、托盘退出先停及终止错误引导，仍需处理托盘消失和启动项失效。旧版延迟自动上报涉及持久权限。|托盘先撤权再退出，监测可恢复，失败引向配对或重开。测 Explorer、休眠、弱网、429、改密、到期、无托盘与登录项冲突。跨启动上报保持关闭，独立决策。|
+|13–15、37|已加入 WTS 注册重试、托盘退出先停及终止错误引导，新增托盘与显示监听重试，开机启动项回读，需核实登录和托盘失效退路。旧版延迟自动上报涉及持久权限。|托盘先撤权再退出，监测可恢复，失败引向配对或重开。测 Explorer、休眠、弱网、429、改密、到期、无托盘与登录项冲突。跨启动上报保持关闭，独立决策。|
 |16、19–21|多代同在只取首份，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先补选源、窗口行为、字体、缩放、通知和更新偏好。|
 |18、22、23|缺网卡速率、正式安装、可信更新和独立验收。|切换适配器不跳值。按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、坏包拒绝、断电后回退和干净卸载。|
 
@@ -43,8 +43,8 @@
 | `serverMode` production/local、`serverUrlProd`、`serverUrlLocal`、`serverConfigured` false | `endpoint` | 不从旧文件恢复信任或联网，不将“已配置”当验证通过。来源由用户重填、校验、核对。单独保存常用地址前需评估多服务及来源隔离。 |
 | `deviceKey`、`deviceId`、`authToken`、`authRefreshToken`、`authAccessTokenExpiresAt`、`authRefreshTokenExpiresAt`、`authSessionState`、`authClientInstanceId`、`authUser`、`localTestAccounts`、`_secure.version/values` | `protectedKey` | 不解密、不复制、不预览、不记录。v1 旧版或加密不可用时可能有明文，测试账户也可能有密码。新会话重新配对，选择记住时绑定准确服务源。 |
 | `enable2FA` false、`authPromptDismissed` false | `migration` 为 null/imported/dismissed、`version` 为 1 | 独立语义。v1 2FA 开关仅见配置和 UI，不能当认证凭据或安全证据。旧引导和迁移状态不决定 Rust 是否导入，v2 版本须显式校验。 |
-| `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。独立提供 Rust 登录启动、延迟与收起偏好，需本人确认、识别其它安装、可撤销，启动仍仅本机。 |
-| `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | Rust 默认有托盘时关闭继续运行。需说明与 ask/exit 差异并让用户选择，恢复仅映射存在的页面。旧卡片坐标、折叠标志不适配新界面。 |
+| `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。登录时仅托盘本地运行，延迟与显示偏好待补。 |
+| `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。恢复仅映射存在的页面。旧卡片坐标、折叠标志不适配新界面。 |
 | `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | 未承接。先尊重关闭和勿扰，不改全局专注设置。启用后验证真实通知、去重、权限失败、托盘退路和重启。 |
 | `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |
 | `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | 未承接。保留关停意愿，启用后台联网、下载或非稳定渠道需明确选择并对新发布源复核。 |

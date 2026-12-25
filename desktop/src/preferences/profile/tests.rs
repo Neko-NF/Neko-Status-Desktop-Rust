@@ -38,6 +38,46 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn window_choice_import_reopen_and_undo_never_touch_launch_or_grants() {
+    for (old, expected) in [
+        ("ask", CloseAction::Ask),
+        ("minimize", CloseAction::Tray),
+        ("exit", CloseAction::Exit),
+    ] {
+        let dir = Fixture::new();
+        let mut profile = dir.open();
+        let prior = Preferences {
+            close: if expected == CloseAction::Tray {
+                CloseAction::Exit
+            } else {
+                CloseAction::Tray
+            },
+            ..profile.prefs
+        };
+        assert!(profile.save(prior, 10));
+        let before = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
+        assert_eq!(
+            before.contains("\"close\""),
+            prior.close != CloseAction::Tray
+        );
+        fs::create_dir_all(dir.old().parent().unwrap()).unwrap();
+        let legacy = format!(r#"{{"closeAction":"{old}","autoStart":true,"enableReport":true}}"#);
+        fs::write(dir.old(), &legacy).unwrap();
+        let preview = inspect(&dir.0).unwrap();
+        assert_eq!(preview.appearance.apply(prior).close, expected);
+        assert!(profile.import(&preview, || false).is_err());
+        assert_eq!(fs::read_to_string(dir.0.join(SETTINGS)).unwrap(), before);
+        profile.import(&preview, || true).unwrap();
+        assert_eq!(dir.open().prefs.close, expected);
+        let after = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
+        assert!(!after.contains("autoStart") && !after.contains("enableReport"));
+        dir.open().undo(|| true).unwrap();
+        assert_eq!(dir.open().prefs.close, prior.close);
+        assert_eq!(fs::read_to_string(dir.old()).unwrap(), legacy);
+    }
+}
+
+#[test]
 fn import_merge_save_reopen_and_undo_use_one_file() {
     let dir = Fixture::new();
     let old = dir.0.join("appearance-v1");
@@ -85,7 +125,7 @@ fn timed_theme_two_colors_and_custom_interval_survive_grant_reopen_and_rollback(
         "deviceKey":"forbidden","enableAutoServiceStart":true,"enableScreenshot":true}"##;
     fs::write(dir.old(), legacy).unwrap();
     let review = inspect(&dir.0).unwrap();
-    assert!(!review.ignored_preference);
+    assert!(review.ignored.is_empty());
     let mut profile = dir.open();
     let original = profile.prefs;
     let predicted = review.appearance.apply(original);

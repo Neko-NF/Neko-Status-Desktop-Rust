@@ -37,7 +37,10 @@ impl Desktop {
         self.invalid = false;
         match id {
             Reset => {
-                self.prefs = Preferences::default();
+                self.prefs = Preferences {
+                    close: self.prefs.close,
+                    ..Preferences::default()
+                };
                 self.sync_night(w, cx);
                 self.field
                     .update(cx, |input, cx| input.set_value("", w, cx));
@@ -240,7 +243,13 @@ impl Desktop {
                                 .a11y_disabled(false),
                         ),
                 )
-                .child(if self.invalid_night {
+                .child(if prefs.night.start == prefs.night.end {
+                    text(
+                        "开始与结束时间相同，全天使用浅色。请设置不同时间。",
+                        13.,
+                        p.warning,
+                    )
+                } else if self.invalid_night {
                     text(
                         format!(
                             "请填写两个不同的时间。仍按 {} 使用深色。",
@@ -296,6 +305,7 @@ impl Desktop {
                 ))
             });
         let layout = section().child(responsive("本次概览布局").child(layouts));
+        let background = self.background_preferences(section(), cx);
         let reporting = self.report_preferences(section(), narrow, cx);
         let transfer = self.import_options(section(), cx);
         let body = body
@@ -315,7 +325,14 @@ impl Desktop {
                     p.warning,
                 ))
             });
-        let body = if wide {
+        let body = body.when(self.save_failed && !self.storage_unavailable(), |e| {
+            e.child(text(
+                "设置未保存。请检查文件权限，重新打开窗口后再试。",
+                14.,
+                p.warning,
+            ))
+        });
+        if wide {
             let group = || col().flex_1().gap(px(14.));
             body.max_w(px(1020.)).child(
                 div()
@@ -323,31 +340,22 @@ impl Desktop {
                     .flex()
                     .items_start()
                     .gap(px(16.))
-                    .child(group().child(appearance).child(colors))
                     .child(
                         group()
-                            .child(reporting)
-                            .child(transfer)
+                            .child(appearance)
+                            .child(colors)
                             .when(can_choose_layout, |e| e.child(layout)),
-                    ),
+                    )
+                    .child(group().child(reporting).child(background).child(transfer)),
             )
         } else {
             body.child(appearance)
                 .child(colors)
                 .child(reporting)
+                .child(background)
                 .child(transfer)
                 .when(can_choose_layout, |e| e.child(layout))
-        };
-        let body = body.when(self.tray, |e| {
-            e.child(text("关闭窗口后在托盘运行。按 Ctrl+Q 退出。", 13., p.quiet))
-        });
-        body.when(self.save_failed && !self.storage_unavailable(), |e| {
-            e.child(text(
-                "设置未保存。请检查文件权限，重新打开窗口后再试。",
-                14.,
-                p.warning,
-            ))
-        })
+        }
     }
 }
 

@@ -42,6 +42,10 @@
 
 ## 登录启动和注册表
 
+**Rust 当前路径**　[启动项](../desktop/src/startup.rs)与[后台设置](../desktop/src/background.rs)沿用 main 页面「开机自启动」。参考 [Microsoft Run](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) 的登录语义和 [PowerToys](https://github.com/microsoft/PowerToys/blob/22ea44f880ac3d029b34fdf1a5d8bc9ece492ed4/src/runner/general_settings.cpp#L233) 的机器状态回读。只操作 HKCU Run 的 NekoStatusDesktopRust，要求带引号的当前绝对路径加 ` --background` 精确匹配。只读系统禁用提示，未知编码不能推断登录可运行。同句柄校验与回读不能完全排除并发外部修改。仅后台参数且首次托盘登记成功才收起，普通二次启动唤回。无图标时回前台，使用已有节拍有限重试。
+
+在一次性 Windows 用户下启用、注销登录、从托盘打开，确认仅本机。检查在系统启动设置禁用、恢复、关闭登记、重登、移动路径、外来同名项、权限不足、Explorer 中断、无托盘与卸载。核对未写 StartupApproved，未接管旧项。以下是 Electron v2 行为参考。
+
 [应用登录项](https://github.com/Neko-NF/Neko-Status-Desktop/blob/61c3f42df74d84d57a7e88f3d280daed4d0fa1ce/client/host/startup.ts)仅供非隔离的 Windows x64 打包版使用。安装版和便携版都使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 64 位视图，值名 `NekoNextElectron`，类型 `REG_SZ`。内容是带双引号的本程序绝对路径、一个空格和 `--background`，含结尾空字符最多 260 个 UTF-16 单元。无空白路径还兼容旧的无引号形式。
 
 应用逐级检查注册表键及链接，只对末级申请写值权限，用同一个句柄修改并回读。值不存在为关闭，内容与本程序匹配为已登记。其他路径、附加参数、类型不符或超长为 `other`，无法检查为 `unavailable`。两者都不接管。系统仍可通过 `StartupApproved` 禁用登记项。移动便携目录前，应先在旧位置关闭登录启动。

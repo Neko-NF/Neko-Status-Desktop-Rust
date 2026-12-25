@@ -65,7 +65,7 @@ fn legacy_merges_first_spelling_and_backup_expires_when_a_primary_appears() {
     fixture.put(
         &format!("{V1}.bak"),
         r#"{
-        "themeMode":"auto","reportInterval":"30","deviceKey":"synthetic",
+        "themeMode":"auto","closeAction":"unsafe","reportInterval":"30","deviceKey":"synthetic",
         "privacyRules":["NOTES.exe","日记.exe","notes.exe"],
         "misc":[{"ignored":"[,\",},]"},{"ignored":0}]
     }"#,
@@ -80,7 +80,7 @@ fn legacy_merges_first_spelling_and_backup_expires_when_a_primary_appears() {
             end: 420
         })
     );
-    assert!(review.ignored_preference);
+    assert_eq!(review.ignored, ["关闭方式", "上报间隔"]);
     assert_eq!(review.interval, None);
     assert_eq!(review.rules, ["NOTES.exe", "日记.exe"]);
     assert_eq!(

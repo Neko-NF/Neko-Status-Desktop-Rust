@@ -733,10 +733,11 @@ impl Desktop {
                     } else {
                         note("请先选择设备状态，确认后才会开始。")
                     })
-                    .when(!preview, |e| e.child(note(if self.tray {
-                        "关闭窗口后继续上报，可从托盘暂停。主动退出时会尝试通知服务器。"
-                    } else {
-                        "主动退出时会尝试通知服务器。"
+                    .when(!preview, |e| e.child(note(match (self.prefs.close, self.tray) {
+                        (preferences::CloseAction::Tray, true) => "关闭窗口后继续上报，可从托盘暂停。主动退出时会尝试通知服务器。",
+                        (preferences::CloseAction::Ask, _) => "最小化后继续上报。主动退出时会尝试通知服务器。",
+                        (preferences::CloseAction::Tray, false) => "点 × 退出并停发。Ctrl+W 最小化后继续上报。退出时会尝试通知服务器。",
+                        (preferences::CloseAction::Exit, _) => "点 × 或按 Ctrl+W 退出并停发。最小化后继续上报。退出时会尝试通知服务器。",
                     })))
                     .child(actions().child(button(CancelDevice, "取消")).child(
                         if *base && since.is_none() && !needs_review {

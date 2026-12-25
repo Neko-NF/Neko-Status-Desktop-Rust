@@ -1,6 +1,6 @@
 //! One canonical settings file. The local rollback copy and the imported
 //! values are committed in the same rename. Electron data remains read-only.
-use super::{Preferences, directory};
+use super::{CloseAction, Preferences, directory};
 use crate::{
     migration::{Preview, read},
     privacy::valid_rules,
@@ -29,6 +29,9 @@ const STALE: &str = "预览已失效，请重新核对旧配置。";
 #[serde(deny_unknown_fields)]
 struct Values {
     appearance: String,
+    // Preserve the canonical bytes of profiles from before close preferences.
+    #[serde(default, skip_serializing_if = "CloseAction::is_tray")]
+    close: CloseAction,
     interval: u32,
     rules: Vec<String>,
 }
@@ -37,6 +40,7 @@ impl Values {
     fn new(prefs: Preferences, interval: u32, rules: Vec<String>) -> Result<Self> {
         let values = Self {
             appearance: prefs.encode().ok_or(FAILED)?,
+            close: prefs.close,
             interval,
             rules,
         };
@@ -48,7 +52,9 @@ impl Values {
         if !super::REPORT_SECONDS.contains(&self.interval) || !valid_rules(&self.rules) {
             return Err(CHANGED);
         }
-        Preferences::parse(&self.appearance).ok_or(CHANGED)
+        let mut prefs = Preferences::parse(&self.appearance).ok_or(CHANGED)?;
+        prefs.close = self.close;
+        Ok(prefs)
     }
 }
 
