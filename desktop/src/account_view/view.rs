@@ -62,6 +62,9 @@ impl Desktop {
                     .child(row().child(button(ResumeAccount, "继续查看"))),
             );
         }
+        if self.connect.servers_open() {
+            return body.max_w(px(720.)).child(self.saved_servers(panel, cx));
+        }
         let short_crop = self
             .user
             .avatar
@@ -174,7 +177,19 @@ impl Desktop {
                 )
                 .child(text("登录账号不会配对设备或开启上报。", 14., p.quiet))
                 .child(entry(0))
-                .child(row().child(button(EnterServer, "继续")));
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(button(EnterServer, "继续"))
+                        .when(self.account_choosing_site(), |e| {
+                            if guard::monitor_ready() {
+                                e.child(button(ServerList, "常用服务器"))
+                            } else {
+                                e.child(note("Windows 会话恢复后可选择常用服务器。"))
+                            }
+                        }),
+                );
         }
         if mode == Mode::Profile {
             return self.profile_form(panel, editor, entry, cx);

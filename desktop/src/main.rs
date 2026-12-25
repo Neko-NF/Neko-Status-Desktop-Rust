@@ -148,6 +148,7 @@ enum Intent {
     RetryPair,
     LoginMethod,
     TestServer,
+    StopTest,
     Continue,
     Verify,
     AcceptDevice,
@@ -155,6 +156,12 @@ enum Intent {
     ForgetDevice,
     RemoveDevice,
     EditSite,
+    ServerList,
+    AddServer,
+    ReviewServer,
+    RemoveServer,
+    ConfirmServerRemoval,
+    SaveServer,
     Editor,
     Notes,
     Untitled,
@@ -612,7 +619,9 @@ impl Desktop {
     }
     fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.host.borrow_mut().cancel_unstarted();
-        if self.page == Page::Privacy && (self.automatic.busy() || self.connect.busy()) {
+        if self.page == Page::Privacy
+            && (self.automatic.busy() || self.connect.busy() || self.connect.testing())
+        {
             // The focused control disappears below. Retain keyboard navigation
             // on return, without activating a hidden window.
             self.keys[Privacy as usize].focus(w, cx);
@@ -672,6 +681,12 @@ impl Desktop {
                     return;
                 }
             }
+        }
+        if matches!(
+            id,
+            EditRules | OpenPicture | ReviewShare | ReviewStartup | ForgetDevice | ServerList
+        ) {
+            self.connect.clear_test();
         }
         let mut focus = id;
         if matches!(
@@ -744,8 +759,9 @@ impl Desktop {
             ReviewShare | ReviewStartup | AllowBase | AllowApp | AllowTitle | AllowScreen
             | StartShare | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod
             | RegisterMethod | SubmitRegistration | LoginExisting | ChooseName | RetryPair
-            | TestServer | Continue | Verify | AcceptDevice | CancelDevice | ForgetDevice
-            | RemoveDevice | EditSite => {
+            | TestServer | StopTest | Continue | Verify | AcceptDevice | CancelDevice
+            | ForgetDevice | RemoveDevice | EditSite | ServerList | AddServer | ReviewServer
+            | RemoveServer | ConfirmServerRemoval | SaveServer => {
                 return self.connection_action(id, w, cx);
             }
             Editor | Notes | Untitled | UnknownApp => {
@@ -908,6 +924,7 @@ impl Desktop {
             (true, "1") => Home,
             (true, "2") => Privacy,
             (true, "3") => AccountPage,
+            (false, "escape") if self.connect.servers_open() => CancelDevice,
             (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
             (true, "t") => ToggleTheme,
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
@@ -918,6 +935,7 @@ impl Desktop {
                 CancelPicker
             }
             (false, "escape") if self.page == Page::Privacy && self.connect.editing() => CloseRules,
+            (false, "escape") if self.page == Page::Privacy && self.connect.testing() => StopTest,
             (false, "escape") if self.page == Page::Privacy && self.connect.busy() => CancelDevice,
             (false, "escape") if self.page != Page::Overview => Back,
             _ => return,
@@ -933,7 +951,7 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let p = self.ink;
-        let handle = self.keys[id as usize].clone();
+        let handle = self.keys[if id == StopTest { TestServer } else { id } as usize].clone();
         let bound_grant = matches!(id, RetryNow | WithdrawApp | WithdrawTitle | WithdrawScreen)
             .then(|| self.host.borrow().snapshot().grant_id);
         let primary = matches!(
@@ -959,6 +977,8 @@ impl Desktop {
                 | StartShare
                 | CommitImport
                 | SaveRules
+                | ReviewServer
+                | SaveServer
                 | AddSelected
                 | KeepRunning
                 | Pause
@@ -1022,6 +1042,15 @@ impl Desktop {
                 if matches!(
                     id,
                     OpenPicture
+                        | ServerList
+                        | AddServer
+                        | ReviewServer
+                        | RemoveServer
+                        | ConfirmServerRemoval
+                        | SaveServer
+                        | CancelDevice
+                        | TestServer
+                        | StopTest
                         | CancelStartup
                         | SaveStartup
                         | ForgetStartup

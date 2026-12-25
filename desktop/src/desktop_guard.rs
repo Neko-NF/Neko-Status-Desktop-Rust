@@ -10,12 +10,14 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 struct Gate {
     current: Weak<AtomicBool>,
     account: Weak<AtomicBool>,
+    probe: Weak<AtomicBool>,
     closing: bool,
 }
 
 static REQUEST: Mutex<Gate> = Mutex::new(Gate {
     current: Weak::new(),
     account: Weak::new(),
+    probe: Weak::new(),
     closing: false,
 });
 
@@ -36,29 +38,40 @@ pub fn registered(available: bool) {
 pub fn interrupt() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
     let slot = REQUEST.lock().unwrap_or_else(|p| p.into_inner());
-    for request in [&slot.current, &slot.account] {
+    for request in [&slot.current, &slot.account, &slot.probe] {
         if let Some(stop) = request.upgrade() {
             stop.store(true, Ordering::Release);
         }
     }
 }
 
-// Do not replace the active sharing token while managing a login.
-pub fn watch_account(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
-    let Ok(mut slot) = REQUEST.lock() else {
+// Login and anonymous readiness requests must never take ownership of
+// each other's cancellation signal or that of an active report.
+fn watch_separate(
+    stop: &Arc<AtomicBool>,
+    epoch: u64,
+    select: fn(&mut Gate) -> &mut Weak<AtomicBool>,
+) -> bool {
+    let Ok(mut gate) = REQUEST.lock() else {
         return false;
     };
-    if slot.closing
-        || generation() != epoch
-        || slot
-            .account
-            .upgrade()
-            .is_some_and(|s| !s.load(Ordering::Acquire))
-    {
+    if gate.closing || generation() != epoch {
         return false;
     }
-    slot.account = Arc::downgrade(stop);
+    let slot = select(&mut gate);
+    if slot.upgrade().is_some_and(|s| !s.load(Ordering::Acquire)) {
+        return false;
+    }
+    *slot = Arc::downgrade(stop);
     true
+}
+
+pub fn watch_account(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
+    watch_separate(stop, epoch, |g| &mut g.account)
+}
+
+pub fn watch_probe(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
+    watch_separate(stop, epoch, |g| &mut g.probe)
 }
 
 pub fn watch(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
@@ -84,8 +97,10 @@ pub fn close_for_tray_exit(exit: &Arc<AtomicBool>) -> Option<Arc<AtomicBool>> {
         return None;
     }
     slot.closing = true;
-    if let Some(stop) = slot.account.upgrade() {
-        stop.store(true, Ordering::Release);
+    for request in [&slot.account, &slot.probe] {
+        if let Some(stop) = request.upgrade() {
+            stop.store(true, Ordering::Release);
+        }
     }
     let previous = slot.current.upgrade();
     slot.current = Arc::downgrade(exit);

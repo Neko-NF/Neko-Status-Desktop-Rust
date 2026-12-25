@@ -10,7 +10,7 @@
 |编号|用户任务|旧版行为与定位|实现状态|当前实现、差距和证据|完成条件与下一步|
 |---|---|---|---|---|---|
 |01|P0 看本机 CPU、内存、供电、趋势|M system-utils.js:746、main.js:1287，V platform.ts、shared/model.ts，v2 5 秒 60 点，缺测留空|IMPLEMENTED|src/monitor.rs、src/win/sensors.rs、R resident、chart，Windows 真硬件未验 · A|离线、睡眠、首样本、未知/无电池不能假装 0 或 100%|
-|02|P0 选择服务器和测试连接|P auth:858、config，M api-service.js:258 任何 HTTP 包括错误都称在线，回退 POST report|PARTIAL|R connection/probe、protocol/transport 提供无凭据就绪检查、取消、改址、限流与配对失败重填。缺多来源管理和配对后复测 · F、H|分清 HTTPS 来源、连通、服务兼容、凭据有效。无凭据探针不得写报告。切服清草稿和旧来源状态|
+|02|P0 选择服务器和测试连接|P auth:858、config，M api-service.js:258 任何 HTTP 包括错误都称在线，回退 POST report|IMPLEMENTED|R connection/probe、connection/servers、vault/servers。登录与配对共用常用地址。已配对也能单独复测就绪、取消和按限流重试 · F、H、O|Windows 实机验证两会话存取和改址后清空草稿。地址、就绪、认证和配对独立，探测不写报告，复测不打断上报|
 |03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R account、account_view、protocol/account、vault/account 已接注册、独立登录、记住登录、资料、主动续期和两种退出。换钥另行授权 · B、H、K|同一 Windows 候选实测断网、锁屏、重启恢复、换服、同用户并发与撤销。原凭据不导入|
 |04|P1 编辑头像资料与修改密码|P auth:562–849 和 M ipc/auth.ipc.js:308，含头像裁剪、验证旧口令|IMPLEMENTED|R account_view、avatar、protocol/account/edit。编辑用户名与邮箱、头像裁剪与移除，改密验证旧密码并轮换会话。待 Windows 实机 · K、N|核对选图、拖放和主动粘贴、失焦和锁屏、跨账号、跨端并发、输入法、读屏与回执中断，确认清除后刷新和重新登录结果|
 |05|P0 设备密钥、换钥、绑定冲突|P auth:300、config，M api-service.js:495，V protocol:112，M 与 V 通过指纹检查，v1 不同入口的指纹不一致|PARTIAL|R protocol、device、vault、conflict 验证与配对。手输未绑定密钥不会远端绑定，见 05b · B|不自动接管。校验相符/明确未绑定，记住设备需另选，换机风险先告知，换服不复用|
@@ -27,7 +27,7 @@
 |14|P0 Windows 登录启动|M ipc/service.ipc.js、main.js:1215，自启持 key 即启动上报，30 秒兜底覆盖停发意图。V startup.ts 精确核对 HKCU Run 路径和 --background|IMPLEMENTED|R startup、background、session 精确登记、回读、系统禁用提示、开机仅托盘。注销重登、移动目录、系统策略与卸载待验 · G|独立开关、只改自己精确匹配的项，回读检查占用/失败，勿写 StartupApproved，登录最多静默本机采样，无托盘显示窗口|
 |15|P0 弱网、限流、睡眠和故障恢复|M status-service.js:207–245,509、report-recovery-policy。V main:440、engine:273，恢复重试、不补发敏感数据|PARTIAL|R sharing、desktop_guard、resident。限流、锁屏、恢复、WTS 失败重试和终止错误引导，真实休眠未验 · F|瞬断与内部故障分开，429 不可早试，断点重采，锁屏、退出、时钟回拨均不得重放。watchdog 并回调度|
 |16|P0 配置只读导入、回退|M user-data-path.js、config-store.helpers.js、resilient-json-store.js，V store:399,451。v1 可自动覆盖/修复旧文件，v2 导入支持有限|PARTIAL|R migration、import_view、preferences/profile 可选 v2 和四个 v1 目录的主文件或备份，迁入定时、主题色、v2 减动、v1 关闭方式、上报和截图间隔、名单。缺部分偏好与 Windows 验收 · D、J、L|仅按需读取，逐字段前后值、忽略原因、预览期间源变更拒绝、确认原子写入、保留手改和可还原，不继承任何敏感授权|
-|17|P1 状态服务体检|M ipc/service.ipc.js:67，权限、进程、存储、延迟、重启策略。部分权限直接常量 granted，屏幕探测会取图|PARTIAL|R connection/probe 可查源站和数据库，Notices、conflict 等错误仍分散。缺统一可修复体检 · F|区分未检查、关闭、不可用、失败和正常，输出脱敏可复制。无截图授权时不取图，禁用能力不报错|
+|17|P1 状态服务体检|M ipc/service.ipc.js:67，权限、进程、存储、延迟、重启策略。部分权限直接常量 granted，屏幕探测会取图|PARTIAL|R connection/probe 可在配对前后检查服务和数据库，Notices、conflict 等错误仍分散。缺统一可修复体检 · F、O|区分未检查、关闭、不可用、失败和正常，输出脱敏可复制。无截图授权时不取图，禁用能力不报错|
 |18|P1 网络和系统信息|P device-status，M system-utils.js:746，首个非空网卡速度、服务延迟、系统版本、CPU、内存、uptime、权限|MISSING|R overview 只有部分本机读数，缺网络速率和系统详情|本机按活动适配器算差值，网卡切换或计数回绕重新建基线。延迟与网络连接分开，外部请求由用户触发|
 |19|P1 Windows 通知、勿扰|P device-status:391，M main.js:483,1204，内存>85%、CPU>90% 分别冷却三分钟，服务启停与密钥异常，勿扰和系统联动|PARTIAL|R main/Notices 只有应用内反馈，尚无 Windows 通知|宿主负责冷却和去重。用户可关闭、勿扰不改系统设置，点击回到相关页面。锁屏隐藏敏感信息|
 |20|P1 明暗、强调色、字体、缩放、动效、无障碍|P settings，renderer/js/core/theme.js、app-init-runtime，V web/panels、shared/model|PARTIAL|R preferences、settings、palette、motion、system_accent 有定时和自选色，缺字体、应用缩放和辅助技术实测 · D|本地预览和重启恢复，系统减动、高对比、键盘、读屏、混合 DPI、跨日定时均需核对。不同于淘汰旧皮肤|
@@ -73,3 +73,4 @@
 - M2　[启动后上报](../desktop/src/automatic.rs)与[本机确认](../desktop/src/vault/startup.rs)。隔离 Linux GPUI、临时凭据与合成设备直连授权 S 原包空库。重启后首个可取消帧 15 秒内无流量，随后核对并收到一次基础上报回执。主动退出 1 次通知，暂停后退出 0 次。另验全选重启取消、失焦、最小化、关闭启动后上报再启动，均未多发。显示器、会话、托盘与凭据由适配器替代。另用 Wine 合成窗口实测重叠检测函数。非激活置顶、工具窗、半透明和单像素遮挡会阻止，纯边缘接触与全透明放行。未覆盖瞬时浮层和所有合成器，Windows 真实登录、辅助工具、跨屏、撤回和关机恢复仍需实测。
 - M3　S 原包 1d1303e、独立回环、临时空库与新设备。注册、换钥、退出账号后先查 v2/widget/status，设备离线。依次只提交两项关闭、两项开启、两项关闭。三次均回成功，数据库同一条开关记录，零普通状态、零退出事件。每次小组件都显示在线、当前应用 `__neko_meta__`。见[复测条件](MIGRATION-GAPS.md#开关同步与在线状态)。
 - N　[编辑个人信息](../desktop/src/account_view/profile.rs)和[更换头像](../desktop/src/account_view/photo.rs)。Linux GPUI 合成图、内存凭据及授权 S 隔离空库。16 步鉴权实测用户名、邮箱两种冲突与修改、移除、重新登录。另在临时库同时改两项，首轮仅核对，逐项选择后回读保留另一端的用户名和本地邮箱。头像 13 步含新增与替换，库内两份 PNG 数据 URL 分别与预览确认的结果一致，取消移除保留，确认后回读为空。均无新设备或状态上报。用合成文件代替系统选择结果，模拟拖放失焦后可继续裁剪，30 秒超时要求重选，两次都无上传。Windows 文件选择、拖放、主动粘贴、失焦和 WinCred 待验。
+- O　[常用服务器](../desktop/src/connection/servers.rs)与[复测](../desktop/src/connection/probe.rs)。Linux GPUI、临时记录、合成设备。授权 S 隔离库中，已配对复测只有 1 次 GET health/ready，数据库无状态、会话或退出事件。另在基础上报确认后复测，只有一次就绪检查，暂停后无追加传输。账号页核对并保存地址，重启后选择，进入新登录表单并返回配对页，配对不变，零请求。另验两个地址间切换清空账号和记住登录选项、取消移除、并发删除和损坏清理。Windows WinCred、系统锁屏和实际多会话待验。

@@ -95,7 +95,45 @@ impl Desktop {
         self.host.borrow().preview() || self.rehearse || !self.persist
     }
 
+    pub(crate) fn account_choosing_site(&self) -> bool {
+        self.page == Page::Account
+            && !self.account_preview()
+            && !self.user.hidden()
+            && !self.user.waiting
+            && self.user.epoch == guard::generation()
+            && self
+                .user
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.mode == Mode::Address)
+            && matches!(self.host.borrow().account.status(), Status::Empty)
+    }
+
+    pub(crate) fn account_site(&self, cx: &App) -> Option<String> {
+        let editor = self.user.editor.as_ref()?;
+        self.account_choosing_site()
+            .then(|| editor.get(0, cx).to_string())
+    }
+
+    pub(crate) fn fill_account_site(
+        &mut self,
+        site: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account_choosing_site() {
+            self.user.site = site;
+            self.user.confirmed_site = false;
+            self.user.retry_name = None;
+            self.user.edit(Mode::Address, w, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn close_account(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Account && self.connect.servers_open() {
+            self.connect.abandon();
+        }
         if self.host.borrow().account.busy() {
             let host = self.host.clone();
             host.borrow().account.cancel();
@@ -356,6 +394,7 @@ impl Desktop {
 
     pub(super) fn account_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Account
+            || self.connect.servers_open()
             || self.ask_close
             || !w.is_visible()
             || !w.is_window_active()
