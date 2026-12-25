@@ -1,6 +1,13 @@
 use super::*;
 
 impl Desktop {
+    pub(crate) fn saved_servers(&self, panel: Div, cx: &Context<Self>) -> Div {
+        match &self.connect.stage {
+            Step::Servers(list) => self.server_panel(panel, list, cx),
+            _ => panel,
+        }
+    }
+
     pub(in crate::connection) fn server_panel(
         &self,
         panel: Div,
@@ -75,7 +82,7 @@ impl Desktop {
             PageState::List => {
                 let fill = self.can_fill();
                 if sites.is_empty() {
-                    panel = panel.child(note("还没有常用服务器。添加地址后，配对时可以直接选择。"));
+                    panel = panel.child(note("还没有常用服务器。添加后，登录或配对时都可以选择。"));
                 } else if !fill {
                     panel = panel.child(note("修改地址不影响当前配对或登录。"));
                 }

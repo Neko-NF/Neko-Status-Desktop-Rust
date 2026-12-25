@@ -924,6 +924,7 @@ impl Desktop {
             (true, "1") => Home,
             (true, "2") => Privacy,
             (true, "3") => AccountPage,
+            (false, "escape") if self.connect.servers_open() => CancelDevice,
             (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
             (true, "t") => ToggleTheme,
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {

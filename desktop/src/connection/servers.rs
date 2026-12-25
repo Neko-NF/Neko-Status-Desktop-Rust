@@ -4,9 +4,15 @@ mod view;
 use super::*;
 use crate::vault::servers::{Book, Change, LIMIT, Problem};
 
+#[derive(Clone, Copy)]
+enum Destination {
+    Device(Method),
+    Account,
+}
+
 pub(super) struct Manager {
     book: Result<Book, Problem>,
-    back: Option<(Method, String)>,
+    back: Option<(Destination, String)>,
     handles: [[FocusHandle; 2]; LIMIT],
     page: PageState,
     notice: Option<(&'static str, bool)>,
@@ -92,7 +98,7 @@ fn message(issue: &Problem) -> &'static str {
 
 impl Desktop {
     fn server_window(&self, w: &Window) -> bool {
-        self.page == Page::Privacy
+        (self.page == Page::Privacy || self.account_choosing_site())
             && !self.rehearse
             && !self.ask_close
             && !self.host.borrow().preview()
@@ -104,7 +110,39 @@ impl Desktop {
     }
 
     fn can_fill(&self) -> bool {
-        self.host.borrow().state() == State::Local && !self.storage_unavailable()
+        self.account_choosing_site()
+            || (self.page == Page::Privacy
+                && self.host.borrow().state() == State::Local
+                && !self.storage_unavailable())
+    }
+
+    fn return_to_origin(
+        &mut self,
+        target: Destination,
+        site: String,
+        epoch: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connect.abandon();
+        match (target, self.page) {
+            (Destination::Device(method), Page::Privacy) => {
+                self.site_form(site, method, epoch, w, cx)
+            }
+            (Destination::Account, Page::Account) => self.fill_account_site(site, w, cx),
+            _ => cx.notify(),
+        }
+    }
+
+    fn leave_servers(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.connect.abandon();
+        let focus = if self.page == Page::Account {
+            AccountPage
+        } else {
+            Privacy
+        };
+        self.keys[focus as usize].focus(w, cx);
+        cx.notify();
     }
 
     fn edit_server(&mut self, index: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
@@ -156,7 +194,10 @@ impl Desktop {
             return;
         }
         let Ok(book) = &list.book else { return };
-        let method = list.back.as_ref().map_or(Method::Key, |(m, _)| *m);
+        let target = list
+            .back
+            .as_ref()
+            .map_or(Destination::Device(Method::Key), |(m, _)| *m);
         let epoch = self.connect.epoch;
         match book.choose(i) {
             Err(issue) => {
@@ -164,7 +205,7 @@ impl Desktop {
                 self.keys[CancelDevice as usize].focus(w, cx);
             }
             Ok(site) if self.server_window(w) => {
-                return self.site_form(site, method, epoch, w, cx);
+                return self.return_to_origin(target, site, epoch, w, cx);
             }
             Ok(_) => self.connect.abandon(),
         }
@@ -173,16 +214,21 @@ impl Desktop {
 
     pub(super) fn server_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if !self.server_window(w) {
-            self.connect.abandon();
-            self.keys[Privacy as usize].focus(w, cx);
-            cx.notify();
+            self.leave_servers(w, cx);
             return;
         }
         if id == ServerList {
             let back = match &self.connect.stage {
                 Step::Site {
                     address, method, ..
-                } => Some((*method, address.read(cx).value().to_string())),
+                } => Some((
+                    Destination::Device(*method),
+                    address.read(cx).value().to_string(),
+                )),
+                Step::Closed if self.page == Page::Account => Some((
+                    Destination::Account,
+                    self.account_site(cx).unwrap_or_default(),
+                )),
                 Step::Closed => None,
                 Step::Servers(list) if list.book.is_err() => list.back.clone(),
                 _ => return,
@@ -192,9 +238,7 @@ impl Desktop {
             self.connect.stage = Step::Closed;
             let book = Book::open();
             if !self.server_window(w) || epoch != guard::generation() {
-                self.connect.abandon();
-                self.keys[Privacy as usize].focus(w, cx);
-                cx.notify();
+                self.leave_servers(w, cx);
                 return;
             }
             self.connect.epoch = epoch;
@@ -224,10 +268,10 @@ impl Desktop {
                     PageState::List => {
                         let back = list.back.take();
                         self.connect.stage = Step::Closed;
-                        if let Some((method, site)) = back
+                        if let Some((target, site)) = back
                             && self.can_fill()
                         {
-                            return self.site_form(site, method, epoch, w, cx);
+                            return self.return_to_origin(target, site, epoch, w, cx);
                         }
                         self.keys[ServerList as usize].focus(w, cx);
                         cx.notify();
@@ -277,9 +321,7 @@ impl Desktop {
                 };
                 let result = book.apply(change, valid);
                 if !valid() {
-                    self.connect.abandon();
-                    self.keys[Privacy as usize].focus(w, cx);
-                    cx.notify();
+                    self.leave_servers(w, cx);
                     return;
                 }
                 if result.is_ok() {

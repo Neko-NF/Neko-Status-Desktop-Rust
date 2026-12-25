@@ -6,7 +6,8 @@
 
 |编号|发现与影响|下一次有判别力的验证|
 |---|---|---|
-|02、17|S health 仅存活，health/ready 还查数据库。旧版任意 HTTP 及写入式探测会误导。|用户发起无凭据 GET，只认 HTTP 200、成功信封、status 和 database 均 ready。原服务已回读。Windows 复验 404、HTML、503、Retry-After、取消、改址。探测不能代表已配对。|
+|02、17|S health 仅存活，health/ready 还查数据库。旧版任意 HTTP 及写入式探测会误导。|用户发起无凭据 GET，只认 HTTP 200、成功信封、status 和 database 均 ready。原服务已回读。Windows 复验 404、HTML、503、Retry-After、取消、改址。探测不能代表已配对。单独核对同时上报与暂停。|
+|02|旧版在本地、正式地址间切换。明确记住的地址与凭据分开保存在当前 Windows 用户的 servers-v1。|[CREDENTIALW](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw) 的 2560 字节上限内存 8 条，每条至多 255 字节。校验后选取，更新前核对版本、更新后回读。跨会话变化应重读，损坏须另行确认清理。编辑列表不改已登录或已配对的服务器。|
 |03、04|S auth/register 成功已创建桌面会话，重名 409。auth/login 可带 256×256 PNG 头像，统一 96 KiB 上限可能误拒。lib/desktop-auth.ts 对刷新令牌和 clientInstanceId 绑定并轮换。|注册需主动确认，超时不自动重发。登录和注册成功回复单设 512 KiB 上限。已隔离实测注册、注销、另行登录换钥与重名。独立登录后可主动刷新、续期与改密。续期先移除旧记录，丢回执要重新登录。仅本机退出不请求服务器。待实测锁屏、重启、离线、换服与 WinCred 故障。刷新令牌只能轮换一次，注销刷新会话不能证明已有访问令牌立刻失效。|
 |04|S auth/profile 更新指定字段，空串清除邮箱或头像，重名与重复邮箱分别 409。auth/me 回读同一 UID。没有原子条件写。|仅发送变动字段。提交前核对待替换字段，变更先刷新。若两端对同一字段有不同修改，逐项核对已保存与草稿内容。写入和回读都匹配才确认，失联不重发。核对后到写入前另一端仍可并发修改。上传不含原图、路径及元数据。只粘贴图像，遇剪贴板变动、超时或不支持的格式要重选。外链和不兼容图片仅提示已设置。移除后服务器公开缓存仍可能保留。|
 |05、05b|S auth/device-key 按账号、指纹和 purpose 处理。device/validate 只读，403 即使有 valid 也拒绝。显式未绑定不能宣称远端绑定。v2/status/report 第 129–163 行可能重绑、清空历史。|逐轮验证，报告用空指纹。禁止用先查再写模拟条件绑定。对空绑定手输密钥，需核实服务新增不覆盖接口或同等方案。|
@@ -42,7 +43,7 @@
 | `privacyRules` 空数组 | `excluded` 空数组 | 合并首个拼写、同名去重，最多 64 个合法 exe，每项最多 128 个 UTF-16 单元。不能安全匹配的规则或溢出应拒绝整批并给出原因。v1 能归一化路径或无后缀名称，Rust 拒绝这些变体。撤回时保留手工规则。 |
 | `enableIncognito` false、`incognitoScope` screenshot/title/both、`blurAllScreenshots` false | 授权范围仅内存 | 不继承授权。v1 读配置时清除隐身开关，截图模糊失败可能保留原图。Rust 前台命中排除名单时跳过附加读取，默认不采集，需解释背景窗口仍可能出现在色块中。 |
 | `enableScreenshot` false、`screenshotMode` auto/interval/manual、`syncScreenshotInterval` true、`screenshotInterval` 60 秒 | 按次授权 screen | 不继承抓图开关，不将原图权限转为保护图权限。按 v1 模式或同步标记读自动和定时。两者冲突、手动、非整数或不在 10–4294967295 秒时保留本机值。确认前列出频率，保留关闭定时前的间隔。没有模式与同步标记时不推断。 |
-| `serverMode` production/local、`serverUrlProd`、`serverUrlLocal`、`serverConfigured` false | `endpoint` | 不从旧文件恢复信任或联网，不将“已配置”当验证通过。来源由用户重填、校验、核对。单独保存常用地址前需评估多服务及来源隔离。 |
+| `serverMode` production/local、`serverUrlProd`、`serverUrlLocal`、`serverConfigured` false | `endpoint` | 不从旧文件恢复信任或联网，不将“已配置”当验证通过。来源由用户重填、校验、核对。可手动记住常用地址。登录和配对各自确认来源，旧文件不会自动填入。 |
 | `deviceKey`、`deviceId`、`authToken`、`authRefreshToken`、`authAccessTokenExpiresAt`、`authRefreshTokenExpiresAt`、`authSessionState`、`authClientInstanceId`、`authUser`、`localTestAccounts`、`_secure.version/values` | `protectedKey` | 不解密、不复制、不预览、不记录。v1 旧版或加密不可用时可能有明文，测试账户也可能有密码。新会话重新配对，选择记住时绑定准确服务源。 |
 | `enable2FA` false、`authPromptDismissed` false | `migration` 为 null/imported/dismissed、`version` 为 1 | 独立语义。v1 2FA 开关仅见配置和 UI，不能当认证凭据或安全证据。旧引导和迁移状态不决定 Rust 是否导入，v2 版本须显式校验。 |
 | `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。默认登录后留在托盘。本人单独启用 37 后显示窗口，前台 15 秒可取消。旧延时不带入，绝不隐藏倒计时。 |

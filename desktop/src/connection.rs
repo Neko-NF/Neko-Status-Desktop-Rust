@@ -72,6 +72,10 @@ enum Step {
 }
 
 impl Form {
+    pub(crate) fn servers_open(&self) -> bool {
+        matches!(self.stage, Step::Servers(_))
+    }
+
     // A short window can be scrolled past the next prompt. Reset only on
     // actual transitions, never on typing, periodic checks or countdowns.
     pub fn scroll_step(&self) -> usize {
@@ -390,6 +394,10 @@ impl Desktop {
     }
 
     pub(super) fn connection_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Account && (id == ServerList || self.connect.servers_open()) {
+            self.server_action(id, w, cx);
+            return;
+        }
         if self.connect.editing()
             || self.page != Page::Privacy
             || self.rehearse
