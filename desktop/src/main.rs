@@ -320,6 +320,28 @@ impl Desktop {
         } else {
             (Page::Overview, Home)
         };
+        // A partly visible focus ring can leave the top of the preview
+        // clipped. Reveal the whole target for keyboard-only review.
+        for id in [
+            OpenPicture,
+            CancelPicture,
+            ZoomPicture,
+            SendPicture,
+            BackToPicture,
+            ConfirmPicture,
+        ] {
+            cx.on_focus(&keys[id as usize], window, move |s, _, cx| {
+                if let Some(scroll) = s.picture.review_scroll() {
+                    if id == OpenPicture {
+                        scroll.set_offset(Default::default());
+                    } else {
+                        scroll.scroll_to_bottom();
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         keys[focus as usize].focus(window, cx);
         let persist = std::env::var_os("NEKO_NEXT_HOME").is_none()
             && !flag("--demo")
@@ -1194,6 +1216,37 @@ impl Desktop {
         }
         body
     }
+
+    fn scroll_body(&self, content: Div, active: bool) -> AnyElement {
+        if let Some(scroll) = self.picture.review_scroll() {
+            return div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    content
+                        .size_full()
+                        .id("picture-scroll")
+                        .overflow_y_scroll()
+                        .track_scroll(scroll),
+                )
+                .child(gpui_kit::component::scroll::Scrollbar::vertical(scroll))
+                .into_any_element();
+        }
+        // Reopen at the live controls on start, or the stopped state
+        // even when reading older reports.
+        let section = self.page as usize
+            + 32 * (self.connect.scroll_step()
+                + self.transfer.scroll_step()
+                + self.user.scroll_step())
+            + 512 * self.picture.scroll_step()
+            + 16 * usize::from(self.page == Page::Privacy && active)
+            + 8 * usize::from(self.transfer.busy() || self.connect.editing());
+        content
+            .overflow_y_scrollbar()
+            .id(("body", section))
+            .into_any_element()
+    }
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1291,26 +1344,17 @@ impl Render for Desktop {
                             .when(self.page != Page::Overview, |e| {
                                 e.p(px(if small {
                                     14.
-                                } else if matches!(self.page, Page::Privacy | Page::Settings | Page::Account) {
+                                } else if matches!(
+                                    self.page,
+                                    Page::Privacy | Page::Settings | Page::Account
+                                ) {
                                     24.
                                 } else {
                                     36.
                                 }))
                             })
                             .child(body.flex_none())
-                            .overflow_y_scrollbar()
-                            .id((
-                                "body",
-                                self.page as usize
-                                    // Reopen at the live controls on start, or the
-                                    // stopped state even when reading older reports.
-                                    + 32 * (self.connect.scroll_step() + self.transfer.scroll_step() + self.user.scroll_step())
-                                    + 512*self.picture.scroll_step()
-                                    + 16 * usize::from(self.page == Page::Privacy && report.active)
-                                    + 8 * usize::from(
-                                        self.transfer.busy() || self.connect.editing(),
-                                    ),
-                            )),
+                            .map(|content| self.scroll_body(content, report.active)),
                     ),
             )
     }

@@ -65,6 +65,7 @@ struct Preview {
     frame: manual::Frame,
     display: Arc<RenderImage>,
     visibility: Rc<Cell<Visibility>>,
+    scroll: gpui::ScrollHandle,
     zoom: bool,
     confirm: Option<Instant>,
 }
@@ -82,6 +83,7 @@ impl Preview {
             display,
             start: Start::now(),
             visibility: Default::default(),
+            scroll: Default::default(),
             zoom: false,
             confirm: None,
         })
@@ -128,6 +130,13 @@ impl Panel {
     pub fn open(&self) -> bool {
         !matches!(self.step, Step::Closed)
     }
+    pub(super) fn review_scroll(&self) -> Option<&gpui::ScrollHandle> {
+        match &self.step {
+            Step::Review(view) => Some(&view.scroll),
+            _ => None,
+        }
+    }
+
     pub fn scroll_step(&self) -> usize {
         match self.step {
             Step::Closed => 0,

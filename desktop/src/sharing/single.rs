@@ -38,7 +38,7 @@ impl Transfer {
 
 fn refresh_tray() {
     #[cfg(all(windows, not(test)))]
-    crate::resident::refresh();
+    crate::resident::tray_changed();
 }
 
 impl Drop for Transfer {
