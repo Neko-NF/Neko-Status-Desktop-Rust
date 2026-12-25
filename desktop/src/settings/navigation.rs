@@ -51,7 +51,7 @@ impl Desktop {
         self.pending_page = match self.page {
             Page::Overview => Some(Reopen::Overview),
             Page::System => Some(Reopen::System),
-            _ => None,
+            _ => return,
         }
         .filter(|target| {
             self.prefs.reopen != Reopen::Off && *target != self.prefs.reopen && self.may_reopen()
