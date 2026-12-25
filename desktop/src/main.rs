@@ -56,18 +56,13 @@ use gpui_kit::{
 };
 use monitor::{History, Metric};
 use palette::{Accent, Ink, PRESETS, Scheme};
-use preferences::{Mode, Preferences};
+use preferences::{Layout, Mode, Preferences, Reopen};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, PartialEq)]
-enum Layout {
-    Sidebar,
-    Split,
-    Workbench,
-}
+const TOP_BAR: f32 = 68.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -304,7 +299,7 @@ struct Desktop {
     invalid: bool,
     persist: bool,
     save_failed: bool,
-    layout: Layout,
+    pending_page: Option<Reopen>,
     page: Page,
     history: History,
     tray: bool,
@@ -493,13 +488,19 @@ impl Desktop {
             s.refresh_theme(w, cx, false);
         })
         .detach();
-        let layout = if flag("--sidebar") {
-            Layout::Sidebar
-        } else if flag("--workbench") {
-            Layout::Workbench
-        } else {
-            Layout::Split
-        };
+        if !persist && flag("--sidebar") {
+            prefs.layout = Layout::Sidebar;
+        } else if !persist && flag("--workbench") {
+            prefs.layout = Layout::Workbench;
+        }
+        if persist {
+            cx.on_release(|s, _| {
+                if !s.flush_page() {
+                    s.profile.mark_missed_page();
+                }
+            })
+            .detach();
+        }
         cx.observe_window_visibility(window, |s, v, w, cx| {
             s.sync_system(w, v.is_visible(), cx);
             if !v.is_visible() {
@@ -552,9 +553,9 @@ impl Desktop {
             persist,
             field,
             invalid: false,
-            save_failed: false,
+            save_failed: profile.missed_page(),
             scheme,
-            layout,
+            pending_page: None,
             page,
             history,
             tray,
@@ -587,6 +588,7 @@ impl Desktop {
         app.sync_font(window, cx);
         app.apply(window, cx);
         app.prepare_automatic(window, cx);
+        app.restore_page(window, cx);
         if app.host.borrow().snapshot().active {
             Self::observe_reports(cx);
         }
@@ -852,6 +854,9 @@ impl Desktop {
                 };
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
+                if matches!(id, Settings | RecoverSettings) {
+                    self.flush_page();
+                }
                 if id != Notices && !self.automatic.reading_status() {
                     self.read_automatic(cx);
                 }
@@ -899,9 +904,10 @@ impl Desktop {
             }
             Minute => self.minutes = 1,
             Five => self.minutes = 5,
-            Sidebar => self.layout = Layout::Sidebar,
-            Split => self.layout = Layout::Split,
-            Workbench => self.layout = Layout::Workbench,
+            Sidebar | Split | Workbench => self.choose_layout(id, w, cx),
+        }
+        if matches!(id, Home | Back | SystemInfo) {
+            self.track_page();
         }
         self.keys[focus as usize].focus(w, cx);
         cx.notify();
@@ -943,7 +949,7 @@ impl Desktop {
         {
             return;
         }
-        if self.storage_unavailable() {
+        if self.storage_unavailable() || self.save_failed {
             self.act(RecoverSettings, w, cx);
             return;
         }
@@ -1267,7 +1273,7 @@ impl Desktop {
         } else {
             row()
                 .w_full()
-                .h(dp(if small { 50. } else { 68. }))
+                .h(dp(if small { 50. } else { TOP_BAR }))
                 .px(dp(if small {
                     10.
                 } else {
@@ -1397,9 +1403,11 @@ impl Desktop {
             Page::Settings => {
                 let viewport = w.viewport_size();
                 let factor = ui_factor(w);
-                let layouts = viewport.width.as_f32() / factor >= 950.
-                    && viewport.height.as_f32() / factor >= 600.;
-                return self.settings(body, narrow, area >= 916., layouts, w, cx);
+                let fits = self.prefs.layout.fits(
+                    viewport.width.as_f32() / factor,
+                    viewport.height.as_f32() / factor,
+                );
+                return self.settings(body, narrow, area >= 916., fits, w, cx);
             }
             Page::Notices => {
                 let report = self.host.borrow().snapshot();
@@ -1483,7 +1491,8 @@ impl Render for Desktop {
         if self.ask_close {
             return self.close_dialog(width < 380., cx);
         }
-        let side = self.layout == Layout::Sidebar && width >= 950. && height >= 540.;
+        let fits = self.prefs.layout.fits(width, height);
+        let side = self.prefs.layout == Layout::Sidebar && fits;
         let p = self.ink;
         let small = width < 700.;
         let countdown = self.page == Page::Privacy && self.automatic.compact_countdown(w);
@@ -1495,7 +1504,7 @@ impl Render for Desktop {
             } else if small {
                 50.
             } else {
-                68.
+                TOP_BAR
             };
         let report = self.host.borrow().snapshot();
         let banner = report.active && self.page != Page::Overview && !self.picture.sending();
@@ -1503,7 +1512,13 @@ impl Render for Desktop {
         let tall = if banner { tall - 52. } else { tall };
         let tall = if unsaved { tall - 36. } else { tall };
         let body = if self.page == Page::Overview {
-            self.overview(area, tall, w, cx)
+            self.overview(
+                area,
+                tall,
+                self.prefs.layout == Layout::Split && fits,
+                w,
+                cx,
+            )
         } else {
             self.secondary(area, tall, w, cx)
         };

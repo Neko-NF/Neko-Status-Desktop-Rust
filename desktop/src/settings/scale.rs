@@ -16,21 +16,6 @@ impl Desktop {
     pub(crate) fn change_scale(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(scale) = self.prefs.scale.target(id) {
             self.prefs.scale = scale;
-            // Layout choices are hidden below their window breakpoint.
-            // Keep keyboard access when zoom crosses it from that row.
-            if self.page == Page::Settings
-                && [Sidebar, Split, Workbench]
-                    .iter()
-                    .any(|item| self.keys[*item as usize].is_focused(w))
-            {
-                let viewport = w.viewport_size();
-                let width = viewport.width.as_f32();
-                let height = viewport.height.as_f32();
-                let factor = f32::from(scale.fitted(width, height)) / 100.;
-                if width / factor < 950. || height / factor < 600. {
-                    self.keys[Settings as usize].focus(w, cx);
-                }
-            }
             self.refresh_theme(w, cx, true);
         }
     }

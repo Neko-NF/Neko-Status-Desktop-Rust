@@ -38,7 +38,7 @@ KEEP 完整保留，REDESIGN 保留需求并重设流程，MERGE 合并到共同
 |18|P1 网络和系统信息|KEEP|沿用网络状态、下载、上传、系统运行与当前运行权限。按 [IP Helper](https://learn.microsoft.com/windows/win32/api/netioapi/nf-netioapi-getiftable2) 和 [sysinfo](https://github.com/GuillaumeGomez/sysinfo/blob/main/src/windows/network.rs) 的前后计数思路，按需合计已连接的硬件网卡，避免只看首卡或重复计算隧道。局域网也计入。保留原版 [CPU 型号](https://github.com/libuv/libuv/blob/v1.x/src/win/util.c#L622)，只显示首个处理器的型号文字。只测本机，服务延迟改由 02 主动测试，不上传身份。|
 |19|P1 Windows 通知、勿扰|REDESIGN|后台故障需要反馈，重复通知会打扰。共用宿主去重，尊重本应用勿扰及系统设置，保留托盘和应用内入口。|
 |20|P1 明暗、强调色、字体、缩放、动效、无障碍|KEEP|可读性是日用条件。保留深浅、定时、主题色、字体、缩放和减动，使用统一令牌与原生无障碍替换旧皮肤层。|
-|21|P1 快捷操作、布局与初次使用|MERGE|减少反复寻找同一动作。菜单、快捷键、托盘和首页共用业务动作，保留可适配布局与可跳过引导，避免恢复敏感草稿。|
+|21|P1 快捷操作、布局与初次使用|MERGE|减少反复寻找同一动作。菜单、快捷键、托盘和首页共用业务动作，保留可适配布局与可跳过引导。参考 [VS Code 恢复窗口](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/electron-browser/desktop.contribution.ts)和 [Windows 导航](https://learn.microsoft.com/windows/apps/design/basics/navigation-basics)，启动任务和授权核对优先。提供三种布局代替按旧版卡片坐标复原。只记住非敏感页面，不恢复草稿或网络操作。|
 |22|P1 通用更新、升级、完整性与回退|REDESIGN|升级影响整个安装。基于可信发布来源验证制品且能退回上一可用版本，拒绝自算摘要当信任依据和任意本地安装器。|
 |23|P1 双包、卸载、关于和许可|KEEP|保留安装和便携两条通路，使用同一候选并明确数据位置、卸载清理、版本和许可，避免两套实现漂移。|
 |24|P2 关注/取消、公开应用和拉黑|OPTIONAL|关注能让用户主动了解朋友动态。已有独立服务和历史修正，价值值得优先验证。默认关闭，先做只接收，保留屏蔽与取消。|

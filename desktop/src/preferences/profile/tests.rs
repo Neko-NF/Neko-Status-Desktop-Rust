@@ -574,10 +574,13 @@ fn a_restored_settings_file_cannot_resurrect_a_revoked_startup_choice() {
     };
     let original = v.remember_startup(plan, &p, || true).unwrap();
     let prefs = Preferences {
+        layout: crate::preferences::Layout::Sidebar,
+        reopen: crate::preferences::Reopen::Overview,
         mode: Mode::Dark,
         ..p.prefs
     };
     assert!(p.save(prefs, p.interval));
+    assert!(p.remember_page(crate::preferences::Reopen::System));
     assert!(v.startup_current(&original));
     assert!(original.plan(&dir.open()) == Some(plan));
     let preview = dir.preview();
@@ -589,6 +592,7 @@ fn a_restored_settings_file_cannot_resurrect_a_revoked_startup_choice() {
         let _edit = v.invalidate_startup().unwrap();
         p.undo(|| true).unwrap();
     }
+    assert!(p.remember_page(crate::preferences::Reopen::Overview));
     assert!(v.startup().unwrap().is_none());
     assert!(!v.startup_current(&original));
     let next = v.remember_startup(plan, &p, || true).unwrap();
@@ -600,4 +604,110 @@ fn a_restored_settings_file_cannot_resurrect_a_revoked_startup_choice() {
     assert!(!dir.open().rules_pending());
     assert!(!v.startup_current(&next));
     assert!(v.startup().unwrap().is_none());
+}
+
+#[test]
+fn navigation_keeps_canonical_v1_bytes_and_round_trips_import_and_undo() {
+    use crate::preferences::{Layout, Reopen};
+    let dir = Fixture::new();
+    let mut profile = dir.open();
+    profile
+        .save_rules(vec!["Private.exe".into()], || true)
+        .unwrap();
+    let read = || fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
+    let initial = read();
+    assert!(!initial.contains("layout") && !initial.contains("reopen"));
+    assert!(!profile.remember_page(Reopen::System));
+    assert_eq!(initial, read());
+    let prior = Preferences {
+        layout: Layout::Sidebar,
+        ..profile.prefs
+    };
+    assert!(profile.save(prior, 15));
+    let before = read();
+    fs::create_dir_all(dir.old().parent().unwrap()).unwrap();
+    let old = r#"{"restoreLastState":true,"lastPage":"page-device-status","dashboardLayout":[{"key":"old"}],"enableReport":true,"enableScreenshot":true,"autoStart":true,"deviceKey":"synthetic-only"}"#;
+    fs::write(dir.old(), old).unwrap();
+    let preview = inspect(&dir.0).unwrap();
+    assert_eq!(preview.ignored, ["旧版卡片排列"]);
+    assert!(profile.import(&preview, || false).is_err());
+    assert_eq!(read(), before);
+    profile.import(&preview, || true).unwrap();
+    let mut after = dir.open();
+    assert_eq!(
+        after.prefs,
+        Preferences {
+            reopen: Reopen::System,
+            ..prior
+        }
+    );
+    assert_eq!(after.interval, 15);
+    assert_eq!(after.rules, ["Private.exe"]);
+    assert_eq!(after.rollback_settings(), Some((prior, 15, 1)));
+    for word in [
+        "enable",
+        "autoStart",
+        "deviceKey",
+        "synthetic-only",
+        "page-device-status",
+    ] {
+        assert!(!read().contains(word));
+    }
+    assert!(after.remember_page(Reopen::Overview));
+    assert!(after.save(
+        Preferences {
+            layout: Layout::Workbench,
+            ..after.prefs
+        },
+        15
+    ));
+    let mut reopened = dir.open();
+    assert_eq!(reopened.prefs.layout, Layout::Workbench);
+    assert_eq!(reopened.prefs.reopen, Reopen::Overview);
+    reopened.undo(|| true).unwrap();
+    assert_eq!(before, read());
+    assert!(reopened.save(Preferences::default(), 10));
+    assert_eq!(initial, read());
+    assert_eq!(fs::read_to_string(dir.old()).unwrap(), old);
+}
+
+#[test]
+fn page_flush_skips_busy_readers_and_preserves_newer_privacy_rules() {
+    use crate::preferences::Reopen;
+    let dir = Fixture::new();
+    let mut p = dir.open();
+    assert!(p.save(
+        Preferences {
+            reopen: Reopen::Overview,
+            ..p.prefs
+        },
+        30
+    ));
+    let read = p.share_reader().unwrap();
+    let previous = fs::read(dir.0.join(SETTINGS)).unwrap();
+    let revisions = p.revisions.clone();
+    {
+        let _busy = revisions.0.expected.lock().unwrap();
+        assert!(!p.remember_page(Reopen::System));
+    }
+    assert_eq!(previous, fs::read(dir.0.join(SETTINGS)).unwrap());
+    assert!(p.remember_page(Reopen::System));
+    assert!(p.matches_grant());
+    assert_eq!(read().unwrap().prefs.reopen, Reopen::System);
+    let mut external = dir.open();
+    external
+        .save_rules(vec!["Private.exe".into()], || true)
+        .unwrap();
+    let changed = fs::read(dir.0.join(SETTINGS)).unwrap();
+    assert!(!p.remember_page(Reopen::Overview));
+    p.mark_missed_page();
+    assert!(p.missed_page());
+    assert!(!p.missed_page());
+    assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), changed);
+    assert!(read().is_none());
+    let mut reopened = dir.open();
+    assert_eq!(reopened.rules, ["Private.exe"]);
+    assert!(reopened.save_rules(vec![], || false).is_err());
+    assert!(!reopened.remember_page(Reopen::Overview));
+    assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), changed);
 }

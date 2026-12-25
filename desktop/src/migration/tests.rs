@@ -457,3 +457,55 @@ fn locked_contents_only_block_the_selected_file() {
     assert!(!review.current());
     assert!(choices[0].preview().is_ok());
 }
+
+#[test]
+fn only_explicit_v1_page_restore_maps_known_local_destinations() {
+    use crate::preferences::{Layout, Reopen};
+    let dir = Fixture::new();
+    let parse = |fields: &str| {
+        dir.put(V1, format!(r#"{{"themeMode":"dark",{fields}}}"#));
+        inspect(&dir.0).unwrap()
+    };
+    let enabled = Preferences {
+        reopen: Reopen::System,
+        layout: Layout::Sidebar,
+        ..Preferences::default()
+    };
+    for fields in [
+        r#""lastPage":"page-device-status""#,
+        r#""restoreLastState":"true","lastPage":"mainDashboardArea""#,
+        r#""restoreLastState":1"#,
+        r#""restoreLastState":null"#,
+    ] {
+        let preview = parse(fields);
+        assert_eq!(preview.portable.reopen, None);
+        assert_eq!(preview.portable.apply(enabled).reopen, enabled.reopen);
+        assert_eq!(
+            preview.portable.apply(Preferences::default()).reopen,
+            Reopen::Off
+        );
+    }
+    let disabled = parse(r#""restoreLastState":false,"lastPage":"page-device-status""#);
+    assert_eq!(disabled.portable.apply(enabled).reopen, Reopen::Off);
+    for (name, page, skipped) in [
+        ("mainDashboardArea", Reopen::Overview, false),
+        ("page-device-status", Reopen::System, false),
+        ("page-account", Reopen::Overview, true),
+        ("page-screenshot", Reopen::Overview, true),
+        ("page-settings", Reopen::Overview, true),
+        ("page-activity", Reopen::Overview, true),
+        ("page-services", Reopen::Overview, true),
+        ("consoleArea", Reopen::Overview, true),
+        ("page-stream", Reopen::Overview, true),
+        ("page-update", Reopen::Overview, true),
+        ("page-about", Reopen::Overview, true),
+        ("page-announcement", Reopen::Overview, true),
+        ("page-ui-lab", Reopen::Overview, true),
+        ("https://fixture.invalid", Reopen::Overview, true),
+    ] {
+        let preview = parse(&format!(r#""restoreLastState":true,"lastPage":"{name}""#));
+        assert_eq!(preview.portable.reopen, Some(page));
+        assert_eq!(preview.portable.apply(enabled).layout, Layout::Sidebar);
+        assert_eq!(!preview.ignored.is_empty(), skipped);
+    }
+}
