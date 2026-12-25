@@ -1,6 +1,7 @@
 name: Neko Windows CI
 on:
   push:
+    branches: [handoff]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -65,7 +66,7 @@ jobs:
       - name: Collect unsigned development binaries
         run: |
           $ErrorActionPreference = 'Stop'
-          $bins = @(Get-ChildItem target/x86_64-pc-windows-msvc/release -Filter *.exe -File)
+          $bins = @(Get-Item target/x86_64-pc-windows-msvc/release/neko-status.exe -ErrorAction Stop)
           if ($bins.Count -lt 1) { throw 'No Windows executable. Check package and target settings.' }
           New-Item -ItemType Directory -Force out/preview | Out-Null
           $bins | Copy-Item -Destination out/preview
