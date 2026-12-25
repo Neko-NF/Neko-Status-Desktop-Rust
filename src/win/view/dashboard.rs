@@ -45,7 +45,7 @@ impl Snapshot {
     }
     pub fn summary(&self) -> String {
         let now = self.time();
-        let mut label = format!("仅本机，未分享。{}。{}。", self.clock(now), self.power(now));
+        let mut label = format!("仅本机，未上报。{}。{}。", self.clock(now), self.power(now));
         if self.demo {
             label.insert_str(0, "演示数据。");
         }
@@ -105,7 +105,7 @@ impl Snapshot {
         if short {
             c.text(
                 (left, y, inner - 24, head),
-                &format!("{title} · 未分享"),
+                &format!("{title} · 未上报"),
                 16,
                 true,
                 p.text,
@@ -123,7 +123,7 @@ impl Snapshot {
             c.text(
                 (left, y + head / 2 + 6, inner - 32, 26),
                 if tight {
-                    "未连接服务，未分享数据"
+                    "未连接服务，未上报数据"
                 } else {
                     "未连接服务，数据只留在本机。"
                 },

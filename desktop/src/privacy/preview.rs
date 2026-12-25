@@ -1,10 +1,11 @@
 //! Window-local rehearsal only. A selection cannot authorize the resident,
 //! read the desktop or retain the result of a previous scenario.
-use super::{Preview, Skip, evaluate, valid_rules};
+use super::{AppMode, Preview, Scope, Skip, evaluate, valid_rules};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Base,
+    App,
     Title,
     Screen,
 }
@@ -20,8 +21,7 @@ pub enum Condition {
 #[derive(Default)]
 pub struct Trial {
     base: bool,
-    title: bool,
-    screen: bool,
+    optional: Scope,
 }
 
 pub struct ResultView {
@@ -33,8 +33,9 @@ impl Trial {
     pub fn selected(&self, item: Item) -> bool {
         match item {
             Item::Base => self.base,
-            Item::Title => self.title,
-            Item::Screen => self.screen,
+            Item::App => self.optional.app == AppMode::Name,
+            Item::Title => self.optional.app == AppMode::WithTitle,
+            Item::Screen => self.optional.screen,
         }
     }
 
@@ -42,16 +43,27 @@ impl Trial {
         match item {
             Item::Base if !on => *self = Self::default(),
             Item::Base => self.base = true,
-            Item::Title => self.title = self.base && on,
-            Item::Screen => self.screen = self.base && on,
+            Item::App | Item::Title if self.base && self.selected(item) != on => {
+                self.optional.toggle_app(if item == Item::App {
+                    AppMode::Name
+                } else {
+                    AppMode::WithTitle
+                });
+            }
+            Item::App | Item::Title => (),
+            Item::Screen => self.optional.screen = self.base && on,
         }
     }
 
     pub fn show(&self, scene: usize, condition: Condition, rules: &[String]) -> ResultView {
         let skipped = |label, reason| ResultView {
             example: Preview {
-                title: if self.title { label } else { Skip::Off.label() },
-                screen: if self.screen {
+                app: if self.optional.app != AppMode::Off {
+                    label
+                } else {
+                    Skip::Off.label()
+                },
+                screen: if self.optional.screen {
                     label
                 } else {
                     Skip::Off.label()
@@ -60,39 +72,46 @@ impl Trial {
             },
             reason,
         };
-        if !self.title && !self.screen {
+        if !self.optional.any() {
             return skipped(
                 Skip::Off.label(),
                 if self.base {
                     "仅设备状态，无需识别前台窗口。"
                 } else {
-                    "先选设备状态，再试算标题和保护图。"
+                    "先选设备状态，再试算应用、标题与截图。"
                 },
             );
         }
         match condition {
-            Condition::Locked => return skipped("锁屏跳过", "锁屏时不读取标题或主屏画面。"),
+            Condition::Locked => {
+                return skipped("锁屏跳过", "锁屏时不读取前台程序、标题或主屏画面。");
+            }
             Condition::Retry => return skipped("重连跳过", "重连首轮只附带设备状态。"),
             Condition::Normal => (),
         }
 
-        let choice = evaluate(scene, self.title, self.screen, rules);
-        let reason = match (&choice.title, &choice.screen) {
+        let choice = evaluate(scene, self.optional.app, self.optional.screen, rules);
+        let reason = match (&choice.app, &choice.screen) {
             (Err(Skip::Excluded), _) | (_, Err(Skip::Excluded)) => {
-                "前台程序在排除名单中，标题和保护图都跳过。"
+                "前台程序在排除名单中，应用、标题和截图都跳过。"
             }
-            (Err(Skip::NoCaption), Ok(_)) => "窗口没有有效标题，仍可附带保护图。",
+            (Err(Skip::NoCaption), Ok(_)) => "窗口没有有效标题，仍可附带截图。",
             (Err(Skip::NoCaption), _) => "窗口没有有效标题，跳过应用与标题。",
-            (Ok(_), Err(Skip::Unavailable)) => "保护图处理失败，保留应用与标题。",
+            (Ok(_), Err(Skip::Unavailable)) if self.selected(Item::App) => {
+                "截图处理失败，只附带程序名。"
+            }
+            (Ok(_), Err(Skip::Unavailable)) => "截图处理失败，保留应用与标题。",
             (Err(Skip::Unavailable), _) | (_, Err(Skip::Unavailable)) if !valid_rules(rules) => {
-                "排除名单无效，标题和保护图都跳过。"
+                "排除名单无效，应用、标题和截图都跳过。"
             }
             (Err(Skip::Unavailable), _) | (_, Err(Skip::Unavailable)) => {
-                "无法核对前台程序，标题和保护图都跳过。"
+                "无法核对前台程序，应用、标题和截图都跳过。"
             }
+            (Ok(_), Ok(_)) if self.selected(Item::App) => "可附带程序名和主屏色块图，不读取标题。",
+            (Ok(_), _) if self.selected(Item::App) => "只附带前台程序名，不读取窗口标题。",
             (Ok(_), Ok(_)) => "可附带应用、标题和主屏色块图。",
-            (Ok(_), _) => "可附带应用与标题，不生成保护图。",
-            _ => "只用前台程序名核对名单，不读取标题。",
+            (Ok(_), _) => "可附带应用与标题，不生成截图。",
+            _ => "只用前台程序名隐私规则，不读取标题。",
         };
         ResultView {
             example: choice.into(),
@@ -116,15 +135,15 @@ mod tests {
         trial.set(Screen, true);
         let both = trial.show(0, Normal, &[]).example;
         assert!(both.cells.is_some());
-        assert_eq!(both.title, "夜航计划.txt · 编辑器");
+        assert_eq!(both.app, "夜航计划.txt · 编辑器");
         trial.set(Title, false);
         let only_image = trial.show(0, Normal, &[]).example;
-        assert_eq!(only_image.title, "未开启");
+        assert_eq!(only_image.app, "未开启");
         assert_eq!(only_image.cells, both.cells);
         trial.set(Title, true);
         trial.set(Screen, false);
         let only_title = trial.show(0, Normal, &[]).example;
-        assert_eq!(only_title.title, both.title);
+        assert_eq!(only_title.app, both.app);
         assert!(only_title.cells.is_none());
         trial.set(Screen, true);
         trial.set(Base, false);
@@ -134,13 +153,44 @@ mod tests {
     }
 
     #[test]
+    fn choosing_name_clears_caption_and_respects_exclusion_even_without_a_title() {
+        let mut trial = Trial::default();
+        trial.set(App, true);
+        assert!(!trial.selected(App));
+        trial.set(Base, true);
+        trial.set(Title, true);
+        trial.set(Screen, true);
+        trial.set(App, true);
+        assert!(!trial.selected(Title));
+        trial.set(Title, false);
+        let view = trial.show(2, Normal, &[]);
+        assert_eq!(view.example.app, "Reader.exe");
+        assert!(view.example.cells.is_some());
+        assert!(view.reason.contains("不读取标题"));
+        let excluded = trial.show(0, Normal, &["editor.EXE".into()]);
+        assert_eq!(excluded.example.app, "已排除");
+        assert!(excluded.example.cells.is_none());
+        for condition in [Locked, Retry] {
+            let result = trial.show(0, condition, &[]);
+            assert!(result.example.app.contains("跳过"));
+            assert!(result.example.cells.is_none());
+        }
+        trial.set(Title, true);
+        assert!(!trial.selected(App));
+        trial.set(App, true);
+        trial.set(Base, false);
+        trial.set(Base, true);
+        assert!(!trial.selected(App));
+    }
+
+    #[test]
     fn blocked_rounds_preserve_switches_but_never_display_prior_material() {
         let mut trial = Trial::default();
         trial.set(Base, true);
         trial.set(Screen, true);
         for condition in [Locked, Retry] {
             let view = trial.show(0, condition, &[]);
-            assert_eq!(view.example.title, "未开启");
+            assert_eq!(view.example.app, "未开启");
             assert!(view.example.cells.is_none());
             assert!(trial.selected(Screen));
         }
@@ -148,7 +198,7 @@ mod tests {
         let rules = ["notes.EXE".into()];
         let blocked = trial.show(1, Normal, &rules);
         assert!(blocked.reason.contains("排除名单"));
-        assert_eq!(blocked.example.title, "已排除");
+        assert_eq!(blocked.example.app, "已排除");
         assert!(blocked.example.cells.is_none());
         let reading = trial.show(2, Normal, &rules);
         assert!(reading.example.cells.is_some());

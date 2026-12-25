@@ -16,6 +16,8 @@ mod overview;
 mod pairing;
 mod palette;
 mod placement;
+#[cfg(any(windows, test))]
+mod power_status;
 mod preferences;
 mod privacy;
 mod privacy_view;
@@ -72,6 +74,7 @@ enum Intent {
     Notices,
     ToggleTheme,
     Details,
+    RecoverSettings,
     Minute,
     Five,
     Back,
@@ -103,10 +106,12 @@ enum Intent {
     CloseRules,
     ReviewShare,
     AllowBase,
+    AllowApp,
     AllowTitle,
     AllowScreen,
     RetryNow,
     HistoryToggle,
+    WithdrawApp,
     WithdrawTitle,
     WithdrawScreen,
     StartShare,
@@ -117,6 +122,7 @@ enum Intent {
     UntilStop,
     KeyMethod,
     LoginMethod,
+    TestServer,
     Continue,
     Verify,
     AcceptDevice,
@@ -459,7 +465,7 @@ impl Desktop {
     }
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         let mut focus = id;
-        if matches!(id, Home | Back | Settings | Notices) {
+        if matches!(id, Home | Back | Settings | RecoverSettings | Notices) {
             self.history_open = false;
             self.leave_lab(cx);
         }
@@ -479,7 +485,7 @@ impl Desktop {
             LockedTrial => self.trial.condition = privacy::preview::Condition::Locked,
             RetryTrial => self.trial.condition = privacy::preview::Condition::Retry,
             HistoryToggle => self.history_open = !self.history_open,
-            RetryNow | WithdrawTitle | WithdrawScreen => return,
+            RetryNow | WithdrawApp | WithdrawTitle | WithdrawScreen => return,
             Pause => {
                 self.host.borrow_mut().pause();
                 self.connect = Default::default();
@@ -493,9 +499,10 @@ impl Desktop {
             EditRules | AddRule | DropRule | SaveRules | CloseRules => {
                 return self.rule_action(id, w, cx);
             }
-            ReviewShare | AllowBase | AllowTitle | AllowScreen | StartShare | Timed15 | Timed30
-            | Timed60 | UntilStop | KeyMethod | LoginMethod | Continue | Verify | AcceptDevice
-            | CancelDevice | ForgetDevice | RemoveDevice | EditSite => {
+            ReviewShare | AllowBase | AllowApp | AllowTitle | AllowScreen | StartShare
+            | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod | TestServer
+            | Continue | Verify | AcceptDevice | CancelDevice | ForgetDevice | RemoveDevice
+            | EditSite => {
                 return self.connection_action(id, w, cx);
             }
             Editor | Notes | Untitled | UnknownApp => {
@@ -511,19 +518,23 @@ impl Desktop {
                     self.return_focus
                 };
             }
-            Privacy | Settings | Notices | Details => {
+            Privacy | Settings | Notices | Details | RecoverSettings => {
                 if self.page == Page::Overview {
-                    self.return_focus = if id == Details { Details } else { Home };
+                    self.return_focus = if matches!(id, Details | RecoverSettings) {
+                        id
+                    } else {
+                        Home
+                    };
                 }
                 self.page = match id {
-                    Settings => Page::Settings,
+                    Settings | RecoverSettings => Page::Settings,
                     Notices => {
                         self.bell.play(Instant::now());
                         Page::Notices
                     }
                     _ => Page::Privacy,
                 };
-                if id == Details {
+                if matches!(id, Details | RecoverSettings) {
                     focus = Back;
                 }
             }
@@ -551,6 +562,12 @@ impl Desktop {
         }
         self.keys[focus as usize].focus(w, cx);
         cx.notify();
+        if id == Details
+            && !self.host.borrow().snapshot().has_session
+            && matches!(self.host.borrow().state(), device::State::Paired { .. })
+        {
+            self.connection_action(ReviewShare, w, cx);
+        }
     }
     // Intercept Ctrl+Enter before the focused button can treat it as Enter.
     // This shortcut may open a review, never select scope or commit anything.
@@ -580,8 +597,14 @@ impl Desktop {
         {
             return;
         }
+        if self.storage_unavailable() {
+            self.act(RecoverSettings, w, cx);
+            return;
+        }
         self.act(Details, w, cx);
-        if !self.rehearse && matches!(self.host.borrow().state(), device::State::Paired { .. }) {
+        if self.host.borrow().snapshot().has_session
+            && matches!(self.host.borrow().state(), device::State::Paired { .. })
+        {
             self.connection_action(ReviewShare, w, cx);
         }
     }
@@ -638,11 +661,12 @@ impl Desktop {
     ) -> Stateful<Div> {
         let p = self.ink;
         let handle = self.keys[id as usize].clone();
-        let bound_grant = matches!(id, RetryNow | WithdrawTitle | WithdrawScreen)
+        let bound_grant = matches!(id, RetryNow | WithdrawApp | WithdrawTitle | WithdrawScreen)
             .then(|| self.host.borrow().snapshot().grant_id);
         let primary = matches!(
             id,
             Details
+                | RecoverSettings
                 | Start
                 | Confirm
                 | Apply
@@ -719,9 +743,11 @@ impl Desktop {
                     } else {
                         s.host.borrow_mut().revoke(
                             grant_id,
-                            privacy::Scope {
-                                title: id == WithdrawTitle,
-                                screen: id == WithdrawScreen,
+                            match id {
+                                WithdrawApp => privacy::Withdrawal::App,
+                                WithdrawTitle => privacy::Withdrawal::Title,
+                                WithdrawScreen => privacy::Withdrawal::Screen,
+                                _ => return,
                             },
                         );
                     }
@@ -841,7 +867,7 @@ impl Desktop {
         let now = self.now();
         let current = self.history.current(now);
         let title = match self.page {
-            Page::Privacy => "配对与隐私",
+            Page::Privacy => "上报与隐私",
             Page::Notices => "本机提醒",
             _ => "设置",
         };
@@ -904,7 +930,7 @@ impl Desktop {
                             .gap(px(10.))
                             .child(bold(heading, 18., p.text))
                             .child(text(reason, 14., p.quiet))
-                            .child(line("分享状态", report.status)),
+                            .child(line("上报状态", report.status)),
                     )
                     .child(text(
                         "此处仅显示本机采样提醒，不会发送系统通知。",
@@ -989,8 +1015,8 @@ impl Render for Desktop {
                                         })
                                         .child(div().flex_1())
                                         .child(
-                                            self.button(Pause, "暂停分享", false, cx)
-                                                .child("暂停分享")
+                                            self.button(Pause, "暂停上报", false, cx)
+                                                .child("暂停上报")
                                                 .a11y_disabled(false),
                                         ),
                                 ),

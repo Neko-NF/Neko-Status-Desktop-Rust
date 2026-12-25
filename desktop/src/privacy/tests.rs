@@ -4,15 +4,15 @@ use super::*;
 fn unavailable_and_excluded_are_distinct_and_off_stays_off() {
     let rules = ["NOTES.exe".into()];
     let notes = trial(1, true, true, &rules);
-    assert_eq!((notes.title, notes.screen), ("已排除", "已排除"));
+    assert_eq!((notes.app, notes.screen), ("已排除", "已排除"));
     assert!(notes.cells.is_none());
-    assert_eq!(trial(1, false, true, &rules).title, "未开启");
-    assert_eq!(trial(1, true, false, &[]).title, "周末清单 · 便笺");
+    assert_eq!(trial(1, false, true, &rules).app, "未开启");
+    assert_eq!(trial(1, true, false, &[]).app, "周末清单 · 便笺");
     let untitled = trial(2, true, true, &rules);
-    assert_eq!(untitled.title, "无有效标题");
+    assert_eq!(untitled.app, "无有效标题");
     assert!(untitled.cells.is_some());
     let unknown = trial(3, true, false, &rules);
-    assert_eq!((unknown.title, unknown.screen), ("无法识别", "未开启"));
+    assert_eq!((unknown.app, unknown.screen), ("无法识别", "未开启"));
     assert!(unknown.cells.is_none());
     assert_ne!(trial(0, false, true, &rules).cells, untitled.cells);
 }
@@ -23,10 +23,11 @@ fn unicode_exclusions_precede_either_observation() {
         let selection: Choice<()> = choose(
             Some(name),
             &[rule.into()],
-            Some(|| panic!("caption must not be read")),
+            AppMode::WithTitle,
+            || panic!("caption must not be read"),
             Some(|| panic!("screen must not be read")),
         );
-        assert!(selection.title == Err(Skip::Excluded));
+        assert!(selection.app == Err(Skip::Excluded));
         assert!(selection.screen == Err(Skip::Excluded));
     }
     assert!(valid_rules(&["Σ.exe".into(), "ς.exe".into()]));
@@ -68,7 +69,8 @@ fn invalid_caption_is_omitted_but_a_failed_read_blocks_the_image() {
     let choice: Choice<()> = choose(
         Some("Editor.exe"),
         &[],
-        Some(|| None),
+        AppMode::WithTitle,
+        || None,
         Some(|| panic!("screen must not be read")),
     );
     assert!(choice.screen == Err(Skip::Unavailable));

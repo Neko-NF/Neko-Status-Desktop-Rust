@@ -2,6 +2,7 @@ use super::{
     Duration, Error, Grant, HistoryItem, ImageStatus, Inclusion, Instant, Ordering, Scope,
     Snapshot, SystemTime,
 };
+use crate::privacy::{AppMode, Withdrawal};
 use std::{collections::VecDeque, sync::Arc};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +73,16 @@ impl Ledger {
         self.grant.as_ref().is_some_and(|g| Arc::ptr_eq(g, grant)) && self.active()
     }
 
+    fn start_issue(&self) -> Option<&'static str> {
+        match self.stage {
+            Stage::Denied => Some("设备验证未通过。请核对绑定，移除本机配对后重新连接。"),
+            Stage::Storage => Some("本机凭据有变化。请退出并重开程序，核对设备后再上报。"),
+            _ => None,
+        }
+    }
+
     pub(super) fn begin(&mut self, grant: Arc<Grant>) -> bool {
-        if self.active() || matches!(self.stage, Stage::Denied | Stage::Storage) {
+        if self.active() || self.start_issue().is_some() {
             return false;
         }
         self.prior = self.last_ack.is_some();
@@ -159,7 +168,7 @@ impl Ledger {
     /// Narrow in place from the user's perspective, but retire the entire old
     /// worker. Only the reduced worker can own subsequent receipts. The original
     /// lifetime, retry count, source limit and authorization id survive.
-    pub(super) fn narrow(&mut self, id: uuid::Uuid, remove: Scope) -> Option<Arc<Grant>> {
+    pub(super) fn narrow(&mut self, id: uuid::Uuid, remove: Withdrawal) -> Option<Arc<Grant>> {
         if !self.active() {
             return None;
         }
@@ -167,10 +176,7 @@ impl Ledger {
         if old.id != id {
             return None;
         }
-        let scope = Scope {
-            title: old.scope.title && !remove.title,
-            screen: old.scope.screen && !remove.screen,
-        };
+        let scope = old.scope.without(remove);
         if scope == old.scope {
             return None;
         }
@@ -346,7 +352,9 @@ impl Ledger {
         };
         let history: Vec<_> = self.history.iter().map(Receipt::display).collect();
         Snapshot {
+            has_session: !matches!(self.stage, Stage::Idle),
             active,
+            start_issue: self.start_issue(),
             can_retry: active && matches!(self.stage, Stage::Waiting(_)),
             status,
             detail,
@@ -355,7 +363,7 @@ impl Ledger {
             scope: self.grant.as_ref().map_or(Scope::default(), |g| g.scope),
             delivery: history
                 .first()
-                .map(|item| format!("最近交付 · {}", item.detail))
+                .map(|item| format!("最近一次上报内容 · {}", item.detail))
                 .unwrap_or_default(),
             history,
         }
@@ -435,21 +443,23 @@ impl Receipt {
 
     fn delivery(&self) -> String {
         let mut fields = vec!["状态"];
-        if self.included.title {
-            fields.push("标题和程序名");
+        match self.included.app {
+            AppMode::Off => (),
+            AppMode::Name => fields.push("程序名"),
+            AppMode::WithTitle => fields.push("标题和程序名"),
         }
         if self.included.screen {
-            fields.push("保护图");
+            fields.push("截图");
         }
         let mut details = fields.join("、");
-        match (self.included.title_reason, self.included.screen_reason) {
+        match (self.included.app_reason, self.included.screen_reason) {
             (Some(t), Some(s)) if t == s => details.push_str(&format!(" · {t}")),
-            (title, screen) => {
-                if let Some(reason) = title {
-                    details.push_str(&format!(" · 标题跳过（{reason}）"));
+            (app, screen) => {
+                if let Some(reason) = app {
+                    details.push_str(&format!(" · 应用跳过（{reason}）"));
                 }
                 if let Some(reason) = screen {
-                    details.push_str(&format!(" · 保护图跳过（{reason}）"));
+                    details.push_str(&format!(" · 截图跳过（{reason}）"));
                 }
             }
         }

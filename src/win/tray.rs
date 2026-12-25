@@ -36,9 +36,9 @@ impl Tray {
             ..Default::default()
         };
         let tip = wide(if DEMO.get() {
-            "Neko Status · 演示，未分享"
+            "Neko Status · 演示，未上报"
         } else {
-            "Neko Status · 仅本机，未分享"
+            "Neko Status · 仅本机，未上报"
         });
         data.szTip[..tip.len()].copy_from_slice(&tip);
         let mut tray = Self {
@@ -60,9 +60,9 @@ impl Tray {
                     MF_GRAYED,
                     0,
                     if DEMO.get() {
-                        w!("演示 · 未分享")
+                        w!("演示 · 未上报")
                     } else {
-                        w!("仅本机 · 未分享")
+                        w!("仅本机 · 未上报")
                     },
                 ) != 0
                     && AppendMenuW(menu, MF_STRING, OPEN, w!("打开 Neko")) != 0
@@ -90,12 +90,12 @@ impl Tray {
         }
         let (label, tip) = match scope {
             Some(name) => (
-                wide(&format!("分享中 · {name}")),
+                wide(&format!("上报中 · {name}")),
                 wide(&format!("Neko · {name}，右键暂停")),
             ),
             None => (
-                wide("仅本机 · 未分享"),
-                wide("Neko Status · 仅本机，未分享"),
+                wide("仅本机 · 未上报"),
+                wide("Neko Status · 仅本机，未上报"),
             ),
         };
         if tip.len() > self.data.szTip.len() {
@@ -118,7 +118,7 @@ impl Tray {
                             2,
                             MF_BYPOSITION | MF_STRING,
                             PAUSE,
-                            w!("立即暂停分享"),
+                            w!("立即暂停上报"),
                         ) != 0
                     }
                     (Some(_), None) => DeleteMenu(self.menu, PAUSE as u32, MF_BYCOMMAND) != 0,
@@ -256,16 +256,18 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
         tray.menu = CreatePopupMenu();
         assert!(!tray.menu.is_null());
         assert_ne!(
-            AppendMenuW(tray.menu, MF_GRAYED, 0, w!("仅本机 · 未分享")),
+            AppendMenuW(tray.menu, MF_GRAYED, 0, w!("仅本机 · 未上报")),
             0
         );
         assert_ne!(AppendMenuW(tray.menu, MF_STRING, OPEN, w!("打开 Neko")), 0);
         for scope in [
-            Some("状态、标题与保护图"),
-            Some("状态与保护图"),
+            Some("状态、应用、标题与截图"),
+            Some("状态、应用名与截图"),
+            Some("状态与截图"),
             Some("仅设备状态"),
             None,
-            Some("状态与标题"),
+            Some("状态、应用与标题"),
+            Some("状态与应用名"),
             None,
         ] {
             assert!(tray.set_scope(scope));
@@ -273,7 +275,7 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
             let mut text = [0u16; 128];
             let len = GetMenuStringW(tray.menu, 0, text.as_mut_ptr(), 128, MF_BYPOSITION);
             assert!(len > 0);
-            let expected = scope.unwrap_or("未分享");
+            let expected = scope.unwrap_or("未上报");
             assert!(String::from_utf16_lossy(&text[..len as usize]).contains(expected));
             assert!(String::from_utf16_lossy(&tray.data.szTip).contains(expected));
             assert_eq!(

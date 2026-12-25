@@ -44,6 +44,7 @@ pub(super) fn check_origin(target: &str) -> Result<(), Error> {
 }
 
 pub(super) enum Request<'a> {
+    Health,
     Login {
         username: &'a str,
         password: &'a str,
@@ -78,7 +79,7 @@ fn post<const N: usize>(
 }
 
 fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error> {
-    // Borrow the credentials and caption directly. No intermediate Value tree
+    // Borrow the credentials and authorized app fields directly. No intermediate Value tree
     // or raw pixel/path input, and the two body buffers keep their wiping owners.
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -91,14 +92,15 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
         app_name: &'a str,
         package_name: &'a str,
         status: &'a str,
-        battery_level: u8,
-        is_charging: bool,
-        screen_status: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        battery_level: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        is_charging: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        screen_status: Option<&'a str>,
     }
 
-    let (app_name, package_name) = extra.caption.as_ref().map_or(("隐身模式", ""), |caption| {
-        (caption.title.as_str(), caption.name.as_str())
-    });
+    let (app_name, package_name) = extra.app_fields();
     // V2 resolves the key from data. Never echo the validation fingerprint:
     // a concurrent binding change could otherwise trigger a destructive rebind.
     let data = Data {
@@ -112,7 +114,7 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
         status: if basic.away { "away" } else { "online" },
         battery_level: basic.battery,
         is_charging: basic.charging,
-        screen_status: "on",
+        screen_status: basic.screen,
     };
     // Reserve for the bounded, escaped fields to avoid reallocating mid-write.
     let mut json = Zeroizing::new(Vec::with_capacity(8 * 1024));
@@ -131,6 +133,7 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
 impl Request<'_> {
     fn build(self, client: &Client, target: &str) -> Result<RequestBuilder, Error> {
         let request = match self {
+            Self::Health => client.get(format!("{target}/api/health/ready")),
             Self::Login { username, password } => post(
                 client.post(format!("{target}/api/auth/login")),
                 [
@@ -222,6 +225,7 @@ impl Request<'_> {
                 .timeout(wait)
                 .build()
                 .map_err(|_| Error::Network)?;
+            let health = matches!(self, Self::Health);
             let request = self
                 .build(&client, target)?
                 .build()
@@ -234,7 +238,7 @@ impl Request<'_> {
                 }
                 active(stop)?;
                 let response = client.execute(request).await.map_err(|_| Error::Network)?;
-                read(response, &url).await
+                read(response, &url, health).await
             });
             // Poll the SAME future across cancellation checks. Dropping it on
             // cancellation abandons the response, not any bytes already sent.
@@ -265,7 +269,7 @@ fn retry_after(value: &str, now: SystemTime) -> Option<u64> {
     (seconds > 0).then_some(seconds.min(86_400))
 }
 
-async fn read(mut response: reqwest::Response, url: &Url) -> Result<Reply, Error> {
+async fn read(mut response: reqwest::Response, url: &Url, health: bool) -> Result<Reply, Error> {
     let status = response.status().as_u16();
     if response.url() != url || (300..400).contains(&status) {
         return Err(Error::Unconfirmed);
@@ -284,6 +288,9 @@ async fn read(mut response: reqwest::Response, url: &Url) -> Result<Reply, Error
         } else {
             Error::Unavailable(wait.unwrap_or(0))
         });
+    }
+    if health && status != 200 {
+        return Err(Error::Unconfirmed);
     }
     let media = headers
         .get(CONTENT_TYPE)
@@ -330,6 +337,31 @@ async fn read(mut response: reqwest::Response, url: &Url) -> Result<Reply, Error
 pub(super) struct Reply {
     fields: Value,
     pub(super) image: ImageStatus,
+    pub(super) ready: bool,
+}
+
+// server-import 1d1303e reports readiness only when its database is ready.
+// Check the nested objects before conversion to Value loses duplicate keys.
+// Serde also accepts positional arrays for structs, hence both object checks.
+fn readiness(raw: &RawValue) -> bool {
+    #[derive(Deserialize)]
+    struct Data<'a> {
+        status: String,
+        #[serde(borrow)]
+        dependencies: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    struct Dependencies {
+        database: String,
+    }
+    let Ok(data) = serde_json::from_str::<Data>(raw.get()) else {
+        return false;
+    };
+    raw.get().starts_with('{')
+        && data.status == "ready"
+        && data.dependencies.get().starts_with('{')
+        && serde_json::from_str::<Dependencies>(data.dependencies.get())
+            .is_ok_and(|deps| deps.database == "ready")
 }
 
 // With serde_json's raw_value feature, Value can interpret a reserved object
@@ -411,11 +443,16 @@ impl<'de> Deserialize<'de> for Reply {
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Reply, A::Error> {
                 let mut fields = Map::new();
                 let mut image = ImageStatus::Unknown;
+                let mut ready = false;
                 while let Some(key) = map.next_key::<String>()? {
                     // A repeated takeover.occurred must not mask a conflict.
                     let value = if key == "takeover" {
                         map.next_value::<Option<Reply>>()?
                             .map_or(Value::Null, |mut nested| nested.fields.take())
+                    } else if key == "data" {
+                        ready = readiness(map.next_value::<&RawValue>()?);
+                        // Keep the key, never expose other service metadata.
+                        Value::Null
                     } else if key == "screenshot" {
                         image = image_result(map.next_value::<&RawValue>()?);
                         // Retain the key for duplicate detection, not the path or error.
@@ -430,6 +467,7 @@ impl<'de> Deserialize<'de> for Reply {
                 Ok(Reply {
                     fields: Value::Object(fields),
                     image,
+                    ready,
                 })
             }
         }

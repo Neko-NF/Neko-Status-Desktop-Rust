@@ -23,7 +23,7 @@ impl Form {
         } else if profile.rules_pending() {
             "名单保存失败 · 请核对".into()
         } else {
-            format!("本机排除项 · {} 个", profile.rules.len())
+            format!("已排除 {} 个应用", profile.rules.len())
         }
     }
 }
@@ -178,7 +178,7 @@ impl Desktop {
                     .child(bold("前台程序排除名单", 17., p.text)),
             )
             .child(text(
-                "前台命中时跳过应用、标题和保护图。后台窗口仍可能出现在色块中。",
+                "前台命中时跳过应用、标题和截图。后台窗口仍可能出现在色块中。",
                 14.,
                 p.quiet,
             ))
@@ -186,9 +186,9 @@ impl Desktop {
                 if self.host.borrow().preview() {
                     "演示仅在当前窗口生效，请使用示例文件名。"
                 } else if consent {
-                    "确认名单只更新草稿，开始分享可选内容时才保存。"
+                    "确认名单只更新草稿，开始上报可选内容时才保存。"
                 } else {
-                    "保存在本机，设置不会开启分享。"
+                    "保存在本机，设置不会开启上报。"
                 },
                 13.,
                 p.quiet,

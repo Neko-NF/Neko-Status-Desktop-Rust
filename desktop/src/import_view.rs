@@ -469,7 +469,7 @@ impl Desktop {
                             Source::Sample => "已应用示例，仅影响当前演示窗口。",
                             Source::RevertSample => "已还原示例设置，仅影响当前演示窗口。",
                             Source::Revert => "已还原导入前设置。配对与授权未改变。",
-                            Source::File(_) => "设置已导入。旧文件未改动，分享仍需单独授权。",
+                            Source::File(_) => "设置已导入。旧文件未改动，上报仍需单独授权。",
                         }
                     }
                     Err(message) => message,

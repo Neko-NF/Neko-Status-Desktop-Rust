@@ -124,7 +124,7 @@ impl Source for Fixture {
 
 fn both<'a>() -> Scope<'a> {
     Scope {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
         retry: false,
         rules: &[],
@@ -132,7 +132,7 @@ fn both<'a>() -> Scope<'a> {
 }
 
 fn blocked(items: Collection, why: Omitted) {
-    assert!(items.title.err() == Some(why));
+    assert!(items.app.err() == Some(why));
     assert!(items.screen.err() == Some(why));
 }
 
@@ -142,7 +142,7 @@ fn no_foreground_without_authorization_or_reliable_desktop() {
     assert!(collect_from(both(), &fixture, || false).is_err());
     blocked(
         fixture.run(Scope {
-            title: false,
+            app: AppMode::Off,
             screen: false,
             ..both()
         }),
@@ -180,11 +180,11 @@ fn excluded_or_untrusted_identity_never_reads_caption_or_screen() {
         Omitted::Excluded,
     );
     let blocked_screen = fixture.run(Scope {
-        title: false,
+        app: AppMode::Off,
         rules: &["σ.exe".into()],
         ..both()
     });
-    assert!(blocked_screen.title.err() == Some(Omitted::Off));
+    assert!(blocked_screen.app.err() == Some(Omitted::Off));
     assert!(blocked_screen.screen.err() == Some(Omitted::Excluded));
     for path in [
         "Editor.exe",
@@ -222,10 +222,10 @@ fn excluded_or_untrusted_identity_never_reads_caption_or_screen() {
 fn each_scope_only_observes_its_authorized_content() {
     let picture = Fixture::default();
     let items = picture.run(Scope {
-        title: false,
+        app: AppMode::Off,
         ..both()
     });
-    assert!(items.title.err() == Some(Omitted::Off));
+    assert!(items.app.err() == Some(Omitted::Off));
     assert_eq!(
         (
             picture.seen(Length),
@@ -251,8 +251,8 @@ fn each_scope_only_observes_its_authorized_content() {
         ..both()
     });
     assert!(items.screen.err() == Some(Omitted::Off));
-    let caption = items.title.unwrap_or_else(|_| panic!("missing caption"));
-    assert!(caption.name.as_str() == "Editor.exe" && caption.title.as_str() == "夜航📝");
+    let caption = items.app.unwrap_or_else(|_| panic!("missing caption"));
+    assert!(caption.name.as_str() == "Editor.exe" && caption.title.unwrap().as_str() == "夜航📝");
     assert_eq!(text.seen(Prepare), 0);
 }
 
@@ -270,7 +270,7 @@ fn unreadable_is_distinct_from_an_empty_or_unshareable_caption() {
         let fixture = Fixture::default();
         fixture.title.set(title);
         let items = fixture.run(both());
-        assert!(items.title.err() == Some(Omitted::NoCaption) && items.screen.is_ok());
+        assert!(items.app.err() == Some(Omitted::NoCaption) && items.screen.is_ok());
     }
     let fixture = Fixture {
         truncated: true,
@@ -290,7 +290,7 @@ fn utf16_limit_counts_surrogates_and_does_not_read_an_oversized_caption() {
     let fixture = Fixture::default();
     fixture.title.set(&OVERSIZE);
     let items = fixture.run(both());
-    assert!(items.title.err() == Some(Omitted::NoCaption) && items.screen.is_ok());
+    assert!(items.app.err() == Some(Omitted::NoCaption) && items.screen.is_ok());
     assert_eq!((fixture.seen(Length), fixture.seen(Step::Text)), (2, 0));
 }
 
@@ -331,7 +331,7 @@ fn image_failure_preserves_caption_only_after_rechecking_stable_context() {
         ..Default::default()
     };
     let items = stable.run(both());
-    assert!(items.title.is_ok() && items.screen.err() == Some(Omitted::Unavailable));
+    assert!(items.app.is_ok() && items.screen.err() == Some(Omitted::Unavailable));
     assert_eq!((stable.seen(Path), stable.seen(Step::Text)), (2, 2));
 
     let renamed = Fixture {
@@ -369,7 +369,7 @@ fn image_failure_preserves_caption_only_after_rechecking_stable_context() {
 fn revocation_after_any_single_observation_prevents_the_next() {
     let full = Fixture::default();
     let items = full.run(both());
-    assert!(items.title.is_ok() && items.screen.is_ok());
+    assert!(items.app.is_ok() && items.screen.is_ok());
     let count = full.events.borrow().len();
     for cut in 0..=count {
         let s = Fixture::default();
@@ -392,7 +392,73 @@ fn a_lock_during_title_only_read_discards_the_caption() {
         screen: false,
         ..both()
     });
-    assert!(items.title.err() == Some(Omitted::Locked));
+    assert!(items.app.err() == Some(Omitted::Locked));
     assert!(items.screen.err() == Some(Omitted::Off));
     assert_eq!(fixture.seen(Prepare), 0);
+}
+
+#[test]
+fn name_only_rechecks_process_and_never_queries_caption_length_or_text() {
+    for screen in [false, true] {
+        let fixture = Fixture::default();
+        let scope = || Scope {
+            app: AppMode::Name,
+            screen,
+            ..both()
+        };
+        let items = fixture.run(scope());
+        let (attached, included) = crate::privacy::attachment::from_observation(items);
+        assert_eq!(included.app, AppMode::Name);
+        assert_eq!(included.screen, screen);
+        assert_eq!(attached.app_fields(), ("Editor.exe", "Editor.exe"));
+        assert_eq!(attached.screen.is_some(), screen);
+        assert_eq!(
+            (fixture.seen(Path), fixture.seen(Copy)),
+            (2, usize::from(screen))
+        );
+        assert_eq!((fixture.seen(Length), fixture.seen(Step::Text)), (0, 0));
+
+        let renamed = Fixture {
+            change: |s, step| {
+                if step == Path && s.seen(Path) == 2 {
+                    s.path.set(r"C:\Samples\Other.exe");
+                }
+            },
+            ..Default::default()
+        };
+        let items = renamed.run(scope());
+        let (extra, sent) = crate::privacy::attachment::from_observation(items);
+        assert_eq!(sent.app, AppMode::Off);
+        assert_eq!(sent.app_reason, Some("采集条件不足"));
+        assert_eq!(extra.app_fields(), ("隐身模式", ""));
+        assert!(extra.screen.is_none());
+        assert_eq!((renamed.seen(Length), renamed.seen(Step::Text)), (0, 0));
+
+        let count = fixture.events.borrow().len();
+        for cut in 0..=count {
+            let s = Fixture::default();
+            assert!(collect_from(scope(), &s, || s.events.borrow().len() < cut).is_err());
+            assert_eq!(s.events.borrow().len(), cut);
+        }
+    }
+}
+
+#[test]
+fn excluded_name_only_short_circuits_before_any_caption_or_image() {
+    let fixture = Fixture::default();
+    let items = fixture.run(Scope {
+        app: AppMode::Name,
+        rules: &["editor.EXE".into()],
+        ..both()
+    });
+    blocked(items, Omitted::Excluded);
+    assert_eq!(fixture.seen(Path), 1);
+    assert_eq!(
+        (
+            fixture.seen(Length),
+            fixture.seen(Step::Text),
+            fixture.seen(Prepare)
+        ),
+        (0, 0, 0)
+    );
 }

@@ -94,6 +94,9 @@
 
 - 两个版本字段均使用实际客户端版本。只有标题获准且可用时，`appName` 才换成窗口标题，`packageName` 换成程序文件名。CPU、内存、完整路径、排除名单、图标及原始截图不在请求内。
 - 锁屏或系统空闲至少 300 秒等情形发送 `away`，其余发送 `online`。此版本的 `screenStatus` 固定为 `on`，`isCharging` 来自接入外部电源的读数。电量或电源缺失时，协议兼容值分别为 0、false，本地仍保留缺测。
+
+以上为旧客户端的取值。Rust 的 [power_status](../desktop/src/power_status.rs) 按 [SYSTEM_POWER_STATUS](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-system_power_status) 的充电位与[会话显示事件](https://learn.microsoft.com/en-us/windows/win32/power/power-setting-guids)上报，变暗仍属开屏。未知、无电池或未收到本轮通知时省略相应字段。空闲检测失败时不伪造在线。仅应用授权下 appName 与 packageName 都是可执行文件名，不查询标题或长度。测试连接只读 GET /api/health/ready，不带账号、设备或报告。
+
 - 只有保护图通过全部判断时才附加 `screenshot`，文件名 `screenshot.png`，类型 `image/png`。无图时直接省略该部分。服务器支持的其他图像尺寸、图标字段 `file` 和已有图 URL 均不属于此次授权。
 
 ## 如何解释结果

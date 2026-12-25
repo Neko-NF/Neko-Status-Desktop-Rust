@@ -1,4 +1,5 @@
 use super::*;
+use crate::privacy::AppMode;
 
 fn synthetic() -> Grant {
     Grant {
@@ -293,6 +294,98 @@ fn confirmed_session_exits_once_under_the_same_runtime_identity() {
 }
 
 #[test]
+fn tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant() {
+    use crate::protocol::tests::{Fixture, answer};
+    use std::process::Command;
+
+    // Shutdown is irreversible. Keep its process-wide gate isolated from the
+    // other tests, rather than add a reset switch to the application.
+    const CHILD: &str = "NEKO_TEST_TRAY_EXIT";
+    let Ok(case) = std::env::var(CHILD) else {
+        for case in ["active", "interrupted", "unrelated", "paused"] {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "sharing::tests::tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant"])
+                .env(CHILD, case)
+                .status().unwrap();
+            assert!(status.success(), "{case}");
+        }
+        return;
+    };
+
+    let fixture = Fixture::new();
+    let mut grant = synthetic();
+    grant.origin = fixture.target();
+    let blocked = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    blocked.set_nonblocking(true).unwrap();
+    if case != "active" {
+        grant.origin = format!("http://{}", blocked.local_addr().unwrap());
+    }
+    let (started, syncing) = mpsc::sync_channel(1);
+    let release = Arc::new(std::sync::Barrier::new(2));
+    if case == "interrupted" {
+        let worker = release.clone();
+        grant.read_profile = Arc::new(move || {
+            started.send(()).unwrap();
+            worker.wait();
+            Some(Profile::default())
+        });
+    }
+    let grant = Arc::new(grant);
+    let mut state = Ledger::default();
+    assert!(state.begin(grant.clone()));
+    state.dispatch(Inclusion::default());
+    *TRAY.lock().unwrap() = Arc::downgrade(&grant);
+    assert!(guard::watch(&grant.stop, grant.epoch));
+    let other = Arc::new(AtomicBool::new(false));
+    if case == "paused" {
+        state.pause();
+    } else if case == "unrelated" {
+        assert!(guard::watch(&other, grant.epoch));
+    }
+
+    // No UI receiver has run yet.
+    let wait = begin_tray_exit();
+    assert!(guard::closing());
+    assert!(grant.stop.load(Ordering::Acquire));
+    assert!(!state.active());
+    assert!(state.snapshot().receipt.contains("结果未知"));
+    assert!(!guard::watch(&other, grant.epoch));
+    assert!(begin_tray_exit().is_none());
+    match case.as_str() {
+        "active" => {
+            let (stream, event) =
+                fixture.receive("POST /api/v2/status/lifecycle", Some("Bearer fixture-key"));
+            assert_eq!(event["source"], "tray");
+            answer(
+                stream,
+                200,
+                "",
+                &serde_json::json!({"success":true, "eventId":event["eventId"]}).to_string(),
+            );
+            wait.unwrap().finish();
+        }
+        "interrupted" => {
+            syncing.recv_timeout(EXIT_WAIT).unwrap();
+            guard::interrupt();
+            let wait = wait.unwrap();
+            assert!(wait.stop.load(Ordering::Acquire));
+            release.wait();
+            wait.finish();
+        }
+        "unrelated" | "paused" => {
+            assert!(wait.is_none());
+            assert_eq!(other.load(Ordering::Acquire), case == "unrelated");
+        }
+        _ => unreachable!(),
+    }
+    assert!(
+        blocked
+            .accept()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
 fn short_retry_after_cannot_shorten_the_effective_wait_on_reauthorization() {
     let mut state = Ledger::default();
     assert!(state.begin(Arc::new(synthetic())));
@@ -306,7 +399,7 @@ fn short_retry_after_cannot_shorten_the_effective_wait_on_reauthorization() {
 fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
     let mut state = Ledger::default();
     let both = Scope {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
     };
     let original = Arc::new(Grant {
@@ -316,37 +409,37 @@ fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
     let id = original.id;
     assert!(state.begin(original.clone()));
     state.dispatch(Inclusion {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
         ..Default::default()
     });
-    assert!(state.narrow(uuid::Uuid::new_v4(), both).is_none());
-    let remove_title = Scope {
-        title: true,
-        screen: false,
-    };
-    let first = state.narrow(id, remove_title).unwrap();
+    assert!(
+        state
+            .narrow(uuid::Uuid::new_v4(), Withdrawal::App)
+            .is_none()
+    );
+    let title_off = state.narrow(id, Withdrawal::Title).unwrap();
+    assert_eq!(title_off.scope.app, AppMode::Name);
+    assert!(title_off.scope.screen);
+    assert_eq!(title_off.start, original.start);
+    assert!(original.stop.load(Ordering::Acquire));
+    assert!(state.narrow(id, Withdrawal::Title).is_none());
+    let first = state.narrow(id, Withdrawal::App).unwrap();
+    assert!(!state.current(&title_off));
+    assert!(state.narrow(id, Withdrawal::Title).is_none());
     assert!(!state.current(&original));
     assert!(original.stop.load(Ordering::Acquire));
     assert_eq!(
         state.snapshot().scope,
         Scope {
-            title: false,
+            app: AppMode::Off,
             screen: true
         }
     );
     assert!(state.snapshot().receipt.contains("结果未知"));
     assert!(state.snapshot().delivery.contains("图像结果未知"));
-    assert!(state.narrow(id, remove_title).is_none());
-    let second = state
-        .narrow(
-            id,
-            Scope {
-                title: false,
-                screen: true,
-            },
-        )
-        .unwrap();
+    assert!(state.narrow(id, Withdrawal::App).is_none());
+    let second = state.narrow(id, Withdrawal::Screen).unwrap();
     assert!(!state.current(&first));
     assert_eq!(second.start, original.start);
     assert_eq!(second.wall, original.wall);
@@ -359,7 +452,7 @@ fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
         scope: both,
         ..synthetic()
     })));
-    assert!(state.narrow(id, both).is_none());
+    assert!(state.narrow(id, Withdrawal::App).is_none());
     assert_eq!(state.snapshot().scope, both);
 }
 
@@ -367,7 +460,7 @@ fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
 fn retry_survives_pause_and_image_failure_does_not_retry_a_confirmed_status() {
     let mut state = Ledger::default();
     let both = Scope {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
     };
     assert!(state.begin(Arc::new(Grant {
@@ -382,13 +475,13 @@ fn retry_survives_pause_and_image_failure_does_not_retry_a_confirmed_status() {
     })));
     assert!(state.retrying());
     let (_, sent) = privacy::collect(both, state.retrying(), &[], || true).unwrap();
-    assert!(!sent.title && !sent.screen);
+    assert!(sent.app == AppMode::Off && !sent.screen);
     state.dispatch(sent);
     state.finish(Ok(ImageStatus::None));
     assert!(!state.retrying());
     assert!(state.snapshot().delivery.contains("重连首轮"));
     state.dispatch(Inclusion {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
         ..Default::default()
     });
@@ -422,7 +515,7 @@ fn withdrawal_preserves_short_retry_and_long_origin_limit() {
     for seconds in [0, 600] {
         let mut state = Ledger::default();
         let both = Scope {
-            title: true,
+            app: AppMode::WithTitle,
             screen: true,
         };
         let grant = Arc::new(Grant {
@@ -438,7 +531,7 @@ fn withdrawal_preserves_short_retry_and_long_origin_limit() {
             Error::Limited(seconds)
         }));
         let before = state.wait();
-        state.narrow(grant.id, both).unwrap();
+        state.narrow(grant.id, Withdrawal::App).unwrap();
         let after = state.wait();
         assert!(after <= before && !after.is_zero());
         if seconds != 0 {
@@ -458,7 +551,7 @@ fn a_missing_caption_cannot_hide_a_failed_screen_observation() {
     let mut state = Ledger::default();
     assert!(state.begin(Arc::new(synthetic())));
     state.dispatch(Inclusion {
-        title_reason: Some("没有可用标题"),
+        app_reason: Some("没有可用标题"),
         screen_reason: Some("采集条件不足"),
         ..Default::default()
     });
@@ -474,7 +567,7 @@ fn manual_retry_revalidates_then_sends_base_only_and_respects_a_new_limit() {
     let grant = Arc::new(Grant {
         origin: fixture.target(),
         scope: Scope {
-            title: true,
+            app: AppMode::WithTitle,
             screen: true,
         },
         ..synthetic()
@@ -556,7 +649,7 @@ fn history_is_newest_first_bounded_and_cleared_with_the_device() {
     assert!(ledger.begin(Arc::new(synthetic())));
     for _ in 0..12 {
         ledger.dispatch(Inclusion {
-            title: true,
+            app: AppMode::WithTitle,
             screen: true,
             ..Default::default()
         });
@@ -569,7 +662,7 @@ fn history_is_newest_first_bounded_and_cleared_with_the_device() {
     assert!(pending.history[0].heading.contains("待确认"));
     assert_eq!(
         pending.delivery,
-        format!("最近交付 · {}", pending.history[0].detail)
+        format!("最近一次上报内容 · {}", pending.history[0].detail)
     );
     assert!(pending.history[11].heading.starts_with("#2 · "));
     assert!(
@@ -583,4 +676,35 @@ fn history_is_newest_first_bounded_and_cleared_with_the_device() {
     assert!(!paused.history[0].heading.contains("已确认"));
     ledger.clear();
     assert!(ledger.snapshot().history.is_empty());
+}
+
+#[test]
+fn name_only_survives_image_withdrawal_and_history_does_not_change_with_grants() {
+    let mut state = Ledger::default();
+    let original = Arc::new(Grant {
+        scope: Scope {
+            app: AppMode::Name,
+            screen: true,
+        },
+        ..synthetic()
+    });
+    let id = original.id;
+    assert!(state.begin(original.clone()));
+    let name_only = state.narrow(id, Withdrawal::Screen).unwrap();
+    assert_eq!(name_only.scope.label(), "状态与应用名");
+    assert_eq!(name_only.scope.app, AppMode::Name);
+    assert!(!state.current(&original));
+    state.dispatch(Inclusion {
+        app: AppMode::Name,
+        ..Default::default()
+    });
+    state.finish(Ok(ImageStatus::None));
+    assert_eq!(state.snapshot().history[0].detail, "状态、程序名");
+    let base = state.narrow(id, Withdrawal::App).unwrap();
+    assert!(!state.current(&name_only));
+    assert_eq!(base.scope, Scope::default());
+    assert_eq!(state.snapshot().history[0].detail, "状态、程序名");
+    state.pause();
+    assert!(!state.current(&base));
+    assert!(!state.snapshot().active);
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::privacy::AppMode;
 fn pair(target: &str, credentials: Credentials, stop: &AtomicBool) -> Result<String, Error> {
     super::pair(target, credentials, stop, || true)
 }
@@ -137,6 +138,15 @@ impl Fixture {
         let mut boundary = None;
         for line in lines.take_while(|line| !line.is_empty()) {
             let (name, value) = line.split_once(": ").unwrap();
+            if path == "GET /api/health/ready" {
+                match name.to_ascii_lowercase().as_str() {
+                    "host" => assert_eq!(value, self.0.local_addr().unwrap().to_string()),
+                    "accept" => assert_eq!(value, "application/json"),
+                    "cache-control" => assert_eq!(value, "no-store"),
+                    "content-length" => assert_eq!(value, "0"),
+                    _ => panic!("unexpected header on anonymous readiness check"),
+                }
+            }
             match name.to_ascii_lowercase().as_str() {
                 "content-length" => length = value.parse().unwrap(),
                 "authorization" => bearer = Some(value.to_owned()),
@@ -199,6 +209,96 @@ fn account() -> Credentials {
         username: "Fixture".into(),
         password: "synthetic".into(),
     }
+}
+
+#[test]
+fn readiness_is_one_anonymous_get_and_never_accepts_an_ambiguous_reply() {
+    let ready = r#"{"success":true,"data":{"status":"ready","dependencies":{"database":"ready"},"features":{"activity":"disabled"}}}"#;
+    let unknown = Err(Error::Unconfirmed);
+    for (status, fields, body, expected) in [
+        (200, "", ready, Ok(())),
+        (202, "", ready, unknown),
+        (307, "Location: /elsewhere\r\n", ready, unknown),
+        (404, "", ready, unknown),
+        (429, "Retry-After: 17\r\n", "", Err(Error::Limited(17))),
+        (503, "Retry-After: 5\r\n", "", Err(Error::Unavailable(5))),
+        (200, "Content-Length: 98305\r\n", ready, unknown),
+        (200, "", "<html>ok</html>", unknown),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"alive"}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"ready"}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"ok":false,"data":{"status":"ready","dependencies":{"database":"ready"}}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"busy","status":"ready","dependencies":{"database":"ready"}}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"ready","dependencies":{"database":"down","datab\u0061se":"ready"}}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"ready","dependencies":["ready"]}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":["ready",{"database":"ready"}]}"#,
+            unknown,
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || health(&target, &AtomicBool::new(false)));
+        let (stream, sent) = fixture.receive("GET /api/health/ready", None);
+        assert_eq!(sent, Value::Null);
+        answer(stream, status, fields, body);
+        assert_eq!(worker.join().unwrap(), expected);
+        assert!(fixture.0.accept().is_err());
+    }
+}
+
+#[test]
+fn readiness_cancels_without_fallback_or_new_requests() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let stop = AtomicBool::new(false);
+    assert_eq!(
+        health(&format!("{target}/extra"), &stop),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        health(&target, &AtomicBool::new(true)),
+        Err(Error::Cancelled)
+    );
+    assert!(fixture.0.accept().is_err());
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| health(&target, &stop));
+        let (_pending, _) = fixture.receive("GET /api/health/ready", None);
+        stop.store(true, Ordering::Release);
+        assert_eq!(worker.join().unwrap(), Err(Error::Cancelled));
+        assert!(fixture.0.accept().is_err());
+    });
 }
 
 #[test]
@@ -301,11 +401,45 @@ fn cancel_while_waiting_drops_the_request_and_prevents_exchange() {
     });
 }
 
+#[test]
+fn never_report_an_unobserved_charge_or_screen_as_a_fact() {
+    for screen in [None, Some("off")] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || {
+            report(
+                &target,
+                "fixture-key",
+                Basic {
+                    away: false,
+                    battery: None,
+                    charging: None,
+                    screen,
+                },
+                Attachment::default(),
+                &AtomicBool::new(false),
+                || true,
+            )
+        });
+        let (stream, data) =
+            fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
+        assert!(data.get("batteryLevel").is_none());
+        assert!(data.get("isCharging").is_none());
+        assert_eq!(
+            data.get("screenStatus"),
+            screen.map(|_| json!("off")).as_ref()
+        );
+        answer(stream, 200, "", r#"{"success":true}"#);
+        assert_eq!(worker.join().unwrap(), Ok(ImageStatus::None));
+    }
+}
+
 fn basic() -> Basic {
     Basic {
         away: true,
-        battery: 27,
-        charging: false,
+        battery: Some(27),
+        charging: Some(false),
+        screen: Some("on"),
     }
 }
 
@@ -323,7 +457,7 @@ fn late_revocation_blocks_every_route_before_dispatch() {
             &target,
             "fixture",
             basic(),
-            Attachment::fixture(true, true),
+            Attachment::fixture(AppMode::WithTitle, true),
             &stop,
             || false
         ),
@@ -400,29 +534,46 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
 }
 
 #[test]
-fn title_and_protected_image_travel_independently_and_acknowledge_separately() {
-    for (title, screen, reply, expected) in [
+fn app_mode_and_protected_image_travel_independently_and_acknowledge_separately() {
+    for (app, screen, reply, expected) in [
         (
+            AppMode::Name,
+            false,
+            r#"{"success":true}"#,
+            Ok(ImageStatus::None),
+        ),
+        (
+            AppMode::Name,
             true,
+            r#"{"success":true,"screenshot":{"uploaded":true}}"#,
+            Ok(ImageStatus::Stored),
+        ),
+        (
+            AppMode::WithTitle,
             false,
             r#"{"success":true,"screenshot":{"uploaded":false}}"#,
             Ok(ImageStatus::None),
         ),
         (
-            false,
+            AppMode::Off,
             true,
             r#"{"success":true,"screenshot":{"uploaded":true,"error":"Database update failed"}}"#,
             Ok(ImageStatus::Failed),
         ),
         (
-            true,
+            AppMode::WithTitle,
             true,
             r#"{"success":true,"screenshot":{"uploaded":true,"error":null}}"#,
             Ok(ImageStatus::Stored),
         ),
-        (true, true, r#"{"success":true}"#, Ok(ImageStatus::Unknown)),
         (
+            AppMode::WithTitle,
             true,
+            r#"{"success":true}"#,
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            AppMode::WithTitle,
             true,
             r#"{"success":true,"screenshot":{"uploaded":true},"takeover":{"occurred":true}}"#,
             Err(Error::Conflict),
@@ -435,7 +586,7 @@ fn title_and_protected_image_travel_independently_and_acknowledge_separately() {
                 &target,
                 "fixture-key",
                 basic(),
-                Attachment::fixture(title, screen),
+                Attachment::fixture(app, screen),
                 &AtomicBool::new(false),
                 || true,
             )
@@ -445,14 +596,18 @@ fn title_and_protected_image_travel_independently_and_acknowledge_separately() {
         let expected_data = json!({
             "deviceKey":"fixture-key","deviceFingerprint":"","clientVersion":env!("CARGO_PKG_VERSION"),
             "appVersion":env!("CARGO_PKG_VERSION"),"runtimeSessionId":identity::instance(),
-            "appName": if title { "夜航计划.txt · 编辑器" } else { "隐身模式" },
-            "packageName": if title { "Editor.exe" } else { "" },
+            "appName": match app {
+                AppMode::Name => "Editor.exe",
+                AppMode::WithTitle => "夜航计划.txt · 编辑器",
+                AppMode::Off => "隐身模式",
+            },
+            "packageName": if app == AppMode::Off { "" } else { "Editor.exe" },
             "status":"away","batteryLevel":27,"isCharging":false,"screenStatus":"on",
         });
         assert!(data == expected_data);
         assert_eq!(image.is_some(), screen);
         if let Some(bytes) = image {
-            let protected = Attachment::fixture(false, true).screen.unwrap();
+            let protected = Attachment::fixture(AppMode::Off, true).screen.unwrap();
             assert!(bytes.as_slice() == protected.as_ref());
             let info = png::Decoder::new(std::io::Cursor::new(bytes))
                 .read_info()
@@ -549,6 +704,7 @@ fn isolated_server_import_round_trip() {
     let stop = AtomicBool::new(false);
     let password = std::env::var("NEKO_COMPAT_FIXTURE").expect("missing isolated fixture");
     assert!(password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit()));
+    health(target, &stop).expect("service and database ready");
     let key = zeroize::Zeroizing::new(
         pair(
             target,
@@ -564,12 +720,13 @@ fn isolated_server_import_round_trip() {
         pair(target, Credentials::Key(key.to_string()), &stop).expect("key pair"),
     );
     assert!(*key == *direct);
-    for (title, screen) in [
-        (false, false),
-        (true, false),
-        (true, true),
-        (false, true),
-        (false, false),
+    for (app, screen) in [
+        (AppMode::Off, false),
+        (AppMode::WithTitle, false),
+        (AppMode::WithTitle, true),
+        (AppMode::Off, true),
+        (AppMode::Off, false),
+        (AppMode::Name, false),
     ] {
         validate(target, &key, &stop, || true).expect("binding");
         let image = report(
@@ -577,10 +734,11 @@ fn isolated_server_import_round_trip() {
             &key,
             Basic {
                 away: false,
-                battery: 86,
-                charging: true,
+                battery: Some(86),
+                charging: Some(true),
+                screen: Some("on"),
             },
-            Attachment::fixture(title, screen),
+            Attachment::fixture(app, screen),
             &stop,
             || true,
         )

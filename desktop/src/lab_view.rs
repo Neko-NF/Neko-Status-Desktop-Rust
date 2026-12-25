@@ -92,7 +92,7 @@ impl Desktop {
             Status::Candidate => "已换取模拟密钥。请在 20 秒内核对来源并确认。离开将取消。",
             Status::Expired => "确认已过期。模拟密钥已丢弃，可以重新开始。",
             Status::Failed => "本机演练未能完成。未配对，可重试。",
-            Status::Paired => "已模拟配对，未分享。仅本次运行有效，退出后清除。",
+            Status::Paired => "已模拟配对，未上报。仅本次运行有效，退出后清除。",
         };
         let action = |id, label: &'static str| {
             self.button(id, label, false, cx)

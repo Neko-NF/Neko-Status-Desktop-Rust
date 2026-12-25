@@ -4,7 +4,7 @@ mod attachment;
 mod mosaic;
 #[cfg(any(windows, test))]
 mod native;
-pub(crate) use attachment::{Attachment, Inclusion, Scope, collect};
+pub(crate) use attachment::{AppMode, Attachment, Inclusion, Scope, Withdrawal, collect};
 pub(crate) use mosaic::Protected;
 pub mod preview;
 
@@ -19,7 +19,7 @@ pub const SCENES: [&str; 4] = ["编辑器", "便笺", "无标题", "未识别"];
 
 /// Only synthetic content can reach a preview, never a report or a grant.
 pub struct Preview {
-    pub title: &'static str,
+    pub app: &'static str,
     pub screen: &'static str,
     pub cells: Option<[[u32; 16]; 10]>,
 }
@@ -89,20 +89,24 @@ impl Skip {
 }
 
 struct Choice<'a, T> {
-    title: Result<&'a str, Skip>,
+    app: Result<&'a str, Skip>,
     screen: Result<T, Skip>,
 }
 
 fn choose<'a, T>(
-    name: Option<&str>,
+    name: Option<&'a str>,
     rules: &[String],
-    title: Option<impl FnOnce() -> Option<&'a str>>,
+    app: AppMode,
+    title: impl FnOnce() -> Option<&'a str>,
     screen: Option<impl FnOnce() -> Option<T>>,
 ) -> Choice<'a, T> {
-    let (read_title, read_screen) = (title.is_some(), screen.is_some());
     let block = |reason| Choice {
-        title: Err(if read_title { reason } else { Skip::Off }),
-        screen: Err(if read_screen { reason } else { Skip::Off }),
+        app: Err(if app != AppMode::Off {
+            reason
+        } else {
+            Skip::Off
+        }),
+        screen: Err(if screen.is_some() { reason } else { Skip::Off }),
     };
     let Some(name) = name.filter(|n| valid_rule(n) && valid_rules(rules)) else {
         return block(Skip::Unavailable);
@@ -112,9 +116,10 @@ fn choose<'a, T>(
         return block(Skip::Excluded);
     }
 
-    let caption = match title {
-        None => Err(Skip::Off),
-        Some(read) => match read() {
+    let app = match app {
+        AppMode::Off => Err(Skip::Off),
+        AppMode::Name => Ok(name),
+        AppMode::WithTitle => match title() {
             // An unreliable read invalidates both observations. An empty
             // but successfully read title does not revoke a separate image.
             None => return block(Skip::Unavailable),
@@ -123,7 +128,7 @@ fn choose<'a, T>(
         },
     };
     Choice {
-        title: caption,
+        app,
         screen: screen
             .ok_or(Skip::Off)
             .and_then(|capture| capture().ok_or(Skip::Unavailable)),
@@ -132,7 +137,7 @@ fn choose<'a, T>(
 
 fn evaluate(
     scene: usize,
-    title: bool,
+    app: AppMode,
     screen: bool,
     rules: &[String],
 ) -> Choice<'static, [[u32; 16]; 10]> {
@@ -145,7 +150,8 @@ fn evaluate(
     choose(
         name,
         rules,
-        title.then_some(|| Some(caption)),
+        app,
+        || Some(caption),
         screen.then_some(|| mosaic::synthetic(scene)),
     )
 }
@@ -153,7 +159,7 @@ fn evaluate(
 impl From<Choice<'static, [[u32; 16]; 10]>> for Preview {
     fn from(choice: Choice<'static, [[u32; 16]; 10]>) -> Self {
         Self {
-            title: choice.title.unwrap_or_else(Skip::label),
+            app: choice.app.unwrap_or_else(Skip::label),
             screen: choice
                 .screen
                 .map(|_| "16 × 10 色块")
@@ -166,7 +172,17 @@ impl From<Choice<'static, [[u32; 16]; 10]>> for Preview {
 // Keep the former independent-switch API for the original classifier tests.
 #[cfg(test)]
 fn trial(scene: usize, title: bool, screen: bool, rules: &[String]) -> Preview {
-    evaluate(scene, title, screen, rules).into()
+    evaluate(
+        scene,
+        if title {
+            AppMode::WithTitle
+        } else {
+            AppMode::Off
+        },
+        screen,
+        rules,
+    )
+    .into()
 }
 
 #[cfg(test)]

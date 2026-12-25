@@ -8,7 +8,7 @@ use crate::{
     conflict::{self, Conflict},
     desktop_guard as guard,
     preferences::Profile,
-    privacy::{self, Inclusion, Scope},
+    privacy::{self, Inclusion, Scope, Withdrawal},
     protocol::{self, Basic, Error, ImageStatus},
     vault::Vault,
 };
@@ -37,7 +37,9 @@ pub struct HistoryItem {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub has_session: bool,
     pub active: bool,
+    pub start_issue: Option<&'static str>,
     pub can_retry: bool,
     pub status: &'static str,
     pub detail: String,
@@ -53,7 +55,7 @@ pub struct Sharing {
     state: Arc<Mutex<Ledger>>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 static TRAY: Mutex<std::sync::Weak<Grant>> = Mutex::new(std::sync::Weak::new());
 
 #[cfg(windows)]
@@ -63,6 +65,28 @@ pub fn tray_scope() -> Option<&'static str> {
         .and_then(|g| g.upgrade())
         .filter(|g| g.live(&g.stop))
         .map(|g| g.scope.label())
+}
+
+/// Called on the shell thread, even when GPUI is rebuilding a window or is
+/// blocked on storage. No stale menu item or pairing probe can authorize exit.
+#[cfg(any(windows, test))]
+pub(crate) fn begin_tray_exit() -> Option<ExitWait> {
+    let started = Instant::now();
+    let grant = TRAY.lock().ok().and_then(|slot| slot.upgrade());
+    let exit = Arc::new(AtomicBool::new(false));
+    // Always close the gate, even when there was no grant at all.
+    let previous = guard::close_for_tray_exit(&exit);
+    let grant = grant?;
+    // A replaced watcher may no longer belong to this grant. Cancel both,
+    // but never infer permission to send anything from a stale tray entry.
+    grant.stop.store(true, Ordering::Release);
+    if let Some(worker) = grant.scheduler.get() {
+        worker.unpark();
+    }
+    if !previous.is_some_and(|token| Arc::ptr_eq(&token, &grant.stop)) {
+        return None;
+    }
+    ExitWait::begin(grant, true, exit, started)
 }
 
 struct Grant {
@@ -170,7 +194,7 @@ impl Sharing {
             || !matches!(minutes, 0 | 15 | 30 | 60)
             || protocol::origin(origin).as_deref() != Some(origin)
             || !protocol::valid_key(key)
-            || ((scope.title || scope.screen) && profile.rules_pending())
+            || (scope.any() && profile.rules_pending())
             || !profile.current()
         {
             return false;
@@ -205,7 +229,7 @@ impl Sharing {
         self.launch(grant)
     }
 
-    pub fn revoke(&mut self, id: uuid::Uuid, remove: Scope) -> bool {
+    pub fn revoke(&mut self, id: uuid::Uuid, remove: Withdrawal) -> bool {
         let Some(reduced) = lock(&self.state).narrow(id, remove) else {
             return false;
         };
@@ -267,22 +291,61 @@ impl Sharing {
         if !guard::watch(&stop, grant.epoch) {
             return;
         }
+        if let Some(wait) = ExitWait::begin(grant, tray, stop, started) {
+            wait.finish();
+        }
+    }
+}
+
+/// The shell may hand this bounded wait to GPUI. All credentials and the
+/// actual operation stay on the worker, and dropping the wait cancels it.
+pub(crate) struct ExitWait {
+    deadline: Instant,
+    stop: Arc<AtomicBool>,
+    done: mpsc::Receiver<()>,
+}
+
+impl ExitWait {
+    fn begin(
+        grant: Arc<Grant>,
+        tray: bool,
+        stop: Arc<AtomicBool>,
+        started: Instant,
+    ) -> Option<Self> {
         let budget = grant.remaining().unwrap_or(EXIT_WAIT).min(EXIT_WAIT);
+        let deadline = started + budget;
+        if !grant.live(&stop) || Instant::now() >= deadline {
+            return None;
+        }
         let (done, wait) = mpsc::sync_channel(1);
         let signal = stop.clone();
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name("status-exit".into())
             .spawn(move || {
-                if grant.live(&signal) && started.elapsed() < EXIT_WAIT {
+                if grant.live(&signal) && Instant::now() < deadline {
                     let _ = protocol::exit(&grant.origin, &grant.key, tray, &signal, || {
-                        grant.check(&signal).is_ok() && started.elapsed() < EXIT_WAIT
+                        grant.check(&signal).is_ok() && Instant::now() < deadline
                     });
                 }
                 let _ = done.send(());
-            });
-        let left = budget.saturating_sub(started.elapsed());
-        let _ = wait.recv_timeout(left);
-        stop.store(true, Ordering::Release);
+            })
+            .ok()?;
+        Some(Self {
+            deadline,
+            stop,
+            done: wait,
+        })
+    }
+
+    pub(crate) fn finish(self) {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        let _ = self.done.recv_timeout(left);
+    }
+}
+
+impl Drop for ExitWait {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
     }
 }
 
@@ -381,7 +444,7 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
             return Err(Error::Cancelled);
         }
         let retry = lock(state).retrying();
-        let base = basic();
+        let base = basic()?;
         let sampled = Instant::now();
         let (extra, sent) = privacy::collect(g.scope, retry, &g.rules, || lock(state).current(g))
             .ok_or(Error::Cancelled)?;
@@ -397,44 +460,43 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
 }
 
 #[cfg(all(windows, not(test)))]
-fn basic() -> Basic {
+fn basic() -> Result<Basic, Error> {
     use windows_sys::Win32::{
-        System::{
-            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
-            SystemInformation::GetTickCount,
-        },
+        System::SystemInformation::GetTickCount,
         UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
     };
     let mut input = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
     };
-    let mut power = SYSTEM_POWER_STATUS::default();
-    // SAFETY: both APIs write only their respective live, sized output structs.
-    // Both input tick counts use the same wrapping 32-bit millisecond clock.
-    let (away, valid) = unsafe {
-        (
-            GetLastInputInfo(&mut input) == 0
-                || GetTickCount().wrapping_sub(input.dwTime) >= 300_000,
-            GetSystemPowerStatus(&mut power) != 0,
-        )
+    // SAFETY: the API writes to the sized output. Both input tick counts
+    // use the same wrapping 32-bit millisecond clock.
+    let away = unsafe {
+        if GetLastInputInfo(&mut input) == 0 {
+            return Err(Error::Identity);
+        }
+        GetTickCount().wrapping_sub(input.dwTime) >= 300_000
     };
-    Basic {
+    let status = crate::power_status::read();
+    Ok(Basic {
         away,
-        battery: if valid && power.BatteryLifePercent <= 100 {
-            power.BatteryLifePercent
-        } else {
-            0
-        },
-        charging: valid && power.ACLineStatus == 1,
-    }
+        battery: status.battery,
+        charging: status.charging,
+        screen: status.screen,
+    })
 }
 
-#[cfg(any(test, not(windows)))]
-fn basic() -> Basic {
-    Basic {
+#[cfg(not(any(test, windows)))]
+fn basic() -> Result<Basic, Error> {
+    Err(Error::Identity)
+}
+
+#[cfg(test)]
+fn basic() -> Result<Basic, Error> {
+    Ok(Basic {
         away: false,
-        battery: 73,
-        charging: true,
-    }
+        battery: Some(73),
+        charging: Some(true),
+        screen: Some("on"),
+    })
 }

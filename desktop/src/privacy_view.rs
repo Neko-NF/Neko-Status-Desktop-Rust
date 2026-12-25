@@ -1,5 +1,8 @@
 use super::*;
-use crate::privacy::preview::{Condition, Item};
+use crate::privacy::{
+    AppMode,
+    preview::{Condition, Item},
+};
 use gpui_kit::component::Disableable;
 
 pub(super) struct Trial {
@@ -56,7 +59,7 @@ impl Desktop {
                 .child(Icon::Shield.draw(p.accent, 20.))
                 .child(bold(
                     if report.active {
-                        "本轮分享"
+                        "本次上报"
                     } else {
                         "仅本机"
                     },
@@ -67,7 +70,7 @@ impl Desktop {
         for (k, v) in [
             ("设备配对", self.pairing_text()),
             (
-                "允许分享",
+                "上报范围",
                 if report.active {
                     report.scope.label()
                 } else {
@@ -75,30 +78,28 @@ impl Desktop {
                 },
             ),
             (
-                "前台应用与标题",
-                if report.scope.title {
-                    if self.fixed.is_some() {
-                        "模拟允许"
-                    } else {
-                        "已允许"
-                    }
-                } else {
-                    "不采集"
+                "前台应用",
+                match (report.scope.app, self.fixed.is_some()) {
+                    (AppMode::Off, _) => "不上报",
+                    (AppMode::Name, false) => "仅程序名",
+                    (AppMode::Name, true) => "模拟 · 仅程序名",
+                    (AppMode::WithTitle, false) => "应用与窗口标题",
+                    (AppMode::WithTitle, true) => "模拟 · 应用与窗口标题",
                 },
             ),
             (
-                "主屏保护图",
+                "主屏截图",
                 if report.scope.screen {
                     if self.fixed.is_some() {
                         "模拟允许"
                     } else {
-                        "已允许"
+                        "16 × 10 色块"
                     }
                 } else {
-                    "不采集"
+                    "关闭"
                 },
             ),
-            ("分享状态", report.status),
+            ("上报状态", report.status),
         ] {
             info = info.child(
                 row()
@@ -110,27 +111,37 @@ impl Desktop {
         }
         info = info
             .child(text(report.receipt, 13., p.quiet))
-            .when(report.status != "未授权", |e| {
+            .when(report.has_session, |e| {
                 e.child(text(report.detail, 13., p.quiet))
             });
         if !report.delivery.is_empty() {
             info = info.child(text(report.delivery, 13., p.quiet));
         }
-        if report.active && (report.scope.title || report.scope.screen) {
+        if report.active && report.scope.any() {
             let mut controls = row().flex_wrap().gap(px(8.));
             for (id, label, on, off) in [
-                (WithdrawTitle, "撤回标题", report.scope.title, "标题已关闭"),
                 (
-                    WithdrawScreen,
-                    "撤回保护图",
-                    report.scope.screen,
-                    "保护图已关闭",
+                    WithdrawApp,
+                    if report.scope.app == AppMode::WithTitle {
+                        "停发应用和标题"
+                    } else {
+                        "停发应用"
+                    },
+                    report.scope.app != AppMode::Off,
+                    "应用关闭",
+                ),
+                (WithdrawScreen, "停发截图", report.scope.screen, "截图关闭"),
+                (
+                    WithdrawTitle,
+                    "仅停发标题",
+                    report.scope.app == AppMode::WithTitle,
+                    "标题关闭",
                 ),
             ] {
                 if on {
                     controls = controls.child(
                         self.button(id, label, false, cx)
-                            .w(px(110.))
+                            .w(px(132.))
                             .justify_center()
                             .border_color(rgb(p.muted))
                             .child(label)
@@ -140,7 +151,7 @@ impl Desktop {
                     // A rapid second click must not hit the other permission.
                     controls = controls.child(
                         row()
-                            .w(px(110.))
+                            .w(px(132.))
                             .h(px(36.))
                             .justify_center()
                             .child(text(off, 14., p.quiet)),
@@ -148,14 +159,14 @@ impl Desktop {
                 }
             }
             info = info.child(controls).child(text(
-                "其他授权继续。已发内容可能送达，服务端可能保留旧图。",
+                "其他内容继续上报。停发不会删除已上传的内容，已发请求仍可能送达。",
                 13.,
                 p.quiet,
             ));
         }
         if self.storage_unavailable() {
             info = info.child(text(
-                "无法读取本机配置，排除名单未知。分享已禁用，请在设置中查看恢复方法。",
+                "无法读取排除名单。请先在设置中恢复本机配置。",
                 14.,
                 p.warning,
             ));
@@ -167,9 +178,9 @@ impl Desktop {
                     .gap(px(6.))
                     .child(text(self.connect.rule_count(&self.profile), 14., p.quiet))
                     .child(
-                        self.button(EditRules, "核对排除名单", false, cx)
+                        self.button(EditRules, "设置隐私规则", false, cx)
                             .border_color(rgb(p.muted))
-                            .child("核对名单")
+                            .child("隐私规则")
                             .a11y_disabled(false),
                     ),
             );
@@ -194,7 +205,7 @@ impl Desktop {
                             cx,
                         ))
                         .child(bold(
-                            if demo { "演示记录" } else { "最近报告" },
+                            if demo { "演示记录" } else { "上报记录" },
                             17.,
                             p.text,
                         )),
@@ -228,7 +239,7 @@ impl Desktop {
                                 .a11y_disabled(false),
                         )
                         .child(text(
-                            "重连首轮仅发设备状态，之后按原范围分享。",
+                            "重新连接后先上报设备状态，之后恢复原范围。",
                             13.,
                             p.quiet,
                         )),
@@ -270,7 +281,12 @@ impl Desktop {
         }
         // While entering credentials or reviewing consent, keep simulated
         // switches out of the decision and the live state alongside it.
-        let (left, right) = if self.connect.busy() || report.active || self.storage_unavailable() {
+        let (left, right) = if !flag("--demo")
+            || !flag("--demo-trial")
+            || self.connect.busy()
+            || report.active
+            || self.storage_unavailable()
+        {
             (left.children(history), info)
         } else {
             (
@@ -342,7 +358,7 @@ impl Desktop {
                     .child(bold("隐私试算", 18., p.text)),
             )
             .child(text(
-                "只用虚构窗口，不读取桌面，也不改变分享授权。",
+                "只用虚构窗口，不读取桌面，也不改变上报权限。",
                 13.,
                 p.quiet,
             ))
@@ -350,8 +366,9 @@ impl Desktop {
             .child(situation);
         for (label, item) in [
             ("模拟设备状态", Some(Item::Base)),
+            ("模拟仅应用", Some(Item::App)),
             ("模拟应用与标题", Some(Item::Title)),
-            ("模拟主屏保护图", Some(Item::Screen)),
+            ("模拟主屏截图", Some(Item::Screen)),
             (
                 if notes_excluded {
                     "便笺 · 已在本机名单"
@@ -398,9 +415,17 @@ impl Desktop {
         let output = col()
             .gap(px(6.))
             .flex_1()
-            .child(text("应用与标题", 12., p.quiet))
-            .child(bold(example.title, 14., p.text))
-            .child(text("保护图", 12., p.quiet).mt(px(3.)))
+            .child(text(
+                if t.scope.selected(Item::Title) {
+                    "应用与标题"
+                } else {
+                    "程序名"
+                },
+                12.,
+                p.quiet,
+            ))
+            .child(bold(example.app, 14., p.text))
+            .child(text("截图", 12., p.quiet).mt(px(3.)))
             .child(bold(example.screen, 14., p.text));
         let mut tile = col()
             .flex_none()
