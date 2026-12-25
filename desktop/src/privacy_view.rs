@@ -58,6 +58,11 @@ impl Desktop {
         } else {
             self.device_panel(panel(), w, cx)
         };
+        if !self.rehearse
+            && let Some(summary) = self.consent_summary(panel(), cx)
+        {
+            return Self::privacy_columns(body, left, summary, wide);
+        }
         let report = self.host.borrow().snapshot();
         let mut info = panel().child(
             row()
@@ -303,8 +308,7 @@ impl Desktop {
                     .children(history),
             );
         }
-        // While entering credentials or reviewing consent, keep simulated
-        // switches out of the decision and the live state alongside it.
+        // Keep simulated switches out of the connection flow.
         let (left, right) = if !flag("--demo")
             || !flag("--demo-trial")
             || self.connect.busy()
@@ -318,6 +322,10 @@ impl Desktop {
                 self.trial_panel(panel(), narrow, cx),
             )
         };
+        Self::privacy_columns(body, left, right, wide)
+    }
+
+    fn privacy_columns(body: Div, left: Div, right: Div, wide: bool) -> Div {
         let columns = if wide {
             div().flex().flex_row().items_start()
         } else {

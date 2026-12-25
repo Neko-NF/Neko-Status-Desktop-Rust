@@ -88,7 +88,14 @@ impl Desktop {
                 }
                 let Some(left) = pending.counter.as_mut().and_then(|timer| timer.tick(shown))
                 else {
-                    self.cancel_automatic();
+                    self.automatic.end(
+                        if shown {
+                            "倒计时中断。本次未启动上报。"
+                        } else {
+                            "未能完整显示倒计时。本次未启动上报。"
+                        },
+                        true,
+                    );
                     return true;
                 };
                 if left != 0 {

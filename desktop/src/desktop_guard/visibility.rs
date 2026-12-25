@@ -1,5 +1,6 @@
 //! Bounds of a GPUI paint in the foreground window's physical client area.
-//! This does not certify presentation, occlusion, content masks or session state.
+//! Reject visible windows above the area. Z-order snapshots cannot prove that
+//! a frame was presented, detect every overlay or replace mask and session checks.
 
 /// Pass the logical edges, scale and logical viewport from the same paint.
 /// Recheck at the point of use. Moving a window need not repaint it.
@@ -23,6 +24,12 @@ fn stable<T: PartialEq>(mut read: impl FnMut() -> Option<T>) -> bool {
 #[cfg(any(windows, test))]
 fn contains([l, t, r, b]: [i32; 4], [x, y, u, v]: [i32; 4]) -> bool {
     l <= x && x < u && u <= r && t <= y && y < v && v <= b
+}
+
+#[cfg(any(windows, test))]
+fn disjoint([l, t, r, b]: [i32; 4], [x, y, u, v]: [i32; 4]) -> bool {
+    // A zero-sized window paints nothing. Reversed coordinates are unknown.
+    x <= u && y <= v && (x == u || y == v || u <= l || x >= r || v <= t || y >= b)
 }
 
 #[cfg(any(windows, test))]
@@ -59,7 +66,7 @@ fn pixels(
 
 #[cfg(all(windows, not(test)))]
 mod native {
-    use super::{contains, pixels};
+    use super::{contains, disjoint, pixels};
     use windows_sys::Win32::{
         Foundation::{HWND, POINT, RECT},
         Graphics::{
@@ -84,6 +91,61 @@ mod native {
 
     fn edges(r: RECT) -> [i32; 4] {
         [r.left, r.top, r.right, r.bottom]
+    }
+
+    fn clear_above(target: HWND, area: [i32; 4]) -> bool {
+        // Stop at our window. Bound a changing Z-order and reject incomplete walks.
+        // SAFETY: borrowed desktop HWNDs, synchronous queries into local outputs.
+        // No window text, process identity, hooks or messages to other apps.
+        unsafe {
+            let mut other = GetTopWindow(std::ptr::null_mut());
+            for _ in 0..256 {
+                if other == target {
+                    return true;
+                }
+                let mut info = WINDOWINFO {
+                    cbSize: size_of::<WINDOWINFO>() as u32,
+                    ..Default::default()
+                };
+                if other.is_null() || GetWindowInfo(other, &mut info) == 0 {
+                    return false;
+                }
+                if info.dwStyle & (WS_VISIBLE | WS_MINIMIZE) == WS_VISIBLE
+                    && !disjoint(area, edges(info.rcWindow))
+                    && !invisible(other, info.dwExStyle)
+                {
+                    return false;
+                }
+                other = GetWindow(other, GW_HWNDNEXT);
+            }
+        }
+        false
+    }
+
+    fn invisible(hwnd: HWND, style: u32) -> bool {
+        // Tool, disabled, click-through and nonactivating windows can all draw.
+        // SAFETY: borrowed HWND and sized local outputs. Unknown means blocking.
+        unsafe {
+            let mut cloaked = 0u32;
+            let mut alpha = 255;
+            let mut flags = 0;
+            (DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            ) == 0
+                && cloaked != 0)
+                || (style & WS_EX_LAYERED != 0
+                    && GetLayeredWindowAttributes(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        &mut alpha,
+                        &mut flags,
+                    ) != 0
+                    && flags & LWA_ALPHA != 0
+                    && alpha == 0)
+        }
     }
 
     pub(super) fn read(
@@ -169,6 +231,7 @@ mod native {
             );
             if monitor.is_null()
                 || GetMonitorInfoW(monitor, &mut display) == 0
+                || !clear_above(hwnd, area)
                 || GetForegroundWindow() != hwnd
             {
                 return None;
@@ -190,6 +253,31 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_any_overlap_but_allow_contacts_and_empty_windows() {
+        let panel = [-300, 100, 50, 400];
+        for bounds in [
+            [-301, 50, -300, 101],
+            [50, 200, 60, 201],
+            [-100, 0, 0, 100],
+            [-200, 400, 0, 410],
+            [0, 200, 0, 210],
+            [0, 200, 1, 200],
+        ] {
+            assert!(disjoint(panel, bounds));
+        }
+        for bounds in [
+            panel,
+            [-500, 0, 900, 900],
+            [-301, 50, -299, 101],
+            [49, 399, 50, 400],
+            [1, 100, 0, 110],
+            [0, 110, 1, 100],
+        ] {
+            assert!(!disjoint(panel, bounds));
+        }
+    }
 
     #[test]
     fn scales_and_negative_origins_preserve_fractional_outer_edges() {
