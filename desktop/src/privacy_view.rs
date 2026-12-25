@@ -37,13 +37,16 @@ impl Desktop {
         let panel = || {
             col()
                 .w_full()
-                .gap(px(12.))
-                .p(px(if narrow { 16. } else { 20. }))
+                .gap(dp(12.))
+                .p(dp(if narrow { 16. } else { 20. }))
                 .bg(rgb(p.surface))
                 .border_1()
                 .border_color(rgb(p.line))
-                .rounded(px(14.))
+                .rounded(dp(14.))
         };
+        if self.automatic.compact_countdown(w) {
+            return self.automatic_view(col().w_full(), panel().gap(dp(4.)).p(dp(10.)), cx);
+        }
         if self.automatic.busy() {
             return self.automatic_view(body, panel(), cx);
         }
@@ -51,7 +54,7 @@ impl Desktop {
             return self.picture_view(body, panel(), w, cx);
         }
         if self.connect.editing() {
-            return body.max_w(px(760.)).child(self.rule_panel(panel(), cx));
+            return body.max_w(dp(760.)).child(self.rule_panel(panel(), cx));
         }
         let left = if self.rehearse {
             self.pairing_panel(cx)
@@ -66,7 +69,7 @@ impl Desktop {
         let report = self.host.borrow().snapshot();
         let mut info = panel().child(
             row()
-                .gap(px(9.))
+                .gap(dp(9.))
                 .child(Icon::Shield.draw(p.accent, 20.))
                 .child(bold(
                     if report.active {
@@ -139,7 +142,7 @@ impl Desktop {
             info = info.child(text(report.delivery, 13., p.quiet));
         }
         if report.active && report.scope.any() {
-            let mut controls = row().flex_wrap().gap(px(8.));
+            let mut controls = row().flex_wrap().gap(dp(8.));
             for (id, label, on, off) in [
                 (
                     WithdrawApp,
@@ -162,7 +165,7 @@ impl Desktop {
                 if on {
                     controls = controls.child(
                         self.button(id, label, false, cx)
-                            .w(px(132.))
+                            .w(dp(132.))
                             .justify_center()
                             .border_color(rgb(p.muted))
                             .child(label)
@@ -172,8 +175,8 @@ impl Desktop {
                     // A rapid second click must not hit the other permission.
                     controls = controls.child(
                         row()
-                            .w(px(132.))
-                            .h(px(36.))
+                            .w(dp(132.))
+                            .h(dp(36.))
                             .justify_center()
                             .child(text(off, 14., p.quiet)),
                     );
@@ -192,7 +195,7 @@ impl Desktop {
             info = self.picture_entry(info, report.active, cx);
         }
         let left = col()
-            .gap(px(16.))
+            .gap(dp(16.))
             .child(left)
             .when(!self.connect.busy() && !self.rehearse, |left| {
                 self.automatic_entry(left, panel(), cx)
@@ -204,10 +207,10 @@ impl Desktop {
                 .w_full()
                 .flex_wrap()
                 .justify_between()
-                .gap(px(6.))
+                .gap(dp(6.))
                 .child(
                     row()
-                        .gap(px(9.))
+                        .gap(dp(9.))
                         .child(motion::activity(
                             self.retry_motion,
                             p.accent,
@@ -236,13 +239,13 @@ impl Desktop {
             } else {
                 header = header.child(text("仅本次运行", 13., p.quiet));
             }
-            let mut records = panel().p(px(16.)).gap(px(8.)).child(header);
+            let mut records = panel().p(dp(16.)).gap(dp(8.)).child(header);
             if report.can_retry {
                 let label = if demo { "模拟重试" } else { "立即重试" };
                 records = records.child(
                     row()
                         .flex_wrap()
-                        .gap(px(8.))
+                        .gap(dp(8.))
                         .child(
                             self.button(RetryNow, label, false, cx)
                                 .border_color(rgb(p.muted))
@@ -263,12 +266,12 @@ impl Desktop {
             {
                 records = records.child(div().bg(rgb(p.line)).h(px(1.))).child(
                     col()
-                        .gap(px(4.))
+                        .gap(dp(4.))
                         .child(
                             row()
                                 .w_full()
                                 .justify_between()
-                                .gap(px(6.))
+                                .gap(dp(6.))
                                 .flex_wrap()
                                 .child(bold(item.heading.clone(), 14., p.text))
                                 .child(text(item.timing.clone(), 13., p.quiet)),
@@ -284,7 +287,7 @@ impl Desktop {
             return body.child(
                 col()
                     .w_full()
-                    .gap(px(16.))
+                    .gap(dp(16.))
                     .child(info)
                     .child(left)
                     .children(history),
@@ -301,7 +304,7 @@ impl Desktop {
         } else {
             (
                 left.child(info).children(history),
-                self.trial_panel(panel(), narrow, cx),
+                self.trial_panel(panel(), narrow, w, cx),
             )
         };
         Self::privacy_columns(body, left, right, wide)
@@ -320,7 +323,7 @@ impl Desktop {
                 row()
                     .justify_between()
                     .flex_wrap()
-                    .gap(px(6.))
+                    .gap(dp(6.))
                     .child(text(self.connect.rule_count(&self.profile), 14., p.quiet))
                     .child(
                         self.button(EditRules, "设置隐私规则", false, cx)
@@ -339,16 +342,16 @@ impl Desktop {
         } else {
             col()
         };
-        body.max_w(px(1000.)).child(
+        body.max_w(dp(1000.)).child(
             columns
                 .w_full()
-                .gap(px(16.))
+                .gap(dp(16.))
                 .child(left.when(wide, |e| e.flex_1()))
                 .child(right.when(wide, |e| e.flex_1())),
         )
     }
 
-    fn trial_panel(&self, panel: Div, narrow: bool, cx: &Context<Self>) -> Div {
+    fn trial_panel(&self, panel: Div, narrow: bool, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let t = &self.trial;
         let mut rules = self.profile.rules.clone();
@@ -361,7 +364,7 @@ impl Desktop {
         let simulation = t.scope.show(t.scene, t.condition, &rules);
         let example = simulation.example;
         let base = t.scope.selected(Item::Base);
-        let mut choices = row().flex_wrap().gap(px(4.));
+        let mut choices = row().flex_wrap().gap(dp(4.));
         for (i, id) in [Editor, Notes, Untitled, UnknownApp]
             .into_iter()
             .enumerate()
@@ -369,13 +372,13 @@ impl Desktop {
             let name = privacy::SCENES[i];
             choices = choices.child(
                 self.button(id, name, i == t.scene, cx)
-                    .px(px(if narrow { 6. } else { 10. }))
-                    .h(px(32.))
+                    .px(dp(if narrow { 6. } else { 10. }))
+                    .h(dp(32.))
                     .child(name)
                     .a11y_disabled(false),
             );
         }
-        let mut situation = row().flex_wrap().gap(px(4.));
+        let mut situation = row().flex_wrap().gap(dp(4.));
         for (id, label, condition) in [
             (NormalTrial, "正常", Condition::Normal),
             (LockedTrial, "锁屏", Condition::Locked),
@@ -383,17 +386,17 @@ impl Desktop {
         ] {
             situation = situation.child(
                 self.button(id, label, t.condition == condition, cx)
-                    .h(px(30.))
-                    .px(px(9.))
+                    .h(dp(30.))
+                    .px(dp(9.))
                     .child(label)
                     .a11y_disabled(false),
             );
         }
         let mut panel = panel
-            .gap(px(10.))
+            .gap(dp(10.))
             .child(
                 row()
-                    .gap(px(9.))
+                    .gap(dp(9.))
                     .child(Icon::Monitor.draw(p.accent, 20.))
                     .child(bold("隐私试算", 18., p.text)),
             )
@@ -435,7 +438,7 @@ impl Desktop {
                     .justify_between()
                     .child(text(label, 14., if disabled { p.quiet } else { p.text }))
                     .child(
-                        Switch::new(label)
+                        toggle_switch(label, w)
                             .accessibility_label(label)
                             .checked(checked)
                             .color(rgb(p.accent))
@@ -453,7 +456,7 @@ impl Desktop {
         }
         panel = panel.child(text(simulation.reason, 13., p.accent));
         let output = col()
-            .gap(px(6.))
+            .gap(dp(6.))
             .flex_1()
             .child(text(
                 if t.scope.selected(Item::Title) {
@@ -465,19 +468,19 @@ impl Desktop {
                 p.quiet,
             ))
             .child(bold(example.app, 14., p.text))
-            .child(text("截图", 12., p.quiet).mt(px(3.)))
+            .child(text("截图", 12., p.quiet).mt(dp(3.)))
             .child(bold(example.screen, 14., p.text));
         let mut tile = col()
             .flex_none()
-            .w(px(144.))
-            .h(px(90.))
-            .rounded(px(7.))
+            .w(dp(144.))
+            .h(dp(90.))
+            .rounded(dp(7.))
             .overflow_hidden()
             .bg(rgb(p.surface));
         if let Some(cells) = example.cells {
             for colors in cells {
                 tile = tile
-                    .child(row().children(colors.map(|color| div().size(px(9.)).bg(rgb(color)))));
+                    .child(row().children(colors.map(|color| div().size(dp(9.)).bg(rgb(color)))));
             }
         } else {
             tile = tile
@@ -489,9 +492,9 @@ impl Desktop {
         panel
             .child(
                 result
-                    .gap(px(10.))
-                    .p(px(14.))
-                    .rounded(px(10.))
+                    .gap(dp(10.))
+                    .p(dp(14.))
+                    .rounded(dp(10.))
                     .bg(rgb(p.banner))
                     .child(output)
                     .child(tile),

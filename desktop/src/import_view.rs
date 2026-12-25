@@ -172,7 +172,7 @@ impl Desktop {
         );
         let panel = panel.when(self.automatic.configured(), |e| {
             e.child(text(
-                "更改上报或截图间隔会先关闭启动上报。可在隐私中重新开启。",
+                "更改间隔会关闭「启动后上报」。可在「隐私」中重新开启。",
                 13.,
                 p.warning,
             ))
@@ -190,28 +190,28 @@ impl Desktop {
                 p.quiet,
             ));
         }
-        let mut times = row().flex_wrap().gap(px(3.));
+        let mut times = row().flex_wrap().gap(dp(3.));
         for (action, seconds, label) in PERIODS {
             times = times.child(
                 self.button(action, label, self.interval == seconds, cx)
-                    .h(px(32.))
-                    .px(px(if narrow { 8. } else { 11. }))
+                    .h(dp(32.))
+                    .px(dp(if narrow { 8. } else { 11. }))
                     .child(label)
                     .a11y_disabled(false),
             );
         }
         let custom = row()
-            .gap(px(8.))
+            .gap(dp(8.))
             .flex_wrap()
             .child(
                 div()
-                    .w(px(102.))
+                    .w(dp(102.))
                     .child(Input::new(&self.seconds).aria_label("自定义上报间隔，5 至 3600 秒")),
             )
             .child(text("秒", 14., p.quiet))
             .child(
                 self.button(ApplyPeriod, "应用上报间隔", false, cx)
-                    .h(px(32.))
+                    .h(dp(32.))
                     .border_color(rgb(p.muted))
                     .child("应用间隔")
                     .a11y_disabled(false),
@@ -268,7 +268,7 @@ impl Desktop {
         {
             heading = heading.child(
                 self.button(PreviewSettings, label, false, cx)
-                    .h(px(32.))
+                    .h(dp(32.))
                     .child(text(label, 13., p.accent))
                     .a11y_disabled(false),
             );
@@ -284,7 +284,7 @@ impl Desktop {
         } else if undo {
             "可还原外观、关闭方式、上报与截图间隔，移除导入的排除项。"
         } else {
-            "导入主题、关闭方式、上报与截图间隔和排除名单，保留原文件。"
+            "导入外观、关闭方式、上报与截图间隔和排除名单，保留原文件。"
         };
         panel
             .child(
@@ -371,6 +371,9 @@ impl Desktop {
                 let next = file.portable.apply(self.prefs);
                 let seconds = file.interval.unwrap_or(self.interval);
                 if rules == self.profile.rules && next == self.prefs && seconds == self.interval {
+                    if file.ignored == [migration::MISSING_FONT] {
+                        return Err("旧版字体在本机不可用，其他设置与本机相同。");
+                    }
                     if !file.ignored.is_empty() {
                         return Err("部分旧设置格式不受支持。其余设置与本机相同，未导入。");
                     }
@@ -510,7 +513,7 @@ impl Desktop {
         let panel = panel
             .child(
                 row()
-                    .gap(px(9.))
+                    .gap(dp(9.))
                     .child(Icon::Shield.draw(p.accent, 20.))
                     .child(bold(
                         if undo {
@@ -522,21 +525,38 @@ impl Desktop {
                         p.text,
                     )),
             )
-            .child(row().gap(px(8.)).flex_wrap().child(text(review.label,14.,p.accent))
-                .when(!undo,|e|e.child(self.button(ChooseSource,"重新选择",false,cx).child("重新选择").a11y_disabled(false))))
-            .when(review.backup, |e|e.child(text("这是备份，请核对最近添加的排除项是否齐全。",14.,p.warning)))
+            .child(
+                row()
+                    .gap(dp(8.))
+                    .flex_wrap()
+                    .child(text(review.label, 14., p.accent))
+                    .when(!undo, |e| {
+                        e.child(
+                            self.button(ChooseSource, "重新选择", false, cx)
+                                .child("重新选择")
+                                .a11y_disabled(false),
+                        )
+                    }),
+            )
+            .when(review.backup, |e| {
+                e.child(text(
+                    "这是备份，请核对最近添加的排除项是否齐全。",
+                    14.,
+                    p.warning,
+                ))
+            })
             .child(text(
                 if undo {
-                    "将恢复导入前的外观、关闭方式、上报与截图间隔，移除导入的排除项。手动新增与删除的规则会保留。"
+                    "将恢复下列设置。手动添加或移除的排除项会保留。"
                 } else {
-                    "将保留服务器、账号、配对和开机自启动设置。"
+                    "只导入下列更改。当前服务器、登录、设备配对和开机自启动不变。"
                 },
                 14.,
                 p.quiet,
             ));
         let mut panel = panel.when(self.automatic.configured(), |e| {
             e.child(text(
-                "确认后会先关闭启动上报。即使导入或还原失败，也需要重新授权。",
+                "确认后会先关闭「启动后上报」。即使操作失败，也需要重新授权。",
                 13.,
                 p.warning,
             ))
@@ -546,7 +566,7 @@ impl Desktop {
                 .w_full()
                 .flex_wrap()
                 .justify_between()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .child(text(key, 14., p.quiet))
                 .child(bold(value, 14., p.text))
         };
@@ -560,7 +580,7 @@ impl Desktop {
                 },
                 |e, labels| {
                     e.child(text(
-                        format!("未导入{labels}，将保留本机设置。"),
+                        format!("{labels}无法导入，将沿用当前设置。"),
                         13.,
                         p.warning,
                     ))
@@ -568,17 +588,32 @@ impl Desktop {
             )
             .when(matches!(&review.source, Source::File(_)), |e| {
                 e.child(text(
-                    "如需撤回旧版动态或截图，请在原客户端操作。",
+                    "不会更改旧文件。若旧版仍在上报，请到旧版单独暂停。",
                     13.,
                     p.quiet,
                 ))
             })
-            .child(line(
-                "主题模式",
-                format!("{}  →  {}", mode(self.prefs.mode), mode(review.next.mode)),
-            ))
             .when(
-                self.prefs.night != review.next.night || review.next.mode == Mode::Scheduled,
+                undo && self.prefs == review.next
+                    && self.interval == review.seconds
+                    && self.profile.rules == review.rules,
+                |e| {
+                    e.child(text(
+                        "当前设置和导入前相同。确认还原后将清除这次导入记录。",
+                        14.,
+                        p.text,
+                    ))
+                },
+            )
+            .when(self.prefs.mode != review.next.mode, |e| {
+                e.child(line(
+                    "主题模式",
+                    format!("{}  →  {}", mode(self.prefs.mode), mode(review.next.mode)),
+                ))
+            })
+            .when(
+                self.prefs.night != review.next.night
+                    || (self.prefs.mode != review.next.mode && review.next.mode == Mode::Scheduled),
                 |e| {
                     e.child(line(
                         "深色时间段",
@@ -595,6 +630,26 @@ impl Desktop {
                     && review.next.night.start == review.next.night.end,
                 |e| e.child(text("深色时段起止相同，将全天使用浅色。", 13., p.warning)),
             )
+            .when(self.prefs.font != review.next.font, |e| {
+                e.child(line(
+                    "界面字体",
+                    format!(
+                        "{}  →  {}",
+                        self.prefs.font.label(),
+                        review.next.font.label()
+                    ),
+                ))
+            })
+            .when(self.prefs.scale != review.next.scale, |e| {
+                e.child(line(
+                    "界面缩放",
+                    format!(
+                        "{}%  →  {}%",
+                        self.prefs.scale.percent(),
+                        review.next.scale.percent()
+                    ),
+                ))
+            })
             .when(self.prefs.close != review.next.close, |e| {
                 e.child(line(
                     "关闭窗口时",
@@ -617,7 +672,7 @@ impl Desktop {
             })
             .when(self.prefs.swatch != review.next.swatch, |e| {
                 e.child(line(
-                    "自定义色槽",
+                    "备用自定义色",
                     format!(
                         "{}  →  {}",
                         slot(self.prefs.swatch),
@@ -645,10 +700,12 @@ impl Desktop {
                     ),
                 ))
             })
-            .child(line(
-                "上报间隔",
-                format!("{} 秒  →  {} 秒", self.interval, review.seconds),
-            ))
+            .when(self.interval != review.seconds, |e| {
+                e.child(line(
+                    "上报间隔",
+                    format!("{} 秒  →  {} 秒", self.interval, review.seconds),
+                ))
+            })
             .when(self.prefs.screenshot != review.next.screenshot, |e| {
                 e.child(line(
                     "截图间隔",
@@ -674,21 +731,26 @@ impl Desktop {
                 )
                 .child(text("更改间隔不会开启截图。", 13., p.quiet))
             })
-            .when(review.seconds >= 300, |e| {
-                e.child(text(
-                    "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
-                    13.,
-                    p.warning,
+            .when(
+                self.interval != review.seconds && review.seconds >= 300,
+                |e| {
+                    e.child(text(
+                        "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
+                        13.,
+                        p.warning,
+                    ))
+                },
+            )
+            .when(self.profile.rules != review.rules, |e| {
+                e.child(line(
+                    "排除名单",
+                    format!(
+                        "{} 项  →  {} 项",
+                        self.profile.rules.len(),
+                        review.rules.len()
+                    ),
                 ))
-            })
-            .child(line(
-                "排除名单",
-                format!(
-                    "{} 项  →  {} 项",
-                    self.profile.rules.len(),
-                    review.rules.len()
-                ),
-            ));
+            });
         let changes = if undo {
             &self.profile.rules[review.rules.len()..]
         } else {
@@ -696,10 +758,10 @@ impl Desktop {
         };
         if !changes.is_empty() {
             let mut list = col()
-                .gap(px(6.))
-                .rounded(px(8.))
+                .gap(dp(6.))
+                .rounded(dp(8.))
                 .bg(rgb(p.banner))
-                .p(px(12.))
+                .p(dp(12.))
                 .child(bold(
                     if undo {
                         "将移除的规则"
@@ -727,23 +789,23 @@ impl Desktop {
                 if flag("--demo") {
                     "此示例仅改变当前演示窗口。"
                 } else {
-                    "失焦或超过两分钟需重新预览。原文件将保持不变。"
+                    "离开此窗口或超过 2 分钟后，请重新核对。"
                 },
                 13.,
                 p.quiet,
             ))
-            .child(row().gap(px(8.)).child(cancel).when_else(
+            .child(row().gap(dp(8.)).child(cancel).when_else(
                 review.ready(),
                 |e| {
                     e.child(
                         // Include the focus ring when the Kit scrolls to this action.
                         row()
-                            .py(px(3.))
+                            .py(dp(3.))
                             .child(self.button(CommitImport, action, false, cx).child(action))
                             .a11y_disabled(false),
                     )
                 },
-                |e| e.child(text(action, 14., p.quiet).px(px(11.)).a11y_disabled(true)),
+                |e| e.child(text(action, 14., p.quiet).px(dp(11.)).a11y_disabled(true)),
             ))
     }
 }

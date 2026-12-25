@@ -351,7 +351,7 @@ impl Desktop {
         let mut panel = panel
             .child(
                 row()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .child(Icon::Shield.draw(p.accent, 20.))
                     .child(bold("隐私规则", 17., p.text)),
             )
@@ -379,7 +379,7 @@ impl Desktop {
             .child(
                 row()
                     .flex_wrap()
-                    .gap(px(6.))
+                    .gap(dp(6.))
                     .child(button(AddRule, "添加"))
                     .when(editor.names.iter().any(|n|n.to_lowercase()==editor.input.read(cx).value().to_lowercase()), |e|e.child(button(DropRule, "移除")))
                     .when(!self.host.borrow().preview() || flag("--demo"), |e| {
@@ -408,9 +408,9 @@ impl Desktop {
             let control = row()
                 .id(("rule-action", i))
                 .flex_none()
-                .h(px(32.))
-                .px(px(9.))
-                .rounded(px(6.))
+                .h(dp(32.))
+                .px(dp(9.))
+                .rounded(dp(6.))
                 .role(Role::Button)
                 .aria_label(format!("{action} {name}"))
                 .track_focus(&editor.handles[i])
@@ -427,10 +427,10 @@ impl Desktop {
             panel = panel.child(
                 row()
                     .w_full()
-                    .p(px(5.))
-                    .pl(px(10.))
-                    .gap(px(6.))
-                    .rounded(px(8.))
+                    .p(dp(5.))
+                    .pl(dp(10.))
+                    .gap(dp(6.))
+                    .rounded(dp(8.))
                     .bg(rgb(p.base))
                     .child(
                         col()
@@ -445,7 +445,7 @@ impl Desktop {
         if last > 0 {
             panel = panel.child(
                 row()
-                    .gap(px(6.))
+                    .gap(dp(6.))
                     .flex_wrap()
                     .when(editor.page > 0, |e| e.child(button(PrevRules, "上一页")))
                     .child(text(
@@ -463,7 +463,7 @@ impl Desktop {
         };
         panel.child(
             row()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .flex_wrap()
                 .child(button(CloseRules, "放弃修改"))
                 .when_else(
@@ -472,9 +472,9 @@ impl Desktop {
                     |e| {
                         e.child(
                             row()
-                                .h(px(36.))
-                                .px(px(12.))
-                                .rounded(px(8.))
+                                .h(dp(36.))
+                                .px(dp(12.))
+                                .rounded(dp(8.))
                                 .bg(rgb(p.base))
                                 .id("rules-wait")
                                 .role(Role::Button)

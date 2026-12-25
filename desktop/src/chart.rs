@@ -15,7 +15,7 @@ pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> 
         .flatten()
         .any(|&(x, _)| (1. - x) * 5. <= f64::from(minutes) + 1e-6);
     let mut scale = col()
-        .w(px(if dense { 30. } else { 44. }))
+        .w(dp(if dense { 30. } else { 44. }))
         .h_full()
         .justify_between()
         .items_end();
@@ -32,6 +32,8 @@ pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> 
         move |rect, _, window, _| {
             let w = rect.size.width.as_f32();
             let h = rect.size.height.as_f32();
+            let factor = ui_factor(window);
+            let unit = |v| px(v * factor);
             let map = |x: f32, y: f32| rect.origin + point(px(x * w), px(y * h));
             for i in 0..=axis {
                 window.paint_quad(fill(
@@ -52,7 +54,7 @@ pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> 
                         continue;
                     };
                     if vertices.len() > 1 {
-                        let mut line = PathBuilder::stroke(px(if dense { 1.75 } else { 2.25 }));
+                        let mut line = PathBuilder::stroke(unit(if dense { 1.75 } else { 2.25 }));
                         let mut area = PathBuilder::fill();
                         let bottom = rect.bottom();
                         area.move_to(point(first.x, bottom));
@@ -81,15 +83,15 @@ pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> 
                             .skip(1)
                         {
                             window.paint_quad(fill(
-                                Bounds::centered_at(pt, size(px(5.), px(5.))),
+                                Bounds::centered_at(pt, size(unit(5.), unit(5.))),
                                 rgb(tint),
                             ));
                         }
                     }
-                    let dot = Bounds::centered_at(last, size(px(7.), px(7.)));
+                    let dot = Bounds::centered_at(last, size(unit(7.), unit(7.)));
                     window.paint_quad(quad(
                         dot,
-                        px(if square { 1.5 } else { 4. }),
+                        unit(if square { 1.5 } else { 4. }),
                         rgb(tint),
                         px(1.),
                         rgb(ink.surface),
@@ -102,7 +104,7 @@ pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> 
     .size_full();
     let mut timeline = row()
         .justify_between()
-        .ml(px(if dense { 38. } else { 56. }));
+        .ml(dp(if dense { 38. } else { 56. }));
     for i in (0..=minutes).rev() {
         if dense && i != 0 && i != minutes {
             continue;
@@ -116,26 +118,26 @@ pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> 
     col()
         .flex_1()
         .min_h_0()
-        .gap(px(5.))
+        .gap(dp(5.))
         .child(
             row()
                 .flex_1()
                 .min_h_0()
-                .gap(px(if dense { 8. } else { 12. }))
+                .gap(dp(if dense { 8. } else { 12. }))
                 .child(scale)
                 .child(
                     col()
                         .flex_1()
                         .relative()
                         .h_full()
-                        .py(px(9.))
+                        .py(dp(9.))
                         .child(canvas)
                         .when(unavailable, |e| {
                             e.child(
                                 row().absolute().inset_0().justify_center().child(
                                     text("等待有效读数", 13., ink.quiet)
                                         .bg(rgb(ink.surface))
-                                        .px(px(12.)),
+                                        .px(dp(12.)),
                                 ),
                             )
                         }),

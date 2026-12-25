@@ -18,13 +18,13 @@ impl Desktop {
         };
         panel.child(div().w_full().h(px(1.)).bg(rgb(p.line))).child(
             row()
-                .gap(px(10.))
+                .gap(dp(10.))
                 .w_full()
                 .flex_wrap()
                 .justify_between()
                 .child(
                     col()
-                        .gap(px(5.))
+                        .gap(dp(5.))
                         .child(bold("清晰截图", 15., p.text))
                         .child(text(detail, 13., p.quiet)),
                 )
@@ -50,7 +50,7 @@ impl Desktop {
 
     fn picture_title(&self, label: &'static str) -> Div {
         row()
-            .gap(px(9.))
+            .gap(dp(9.))
             .child(Icon::Monitor.draw(self.ink.accent, 20.))
             .child(bold(label, 18., self.ink.text))
     }
@@ -99,12 +99,20 @@ impl Desktop {
                 ))
                 .child(controls().child(cancel("取消截图"))),
             Step::Review(view) => self.review_picture(panel, view, w, cx),
-            Step::Sending(..) => panel
-                .child(self.picture_title("正在发送截图"))
-                .child(note(
-                    "正在核对设备并等待服务器确认。停止后，已发出的图片仍可能送达。",
-                ))
-                .child(controls().child(cancel("停止发送"))),
+            Step::Sending(..) => {
+                let report = self.host.borrow().snapshot();
+                panel
+                    .child(self.picture_title("正在发送截图"))
+                    .when(report.active, |e| {
+                        e.child(text(
+                            format!("{} · {}", report.status, report.detail),
+                            14.,
+                            p.text,
+                        ))
+                    })
+                    .child(note("停止后，已发出的图片仍可能送达。"))
+                    .child(controls().child(cancel("停止发送")))
+            }
             Step::Done(reply) => panel
                 .child(self.picture_title(if reply.stored {
                     "截图已发送"
@@ -119,13 +127,14 @@ impl Desktop {
                 .child(controls().child(cancel("返回隐私"))),
             Step::Closed => panel,
         };
-        body.max_w(px(900.)).child(content)
+        body.max_w(dp(900.)).child(content)
     }
 
     fn review_picture(&self, panel: Div, view: &Preview, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let (width, height) = view.frame.size();
-        let h = (w.viewport_size().height.as_f32() - 406.).clamp(124., 500.);
+        let factor = ui_factor(w);
+        let h = (w.viewport_size().height.as_f32() - 406. * factor).clamp(124., 500. * factor);
         let detail = format!(
             "{width} × {height}  ·  {} 秒后丢弃",
             view.start.remaining(SECONDS)
@@ -218,7 +227,7 @@ impl Desktop {
 }
 
 fn controls() -> Div {
-    row().gap(px(8.)).flex_wrap().w_full()
+    row().gap(dp(8.)).flex_wrap().w_full()
 }
 
 impl Preview {

@@ -151,8 +151,8 @@ impl Desktop {
         let timing = self.prefs.screenshot;
         let button = |id, label: &'static str, selected| {
             self.button(id, label, selected, cx)
-                .px(px(if narrow { 7. } else { 10. }))
-                .h(px(32.))
+                .px(dp(if narrow { 7. } else { 10. }))
+                .h(dp(32.))
                 .child(label)
                 .a11y_disabled(false)
         };
@@ -161,38 +161,38 @@ impl Desktop {
                 .w_full()
                 .justify_between()
                 .flex_wrap()
-                .gap(px(6.))
+                .gap(dp(6.))
                 .child(bold("截图间隔", 15., p.text))
                 .child(
                     row()
-                        .gap(px(3.))
-                        .rounded(px(9.))
+                        .gap(dp(3.))
+                        .rounded(dp(9.))
                         .bg(rgb(p.base))
-                        .p(px(3.))
+                        .p(dp(3.))
                         .child(button(ScreenshotAuto, "自动", !timing.timed))
                         .child(button(ScreenshotTimed, "定时", timing.timed)),
                 ),
         );
         if timing.timed {
-            let mut times = row().flex_wrap().gap(px(3.));
+            let mut times = row().flex_wrap().gap(dp(3.));
             for (id, seconds, label) in PERIODS {
                 times = times.child(button(id, label, seconds == timing.seconds));
             }
-            let mut units = row().gap(px(2.)).rounded(px(9.)).bg(rgb(p.base)).p(px(2.));
+            let mut units = row().gap(dp(2.)).rounded(dp(9.)).bg(rgb(p.base)).p(dp(2.));
             for (id, _, label) in UNITS {
                 units = units.child(button(id, label, id == self.image_time.unit));
             }
             let custom = row()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .flex_wrap()
-                .child(div().w(px(102.)).child(
+                .child(div().w(dp(102.)).child(
                     Input::new(&self.image_time.field).aria_label("自定义截图间隔，至少 10 秒"),
                 ))
                 .child(units)
                 .child(
                     self.button(ApplyScreenshot, "应用截图间隔", false, cx)
                         .border_color(rgb(p.muted))
-                        .h(px(32.))
+                        .h(dp(32.))
                         .child("应用间隔")
                         .a11y_disabled(false),
                 );

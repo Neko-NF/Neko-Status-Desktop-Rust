@@ -27,6 +27,88 @@ const V2: &str = "Neko Next Electron/profile.v1.json";
 const V1: &str = "neko-status-desktop/neko-config.json";
 
 #[test]
+fn only_an_explicit_default_or_local_family_can_replace_the_current_font() {
+    use crate::preferences::UiFont;
+    let dir = Fixture::new();
+    let family = UiFont::try_from("Microsoft YaHei".to_string()).unwrap();
+    assert!(family.matches("雅黑") && family.matches("yahei"));
+    let current = Preferences {
+        font: UiFont::try_from("Noto Sans SC".to_string()).unwrap(),
+        ..Preferences::default()
+    };
+    let preview = |raw: &str| {
+        dir.put(V1, format!(r#"{{"uiFont":{raw},"themeMode":"dark"}}"#));
+        inspect_with_fonts(&dir.0, &[family]).unwrap()
+    };
+    for raw in [
+        "null",
+        "42",
+        "false",
+        r#""\u202e继承""#,
+        r#""../file""#,
+        r#""@微软雅黑""#,
+        r#"" Microsoft YaHei""#,
+        r#""A\u0000B""#,
+        &format!(r#""{}""#, "N".repeat(97)),
+    ] {
+        let bad = preview(raw);
+        assert_eq!(bad.ignored, ["界面字体"]);
+        assert_eq!(bad.portable.apply(current).font, current.font);
+    }
+    let missing = preview(r#""Not Installed""#);
+    assert_eq!(missing.ignored, ["界面字体（本机不可用）"]);
+    assert_eq!(missing.portable.apply(current).font, current.font);
+    assert!(missing.current());
+    for input in [
+        r#""微软雅黑""#,
+        r#""Microsoft YaHei""#,
+        r#""MICROSOFT YAHEI""#,
+    ] {
+        let approved = preview(input);
+        assert_eq!(approved.portable.apply(current).font, family);
+        assert!(approved.current());
+    }
+    let reset = preview(r#""""#);
+    assert_eq!(reset.portable.apply(current).font, UiFont::default());
+    dir.put(V1, r#"{"themeMode":"dark"}"#);
+    assert!(!reset.current());
+    let absent = inspect(&dir.0).unwrap();
+    assert_eq!(absent.portable.apply(current).font, current.font);
+    assert!(absent.ignored.is_empty());
+}
+
+#[test]
+fn only_exact_legacy_scale_values_override_the_current_preference() {
+    let dir = Fixture::new();
+    let current = Preferences {
+        scale: crate::preferences::UiScale::try_from(125).unwrap(),
+        ..Preferences::default()
+    };
+    for source in [
+        "null", r#""100""#, "100.0", "-90", "0", "50", "145", "201", "300", "true",
+    ] {
+        dir.put(V1, format!(r#"{{"themeMode":"light","uiScale":{source}}}"#));
+        let preview = inspect(&dir.0).unwrap();
+        assert_eq!(preview.ignored, ["界面缩放"]);
+        assert_eq!(preview.portable.apply(current).scale, current.scale);
+    }
+    dir.put(V1, r#"{"uiScale":100}"#);
+    assert_eq!(
+        inspect(&dir.0)
+            .unwrap()
+            .portable
+            .apply(current)
+            .scale
+            .percent(),
+        100
+    );
+    dir.put(V1, r#"{"themeMode":"dark"}"#);
+    let missing = inspect(&dir.0).unwrap();
+    assert!(missing.ignored.is_empty());
+    assert_eq!(missing.portable.apply(current).scale, current.scale);
+}
+
+#[test]
 fn screenshot_migration_never_uses_legacy_capture_or_stale_manual_flags() {
     let fixture = Fixture::new();
     let parse = |raw: &str| {
@@ -247,7 +329,7 @@ fn every_existing_slot_can_be_reviewed_in_isolation() {
         choices
             .last()
             .unwrap()
-            .preview_while(|| {
+            .preview_while(&[], || {
                 checks.set(checks.get() + 1);
                 checks.get() <= 4
             })

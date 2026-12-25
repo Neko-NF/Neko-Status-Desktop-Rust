@@ -62,6 +62,8 @@ KEEP 完整保留，REDESIGN 保留需求并重设流程，MERGE 合并到共同
 
 ## 调研怎样改变设计
 
+- [Microsoft 响应式布局](https://github.com/MicrosoftDocs/windows-dev-docs/blob/main/hub/apps/design/layout/responsive-design.md)和 [VS Code 辅助功能](https://code.visualstudio.com/docs/configure/accessibility/accessibility)支持按可用空间重排与独立缩放。沿用 v1.4.1 和 main 的「界面字体」「界面缩放」与八档比例（index.html:2074、2086 / 2169、2181，P settings:39–100、546），保留中西文样张与本机搜索。缩放不改显示器 DPI，贴靠小窗临时适配，放大窗口恢复选择。
+
 - [VS Code 配置文件](https://code.visualstudio.com/docs/configure/profiles)将预览与导入分开。[Windows NumberBox](https://learn.microsoft.com/en-us/windows/apps/design/controls/number-box)提供范围、提交与校验的交互参考。设置中并列当前值和可编辑值，错误时保留生效值，回车提交，导入前后逐项对照。确认后仍可还原。保留原版通用词，见[界面标准](UI-QUALITY.md)。
 - [Discord 官方活动共享 FAQ](https://support.discord.com/hc/en-us/articles/7931156448919-Activity-Sharing-on-Discord-FAQ) 将游戏提醒、共享总开关与可见受众区分。因此接收、发布、缩略图、受众、暂停要分开。不要继承其默认公开选择。
 - [Microsoft 通知体验指南](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/app-notifications-ux-guidance) 强调减少打扰、尊重专注、点击回到对应上下文和清理过期内容。[官方快速入门](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/app-notifications-quickstart) 明确 Windows App SDK 提升权限程序不支持通知，需验证不可用反馈与应用内兜底。

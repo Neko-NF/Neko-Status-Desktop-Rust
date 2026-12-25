@@ -49,7 +49,7 @@ use gpui_kit::base::A11yDisabledExt;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{
-    component::{Theme as KitTheme, ThemeMode, switch::Switch},
+    component::{Theme as KitTheme, ThemeMode},
     prelude::*,
     *,
 };
@@ -102,6 +102,10 @@ enum Intent {
     Dark,
     Scheduled,
     ApplyNight,
+    ScaleDown,
+    ScaleUp,
+    ScaleReset,
+    FontReset,
     Blue,
     Iris,
     Graphite,
@@ -285,6 +289,7 @@ struct Desktop {
     device_info: system_view::Panel,
     scheme: Scheme,
     prefs: Preferences,
+    fonts: settings::font::Fonts,
     ink: Ink,
     field: Entity<InputState>,
     invalid: bool,
@@ -532,6 +537,7 @@ impl Desktop {
             wait: None,
             candidate_seen: None,
             prefs,
+            fonts: Default::default(),
             ink,
             persist,
             field,
@@ -568,6 +574,7 @@ impl Desktop {
             keys,
             return_focus: Home,
         };
+        app.sync_font(window, cx);
         app.apply(window, cx);
         app.prepare_automatic(window, cx);
         if app.host.borrow().snapshot().active {
@@ -630,6 +637,7 @@ impl Desktop {
             cx,
         );
         KitTheme::update(cx, |theme| {
+            theme.font_family = self.fonts.active.family.clone();
             theme.primary = rgb(p.accent).into();
             theme.background = rgb(p.base).into();
             theme.foreground = rgb(p.text).into();
@@ -834,8 +842,9 @@ impl Desktop {
                     }
                     _ => Page::Privacy,
                 };
-                #[cfg(windows)]
                 if self.page == Page::Settings {
+                    self.sync_font(w, cx);
+                    #[cfg(windows)]
                     self.refresh_startup();
                 }
                 if matches!(id, Details | RecoverSettings) {
@@ -854,6 +863,8 @@ impl Desktop {
                 };
                 self.refresh_theme(w, cx, true);
             }
+            ScaleDown | ScaleUp | ScaleReset => self.change_scale(id, w, cx),
+            FontReset => return self.reset_font(w, cx),
             Auto | Light | Dark | Scheduled | ApplyNight | Blue | Iris | Graphite | Lavender
             | Apricot | Sakura | Ocean | WindowsAccent | Apply | Reset => {
                 self.change_settings(id, w, cx)
@@ -877,6 +888,9 @@ impl Desktop {
     // This shortcut may open a review, never select scope or commit anything.
     fn capture_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = &e.keystroke;
+        if self.scale_shortcut(e, w, cx) {
+            return;
+        }
         if self.ask_close || key.key != "enter" {
             return;
         }
@@ -950,7 +964,9 @@ impl Desktop {
             }
             (false, "escape") if self.ask_close => CancelClose,
             _ if self.ask_close => return,
-            (false, key) if self.page == Page::System && self.device_info.scroll_key(key) => {
+            (false, key)
+                if self.page == Page::System && self.device_info.scroll_key(key, ui_factor(w)) =>
+            {
                 w.prevent_default();
                 cx.stop_propagation();
                 cx.notify();
@@ -1060,12 +1076,12 @@ impl Desktop {
             .role(Role::Button)
             .aria_label(label)
             .cursor_pointer()
-            .rounded(px(8.))
-            .gap(px(8.))
-            .h(px(36.))
+            .rounded(dp(8.))
+            .gap(dp(8.))
+            .h(dp(36.))
             .flex_none()
-            .px(px(11.))
-            .text_size(px(14.))
+            .px(dp(11.))
+            .text_size(dp(14.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(foreground))
             .border_1()
@@ -1138,6 +1154,10 @@ impl Desktop {
                         | CancelPicture
                         | BackToPicture
                         | ZoomPicture
+                        | ScaleDown
+                        | ScaleUp
+                        | ScaleReset
+                        | FontReset
                         | PreviewSettings
                         | ChooseSource
                         | CancelImport
@@ -1191,42 +1211,41 @@ impl Desktop {
             now,
             self.prefs.still || cx.reduce_motion() || !w.is_visible(),
             p.text,
-            20.,
+            20. * ui_factor(w),
         );
         if animating {
             w.request_animation_frame();
         }
         let demo = self.fixed.is_some();
-        let brand = row()
-            .gap(px(7.))
-            .child(logo(p.accent))
-            .when(!small, |e| e.child(bold("Neko", 22., p.text)));
+        let brand = row().gap(dp(7.)).child(logo(p.accent)).when(!small, |e| {
+            e.child(bold("Neko", 22., p.text).font_family(UI_FONT))
+        });
         let mut nav = if side {
             col()
-                .w(px(184.))
+                .w(dp(184.))
                 .h_full()
-                .px(px(18.))
-                .py(px(24.))
+                .px(dp(18.))
+                .py(dp(24.))
                 .border_r_1()
         } else {
             row()
                 .w_full()
-                .h(px(if small { 50. } else { 68. }))
-                .px(px(if small {
+                .h(dp(if small { 50. } else { 68. }))
+                .px(dp(if small {
                     10.
                 } else {
-                    ((w.viewport_size().width.as_f32() - MAX_BODY) * 0.5).max(28.)
+                    ((w.viewport_size().width.as_f32() / ui_factor(w) - MAX_BODY) * 0.5).max(28.)
                 }))
                 .border_b_1()
         }
         .flex_none()
         .bg(rgb(if side { p.sidebar } else { p.surface }))
         .border_color(rgb(p.line))
-        .gap(px(if small { 2. } else { 6. }))
+        .gap(dp(if small { 2. } else { 6. }))
         .child(
             brand
-                .when(side, |e| e.mb(px(26.)).pl(px(8.)))
-                .when(!side && !small, |e| e.mr(px(25.))),
+                .when(side, |e| e.mb(dp(26.)).pl(dp(8.)))
+                .when(!side && !small, |e| e.mr(dp(25.))),
         );
         for (id, page, glyph, name) in [
             (Home, Page::Overview, Icon::Home, "概览"),
@@ -1237,7 +1256,7 @@ impl Desktop {
             let on = self.page == page || (id == Home && self.page == Page::System);
             nav = nav.child(
                 self.button(id, name, on, cx)
-                    .when(small, |e| e.px(px(6.)))
+                    .when(small, |e| e.px(dp(6.)))
                     .when(!small, |e| {
                         e.child(glyph.draw(if on { p.accent } else { p.quiet }, 17.))
                     })
@@ -1253,14 +1272,14 @@ impl Desktop {
         };
         nav.child(div().flex_1())
             .when(demo && !small, |e| {
-                e.child(text("演示数据", 12., p.quiet).px(px(9.)))
+                e.child(text("演示数据", 12., p.quiet).px(dp(9.)))
             })
             .child(
                 row()
-                    .gap(px(3.))
+                    .gap(dp(3.))
                     .child(
                         self.button(Notices, "本机提醒", self.page == Page::Notices, cx)
-                            .px(px(7.))
+                            .px(dp(7.))
                             .on_hover(cx.listener(|s, on: &bool, _, cx| {
                                 s.hovered = *on;
                                 cx.notify();
@@ -1269,7 +1288,7 @@ impl Desktop {
                     )
                     .child(
                         self.button(ToggleTheme, toggle.0, false, cx)
-                            .px(px(7.))
+                            .px(dp(7.))
                             .child(toggle.1.draw(p.text, 18.)),
                     ),
             )
@@ -1290,7 +1309,7 @@ impl Desktop {
         let line = |name: &'static str, value: &'static str| {
             row()
                 .w_full()
-                .py(px(15.))
+                .py(dp(15.))
                 .justify_between()
                 .border_b_1()
                 .border_color(rgb(p.line))
@@ -1304,9 +1323,9 @@ impl Desktop {
         } else {
             "返回概览"
         };
-        let mut body = col().gap(px(12.)).w_full().max_w(px(780.)).child(
+        let mut body = col().gap(dp(12.)).w_full().max_w(dp(780.)).child(
             row()
-                .gap(px(12.))
+                .gap(dp(12.))
                 .child(
                     self.button(Back, back_label, false, cx)
                         .child(Icon::Back.draw(p.text, 18.))
@@ -1323,19 +1342,18 @@ impl Desktop {
             .bg(rgb(p.surface))
             .border_1()
             .border_color(rgb(p.line))
-            .rounded(px(12.))
-            .px(px(if narrow { 14. } else { 24. }))
-            .py(px(12.));
+            .rounded(dp(12.))
+            .px(dp(if narrow { 14. } else { 24. }))
+            .py(dp(12.));
         match self.page {
             Page::System => return self.system_body(body, area, tall),
             Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
             Page::Settings => {
-                if self.ask_close {
-                    return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
-                }
                 let viewport = w.viewport_size();
-                let layouts = viewport.width.as_f32() >= 950. && viewport.height.as_f32() >= 600.;
-                return self.settings(body, narrow, area >= 916., layouts, cx);
+                let factor = ui_factor(w);
+                let layouts = viewport.width.as_f32() / factor >= 950.
+                    && viewport.height.as_f32() / factor >= 600.;
+                return self.settings(body, narrow, area >= 916., layouts, w, cx);
             }
             Page::Notices => {
                 let report = self.host.borrow().snapshot();
@@ -1355,7 +1373,7 @@ impl Desktop {
                 body = body
                     .child(
                         box_area
-                            .gap(px(10.))
+                            .gap(dp(10.))
                             .child(bold(heading, 18., p.text))
                             .child(text(reason, 14., p.quiet))
                             .child(line("上报状态", report.status)),
@@ -1405,16 +1423,18 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_system(w, w.is_visible(), cx);
-        if self.ask_close {
-            return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
-        }
+        scale_window(w, self.prefs.scale);
         let viewport = w.viewport_size();
-        let width = viewport.width.as_f32();
-        let height = viewport.height.as_f32();
+        let width = viewport.width.as_f32() / ui_factor(w);
+        let height = viewport.height.as_f32() / ui_factor(w);
+        if self.ask_close {
+            return self.close_dialog(width < 380., cx);
+        }
         let side = self.layout == Layout::Sidebar && width >= 950. && height >= 540.;
         let p = self.ink;
         let small = width < 700.;
-        let nav = self.navigation(side, small, w, cx);
+        let countdown = self.page == Page::Privacy && self.automatic.compact_countdown(w);
+        let nav = (!countdown).then(|| self.navigation(side, small, w, cx));
         let area = width - if side { 184. } else { 0. };
         let tall = height
             - if side {
@@ -1425,11 +1445,10 @@ impl Render for Desktop {
                 68.
             };
         let report = self.host.borrow().snapshot();
-        let tall = if report.active && self.page != Page::Overview {
-            tall - 52.
-        } else {
-            tall
-        };
+        let banner = report.active && self.page != Page::Overview && !self.picture.sending();
+        let unsaved = self.save_failed && self.page != Page::Settings && !self.automatic.busy();
+        let tall = if banner { tall - 52. } else { tall };
+        let tall = if unsaved { tall - 36. } else { tall };
         let body = if self.page == Page::Overview {
             self.overview(area, tall, w, cx)
         } else {
@@ -1439,7 +1458,7 @@ impl Render for Desktop {
             .flex()
             .when(!side, |e| e.flex_col())
             .size_full()
-            .font_family(UI_FONT)
+            .font(self.fonts.active.clone())
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
             .capture_any_mouse_down(cx.listener(|s, e, w, cx| {
@@ -1458,27 +1477,46 @@ impl Render for Desktop {
                 }
             }))
             .on_key_down(cx.listener(Self::key))
-            .child(nav)
+            .children(nav)
             .child(
                 col()
                     .id(("startup-stage", self.automatic.scroll_step()))
                     .min_h_0()
                     .flex_1()
-                    .when(report.active && self.page != Page::Overview, |e| {
+                    .when(unsaved, |e| {
                         e.child(
                             row()
                                 .flex_none()
                                 .w_full()
-                                .h(px(52.))
+                                .h(dp(36.))
+                                .justify_center()
+                                .bg(rgb(p.surface))
+                                .child(
+                                    gpui_kit::component::live_region::LiveRegion::new(
+                                        "unsaved-settings",
+                                        "更改未保存。请打开「设置」核对。",
+                                    )
+                                    .text_size(dp(13.))
+                                    .line_height(dp(19.))
+                                    .text_color(rgb(p.warning)),
+                                ),
+                        )
+                    })
+                    .when(banner, |e| {
+                        e.child(
+                            row()
+                                .flex_none()
+                                .w_full()
+                                .h(dp(52.))
                                 .items_center()
                                 .justify_center()
                                 .bg(rgb(p.banner))
                                 .child(
                                     row()
                                         .w_full()
-                                        .max_w(px(1048.))
-                                        .px(px(if small { 14. } else { 24. }))
-                                        .gap(px(10.))
+                                        .max_w(dp(1048.))
+                                        .px(dp(if small { 14. } else { 24. }))
+                                        .gap(dp(10.))
                                         .child(bold(report.status, 14., p.text))
                                         .when(!small, |e| {
                                             e.child(text(report.detail, 13., p.quiet))
@@ -1498,7 +1536,9 @@ impl Render for Desktop {
                             .min_h_0()
                             .items_center()
                             .when(self.page != Page::Overview, |e| {
-                                e.p(px(if small {
+                                e.p(dp(if countdown {
+                                    10.
+                                } else if small {
                                     14.
                                 } else if matches!(
                                     self.page,

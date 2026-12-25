@@ -2,11 +2,11 @@ use super::*;
 
 fn waiting(label: &'static str, p: Ink) -> impl IntoElement {
     row()
-        .h(px(36.))
-        .px(px(11.))
-        .rounded(px(8.))
+        .h(dp(36.))
+        .px(dp(11.))
+        .rounded(dp(8.))
         .bg(rgb(p.base))
-        .text_size(px(14.))
+        .text_size(dp(14.))
         .text_color(rgb(p.quiet))
         .id("confirm-wait")
         .role(Role::Button)
@@ -35,8 +35,8 @@ impl Desktop {
         // Include the focus ring without changing the button's hit box.
         let button = |id, label| {
             div()
-                .py(px(8.))
-                .my(px(-8.))
+                .py(dp(8.))
+                .my(dp(-8.))
                 .child(self.button(id, label, false, cx).child(label))
                 .a11y_disabled(false)
         };
@@ -62,7 +62,7 @@ impl Desktop {
         let summary = panel
             .child(
                 row()
-                    .gap(px(9.))
+                    .gap(dp(9.))
                     .child(Icon::Shield.draw(p.accent, 20.))
                     .child(bold(
                         if *startup {
@@ -132,7 +132,7 @@ impl Desktop {
             }))
             .child(
                 row()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .flex_wrap()
                     .child(button(CancelDevice, "取消"))
                     .child(
@@ -157,7 +157,7 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
-        row().w(px(116.)).h(px(36.)).flex_none().when_else(
+        row().w(dp(116.)).h(dp(36.)).flex_none().when_else(
             seconds == 0,
             |e| {
                 e.child(
@@ -175,7 +175,7 @@ impl Desktop {
                         .w_full()
                         .h_full()
                         .justify_center()
-                        .rounded(px(8.))
+                        .rounded(dp(8.))
                         .bg(rgb(p.base))
                         .role(Role::Button)
                         .aria_label(format!("{label}，{seconds} 秒后可重试"))
@@ -206,9 +206,9 @@ impl Desktop {
                             | UntilStop
                     ),
                     |b| {
-                        b.gap(px(4.)).px(px(7.)).child(
+                        b.gap(dp(4.)).px(dp(7.)).child(
                             div()
-                                .size(px(14.))
+                                .size(dp(14.))
                                 .when(selected, |e| e.child(Icon::Check.draw(p.accent, 14.))),
                         )
                     },
@@ -249,7 +249,7 @@ impl Desktop {
             }
         };
         let note = |s: &'static str| text(s, 13., p.quiet);
-        let actions = || row().flex_wrap().gap(px(8.));
+        let actions = || row().flex_wrap().gap(dp(8.));
         let label = |s: &'static str| bold(s, 14., p.text);
         let modes = |method| {
             actions()
@@ -294,10 +294,10 @@ impl Desktop {
             row()
                 .flex_wrap()
                 .justify_between()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .child(
                     row()
-                        .gap(px(10.))
+                        .gap(dp(10.))
                         .child(icon)
                         .child(bold(title, 18., p.text)),
                 )
@@ -360,9 +360,9 @@ impl Desktop {
                     } else {
                         fields.child(
                             row()
-                                .h(px(36.))
-                                .px(px(17.))
-                                .rounded(px(8.))
+                                .h(dp(36.))
+                                .px(dp(17.))
+                                .rounded(dp(8.))
                                 .bg(rgb(p.base))
                                 .child(text(name, 14., p.quiet))
                                 .a11y_disabled(true),
@@ -540,7 +540,7 @@ impl Desktop {
                 } else {
                     "将向下方服务器发送设备密钥和指纹，核对绑定。"
                 };
-                let save_key = Switch::new("remember-device")
+                let save_key = toggle_switch("remember-device", w)
                     .accessibility_label("使用 Windows 凭据管理器记住设备密钥")
                     .checked(*remember)
                     .color(rgb(p.accent))

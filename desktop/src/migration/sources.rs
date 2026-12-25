@@ -109,11 +109,16 @@ impl Source {
         Ok(file)
     }
 
+    #[cfg(test)]
     pub(super) fn preview(&self) -> Result<Preview> {
-        self.preview_while(|| true)
+        self.preview_while(&[], || true)
     }
 
-    pub fn preview_while(&self, valid: impl Fn() -> bool) -> Result<Preview> {
+    pub fn preview_while(
+        &self,
+        fonts: &[crate::preferences::UiFont],
+        valid: impl Fn() -> bool,
+    ) -> Result<Preview> {
         let check = || valid().then_some(()).ok_or(CHANGED);
         let slot = self.earlier.len();
         check()?;
@@ -121,8 +126,14 @@ impl Source {
         check()?;
         let bytes = contents(file, self.stamp.size, limit(slot))?;
         check()?;
-        let fields = parse::settings(&bytes, slot < 2)?
+        let mut fields = parse::settings(&bytes, slot < 2)?
             .ok_or("这份旧配置不完整。请核对原文件或选择其他来源。")?;
+        if let Some(font) = fields.portable.font {
+            fields.portable.font = font.installed(fonts);
+            if fields.portable.font.is_none() {
+                fields.ignored.push(super::MISSING_FONT);
+            }
+        }
         let mut inspected = Vec::with_capacity(slot + 1);
         for (index, expected) in self.earlier.iter().enumerate() {
             check()?;
@@ -152,7 +163,7 @@ impl Source {
         inspected.push(Some(Sha256::digest(&*bytes).into()));
         Ok(Preview {
             source: self.label,
-            portable: fields.portable,
+            portable: Box::new(fields.portable),
             interval: fields.interval,
             ignored: fields.ignored,
             rules: fields.rules,
@@ -164,7 +175,10 @@ impl Source {
 
 impl Preview {
     pub fn current(&self) -> bool {
-        self.selected.preview().is_ok_and(|now| &now == self)
+        // Recheck the file and the exact font approved at preview time.
+        self.selected
+            .preview_while(self.portable.font.as_slice(), || true)
+            .is_ok_and(|now| &now == self)
     }
 
     // While committing on Windows, FILE_SHARE_READ denies replacement or

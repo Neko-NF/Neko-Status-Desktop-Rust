@@ -1,5 +1,16 @@
 use super::*;
 
+impl Panel {
+    // A countdown can only proceed when the whole authorization is visible.
+    // At high zoom, give that one task the space otherwise occupied by navigation.
+    pub(crate) fn compact_countdown(&self, window: &Window) -> bool {
+        let size = window.viewport_size();
+        let factor = ui_factor(window);
+        matches!(self.phase, Phase::Countdown(_))
+            && (size.width.as_f32() / factor < 580. || size.height.as_f32() / factor < 560.)
+    }
+}
+
 impl Desktop {
     fn auto_button(&self, id: Intent, label: &'static str, cx: &Context<Self>) -> AnyElement {
         self.button(id, label, false, cx)
@@ -22,7 +33,7 @@ impl Desktop {
         let report = host.snapshot();
         let active = report.active;
         let title = row()
-            .gap(px(9.))
+            .gap(dp(9.))
             .child(Icon::Timer.draw(p.accent, 20.))
             .child(bold("启动后上报", 17., p.text));
         panel = panel.child(title);
@@ -96,13 +107,15 @@ impl Desktop {
 
     fn scope_details(&self, panel: Div, scope: Scope, minutes: u32) -> Div {
         let p = self.ink;
-        let label = format!(
-            "{} · 每 {} 秒 · {minutes} 分钟",
-            scope.label(),
-            self.profile.interval
-        );
+        let duration = format!("每 {} 秒 · {minutes} 分钟", self.profile.interval);
         panel
-            .child(bold(label, 14., p.text))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(dp(8.))
+                    .child(bold(scope.label(), 14., p.text))
+                    .child(bold(duration, 14., p.text).flex_none()),
+            )
             .when(scope.screen, |e| {
                 let interval =
                     settings::screenshot::frequency(self.profile.prefs.screenshot.interval());
@@ -132,11 +145,11 @@ impl Desktop {
         let cancel = |name| self.auto_button(CancelStartup, name, cx);
         let title = |name| {
             row()
-                .gap(px(9.))
+                .gap(dp(9.))
                 .child(Icon::Timer.draw(p.accent, 20.))
                 .child(bold(name, 18., p.text))
         };
-        let controls = || row().w_full().gap(px(8.)).flex_wrap();
+        let controls = || row().w_full().gap(dp(8.)).flex_wrap();
         let content = match &self.automatic.phase {
             Phase::Countdown(pending) => {
                 let flag = pending.visible.clone();
@@ -163,7 +176,7 @@ impl Desktop {
                 .size_full();
                 let progress = div()
                     .w_full()
-                    .h(px(5.))
+                    .h(dp(5.))
                     .rounded_full()
                     .bg(rgb(p.line))
                     .child(
@@ -209,6 +222,6 @@ impl Desktop {
             }
             Phase::Idle => panel,
         };
-        body.max_w(px(740.)).child(content)
+        body.max_w(dp(740.)).child(content)
     }
 }

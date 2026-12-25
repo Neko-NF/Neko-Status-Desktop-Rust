@@ -13,8 +13,9 @@ fn photo_canvas(
                 return;
             }
             let area = bounds.intersect(&w.content_mask().bounds);
-            let full =
-                area.size.width + px(0.5) >= px(side) && area.size.height + px(0.5) >= px(side);
+            let expected = side * ui_factor(w);
+            let full = area.size.width + px(0.5) >= px(expected)
+                && area.size.height + px(0.5) >= px(expected);
             let ok = w
                 .paint_image(bounds, bounds, Default::default(), image, 0, false)
                 .is_ok();
@@ -27,7 +28,7 @@ fn photo_canvas(
             }
         },
     )
-    .size(px(side))
+    .size(dp(side))
     .flex_none()
 }
 
@@ -37,7 +38,7 @@ impl Desktop {
         panel: Div,
         cx: &Context<Self>,
     ) -> Div {
-        let panel = panel.min_h(px(260.)).justify_center().items_center();
+        let panel = panel.min_h(dp(260.)).justify_center().items_center();
         if let Some(edit) = self.user.avatar.as_ref()
             && matches!(edit.phase, Phase::Pending(_))
         {
@@ -46,7 +47,7 @@ impl Desktop {
                 .child(
                     row()
                         .flex_wrap()
-                        .gap(px(8.))
+                        .gap(dp(8.))
                         .child(self.account_button(CancelAccount, "取消", cx))
                         .when_else(
                             edit.enabled && edit.ready(),
@@ -62,7 +63,7 @@ impl Desktop {
                             |e| {
                                 e.child(
                                     text("继续预览", 14., self.ink.quiet)
-                                        .px(px(12.))
+                                        .px(dp(12.))
                                         .a11y_disabled(true),
                                 )
                             },
@@ -88,7 +89,7 @@ impl Desktop {
             .child(
                 row()
                     .flex_wrap()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .child(
                         self.button(ChooseAvatar, "选择图片", false, cx)
                             .border_color(rgb(self.ink.muted))
@@ -103,7 +104,7 @@ impl Desktop {
     pub(in crate::account_view) fn current_avatar(&self, side: f32) -> Div {
         let p = self.ink;
         let tile = row()
-            .size(px(side))
+            .size(dp(side))
             .flex_none()
             .justify_center()
             .rounded_full()
@@ -120,7 +121,7 @@ impl Desktop {
         let tile = row()
             .id("avatar-crop")
             .flex_none()
-            .size(px(side))
+            .size(dp(side))
             .rounded_full()
             .justify_center()
             .bg(rgb(p.base))
@@ -148,7 +149,9 @@ impl Desktop {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::avatar_drag_start))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::avatar_drag_end))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::avatar_drag_end))
-            .on_mouse_move(cx.listener(move |s, e, w, cx| s.avatar_drag(e, side, w, cx)))
+            .on_mouse_move(
+                cx.listener(move |s, e, w, cx| s.avatar_drag(e, side * ui_factor(w), w, cx)),
+            )
             .on_scroll(cx.listener(Self::scroll_avatar))
         })
     }
@@ -159,9 +162,10 @@ impl Desktop {
         edit: &EditSession,
         who: account::Identity<'_>,
         narrow: bool,
-        short: bool,
+        tall: f32,
         cx: &Context<Self>,
     ) -> Div {
+        let short = edit.short_crop(tall);
         let p = self.ink;
         let button = |id, label: &'static str| {
             self.button(id, label, false, cx)
@@ -177,7 +181,7 @@ impl Desktop {
                 .a11y_disabled(false)
         };
         let note = |s| text(s, 14., p.quiet);
-        let actions = || row().gap(px(8.)).flex_wrap();
+        let actions = || row().gap(dp(8.)).flex_wrap();
         let seconds = Operation::Edit
             .seconds(who.site)
             .max(Operation::Me.seconds(who.site));
@@ -187,10 +191,10 @@ impl Desktop {
                 if wait == 0 {
                     return row()
                         .flex_none()
-                        .when(narrow, |e| e.py(px(4.)))
+                        .when(narrow, |e| e.py(dp(4.)))
                         .child(
                             self.button(id, label, false, cx)
-                                .w(px(116.))
+                                .w(dp(116.))
                                 .justify_center()
                                 .child(label),
                         )
@@ -201,10 +205,10 @@ impl Desktop {
                     .into_any_element()
             } else {
                 row()
-                    .h(px(36.))
-                    .w(px(116.))
+                    .h(dp(36.))
+                    .w(dp(116.))
                     .justify_center()
-                    .rounded(px(8.))
+                    .rounded(dp(8.))
                     .bg(rgb(p.base))
                     .id("avatar-not-ready")
                     .role(Role::Button)
@@ -215,7 +219,7 @@ impl Desktop {
             };
             row()
                 .flex_none()
-                .when(narrow, |e| e.py(px(4.)))
+                .when(narrow, |e| e.py(dp(4.)))
                 .child(control)
                 .into_any_element()
         };
@@ -225,7 +229,7 @@ impl Desktop {
         });
         let heading = |title| {
             if short {
-                panel.py(px(10.)).gap(px(6.))
+                panel.py(dp(10.)).gap(dp(6.))
             } else {
                 panel.child(bold(title, 19., p.text))
             }
@@ -233,7 +237,7 @@ impl Desktop {
         let identity = || {
             let name = who.profile.map_or("", |p| p.username.as_str());
             col()
-                .gap(px(5.))
+                .gap(dp(5.))
                 .w_full()
                 .child(connection::destination(
                     &format!("{name}  ·  UID {}", who.uid),
@@ -249,12 +253,12 @@ impl Desktop {
                     col()
                         .items_center()
                         .w_full()
-                        .p(px(18.))
-                        .gap(px(12.))
+                        .p(dp(18.))
+                        .gap(dp(12.))
                         .bg(rgb(p.base))
                         .border_1()
                         .border_color(rgb(p.line))
-                        .rounded(px(12.))
+                        .rounded(dp(12.))
                         .child(self.current_avatar(88.))
                         .when(
                             matches!(edit.previous, Stamp::Set(_)) && self.user.icon.is_none(),
@@ -314,7 +318,7 @@ impl Desktop {
                 let mut controls = col()
                     .min_w(px(0.))
                     .flex_1()
-                    .gap(px(if short { 7. } else { 15. }))
+                    .gap(dp(if short { 7. } else { 15. }))
                     .when(short && !narrow, |e| e.child(heading_row()));
                 if draft.applied {
                     controls = controls
@@ -327,19 +331,19 @@ impl Desktop {
                         );
                 } else {
                     controls = controls
-                        .child(note("拖动或用方向键移动图片，滚轮缩放。"))
+                        .child(note("拖动或按方向键移动，滚轮缩放。"))
                         .child(
                             actions()
                                 .when_else(
                                     draft.crop.zoom > 100,
                                     |e| e.child(button(ZoomOutAvatar, "缩小")),
-                                    |e| e.child(note("缩小").px(px(12.)).a11y_disabled(true)),
+                                    |e| e.child(note("缩小").px(dp(12.)).a11y_disabled(true)),
                                 )
                                 .child(bold(format!("{}%", draft.crop.zoom), 14., p.text))
                                 .when_else(
                                     draft.crop.zoom < 320,
                                     |e| e.child(button(ZoomInAvatar, "放大")),
-                                    |e| e.child(note("放大").px(px(12.)).a11y_disabled(true)),
+                                    |e| e.child(note("放大").px(dp(12.)).a11y_disabled(true)),
                                 ),
                         )
                         .child(
@@ -354,13 +358,17 @@ impl Desktop {
                         );
                 }
                 let content = if narrow {
-                    col().items_center().gap(px(12.))
+                    col().items_center().gap(dp(12.))
                 } else {
                     row()
-                        .gap(px(if short { 20. } else { 28. }))
+                        .gap(dp(if short { 20. } else { 28. }))
                         .when(short, |e| e.items_start())
                 };
-                let side = if short || narrow { 176. } else { 256. };
+                let side = if short || narrow {
+                    (tall - 80.).clamp(104., 176.)
+                } else {
+                    256.
+                };
                 heading(title)
                     .when(short && narrow, |e| e.child(heading_row()))
                     .child(

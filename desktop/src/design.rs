@@ -8,6 +8,35 @@ pub const UI_FONT: &str = if cfg!(windows) {
     "Noto Sans CJK SC"
 };
 pub const MAX_BODY: f32 = 1840.;
+const BASE_REM: f32 = 16.;
+
+// Use rem units for app layout. Keep OS coordinates, hit tests, bitmap
+// dimensions and one-pixel hairlines in logical pixels.
+pub fn dp(value: f32) -> Rems {
+    rems(value / BASE_REM)
+}
+
+pub fn ui_factor(window: &Window) -> f32 {
+    window.rem_size().as_f32() / BASE_REM
+}
+
+pub fn scale_window(window: &mut Window, pref: crate::preferences::UiScale) {
+    let viewport = window.viewport_size();
+    let fit = pref.fitted(viewport.width.as_f32(), viewport.height.as_f32());
+    window.set_rem_size(px(BASE_REM * f32::from(fit) / 100.));
+}
+
+// Kit exposes discrete switch sizes even when the surrounding text uses rem.
+// Keep the standard hit target at smaller stops.
+pub fn toggle_switch(id: &'static str, window: &Window) -> component::switch::Switch {
+    use component::Sizable as _;
+    let switch = component::switch::Switch::new(id);
+    if ui_factor(window) >= 1.25 {
+        switch.large()
+    } else {
+        switch
+    }
+}
 
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -17,8 +46,8 @@ pub fn col() -> Div {
 }
 pub fn text(value: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px((size * 1.45).round()))
+        .text_size(dp(size))
+        .line_height(dp((size * 1.45).round()))
         .text_color(rgb(color))
         .child(value.into())
 }
@@ -29,7 +58,7 @@ pub fn bold(value: impl Into<SharedString>, size: f32, color: u32) -> Div {
 pub fn logo(color: u32) -> Svg {
     svg()
         .data(include_bytes!("../assets/brand/neko.svg"))
-        .size(px(34.))
+        .size(dp(34.))
         .text_color(rgb(color))
 }
 
@@ -100,7 +129,7 @@ pub enum Icon {
 }
 impl Icon {
     // Original paths on a 24-unit grid. Bell has its own provenance and motion.
-    pub fn draw(self, color: u32, side: f32) -> Svg {
+    pub fn svg(self) -> String {
         let path = match self {
             Self::Timer => "M9 2h6M12 2v3M18 7l2-2M20 13a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM12 9v4l3 2",
             Self::Check => "M4 12l5 5L20 6",
@@ -132,12 +161,15 @@ impl Icon {
             Self::Back => "M20 12H5m6-6-6 6 6 6",
             Self::Monitor => "M4 4h16q2 0 2 2v10H2V6q0-2 2-2ZM12 16v4m-5 0h10",
         };
-        let data = format!(
+        format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="{path}" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
-        );
+        )
+    }
+
+    pub fn draw(self, color: u32, side: f32) -> Svg {
         svg()
-            .data(data.as_bytes())
-            .size(px(side))
+            .data(self.svg().as_bytes())
+            .size(dp(side))
             .text_color(rgb(color))
             .flex_none()
     }

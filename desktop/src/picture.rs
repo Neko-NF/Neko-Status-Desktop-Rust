@@ -139,6 +139,10 @@ impl Panel {
     pub fn open(&self) -> bool {
         !matches!(self.step, Step::Closed)
     }
+    pub(super) fn sending(&self) -> bool {
+        matches!(self.step, Step::Sending(..))
+    }
+
     pub(super) fn review_scroll(&self) -> Option<&gpui::ScrollHandle> {
         match &self.step {
             Step::Review(view) => Some(&view.scroll),

@@ -21,7 +21,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub(super) fn scroll_key(&self, key: &str) -> bool {
+    pub(super) fn scroll_key(&self, key: &str, factor: f32) -> bool {
         let step = self.scroll.bounds().size.height * 0.8;
         let mut offset = self.scroll.offset();
         let bottom = -self.scroll.max_offset().y.max(px(0.));
@@ -30,8 +30,8 @@ impl Panel {
             "end" => bottom,
             "pageup" => offset.y + step,
             "pagedown" => offset.y - step,
-            "up" => offset.y + px(40.),
-            "down" => offset.y - px(40.),
+            "up" => offset.y + px(40. * factor),
+            "down" => offset.y - px(40. * factor),
             _ => return false,
         }
         .clamp(bottom, px(0.));
@@ -155,8 +155,13 @@ impl Desktop {
             }
             return;
         }
-        if panel.task.is_some() {
-            return;
+        if let Some(task) = &panel.task {
+            if !task.is_ready() {
+                return;
+            }
+            // The page can be opened again between the worker noticing it
+            // was dismissed and the next layout. Start with new baselines.
+            *panel = Panel::default();
         }
         panel.task = Some(cx.spawn_in(w, async move |weak, cx| {
             let mut source = reader();
@@ -234,11 +239,11 @@ impl Desktop {
                 .bg(rgb(p.surface))
                 .border_1()
                 .border_color(rgb(p.line))
-                .rounded(px(12.))
-                .p(px(if narrow { 14. } else { 22. }))
+                .rounded(dp(12.))
+                .p(dp(if narrow { 14. } else { 22. }))
                 .child(
                     row()
-                        .gap(px(8.))
+                        .gap(dp(8.))
                         .child(glyph.draw(p.accent, 20.))
                         .child(bold(name, 17., p.text)),
                 )
@@ -247,7 +252,7 @@ impl Desktop {
             return body.child(
                 group("暂时无法读取本机数据", Icon::Monitor)
                     .when(panel.task.is_some(), |e| {
-                        e.child(text("正在自动重试…", 14., p.quiet).mt(px(10.)))
+                        e.child(text("正在自动重试…", 14., p.quiet).mt(dp(10.)))
                     })
                     .child(
                         text(
@@ -255,7 +260,7 @@ impl Desktop {
                             14.,
                             p.quiet,
                         )
-                        .mt(px(12.)),
+                        .mt(dp(12.)),
                     ),
             );
         }
@@ -266,7 +271,7 @@ impl Desktop {
             Some(n) => format!("已连接 {} 张物理网卡", n.active),
         };
         let mut net =
-            group("网络状态", Icon::Network).child(text(status, 14., p.quiet).mt(px(10.)));
+            group("网络状态", Icon::Network).child(text(status, 14., p.quiet).mt(dp(10.)));
         let rates = network.and_then(|n| n.rates);
         if let Some(r) = rates {
             for (name, value, down, tint) in [
@@ -277,7 +282,7 @@ impl Desktop {
                     .child(
                         row()
                             .justify_between()
-                            .mt(px(16.))
+                            .mt(dp(16.))
                             .child(bold(name, 15., p.text))
                             .child(bold(rate_text(value), if narrow { 18. } else { 20. }, tint)),
                     )
@@ -286,7 +291,7 @@ impl Desktop {
             net = net.child(
                 row()
                     .justify_between()
-                    .mt(px(6.))
+                    .mt(dp(6.))
                     .child(text("1 分钟前", 12., p.quiet))
                     .child(text("现在", 12., p.quiet)),
             );
@@ -302,11 +307,11 @@ impl Desktop {
                     .items_center()
                     .justify_center()
                     .flex_1()
-                    .min_h(px(104.))
+                    .min_h(dp(104.))
                     .child(text(message, 14., p.quiet)),
             );
         }
-        let mut system = group("系统信息", Icon::Monitor).gap(px(10.));
+        let mut system = group("系统信息", Icon::Monitor).gap(dp(10.));
         let fields = [
             ("操作系统", sample.and_then(|s| s.os_version.clone())),
             ("CPU 型号", sample.and_then(|s| s.cpu_model.clone())),
@@ -337,9 +342,9 @@ impl Desktop {
             system = system.child(
                 row()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .when(index > 0, |e| {
-                        e.border_t_1().border_color(rgb(p.line)).pt(px(10.))
+                        e.border_t_1().border_color(rgb(p.line)).pt(dp(10.))
                     })
                     .child(text(name, 14., p.quiet).flex_none())
                     .child(
@@ -355,11 +360,11 @@ impl Desktop {
             .w_full()
             .flex_none()
             .when(!split, |e| e.flex_col())
-            .gap(px(14.))
+            .gap(dp(14.))
             .child(net)
             .child(system);
-        body.max_w(px(if split { 1024. } else { 780. }))
-            .h(px(height))
+        body.max_w(dp(if split { 1024. } else { 780. }))
+            .h(dp(height))
             .child(
                 div()
                     .relative()
@@ -454,9 +459,9 @@ fn plot(history: &VecDeque<(Duration, Rates)>, down: bool, tint: u32, p: Ink) ->
     )
     .size_full();
     col()
-        .gap(px(6.))
+        .gap(dp(6.))
         .child(text(format!("峰值 {}", rate_text(peak)), 12., p.quiet))
-        .child(div().w_full().h(px(68.)).child(chart))
+        .child(div().w_full().h(dp(68.)).child(chart))
 }
 
 #[cfg(test)]

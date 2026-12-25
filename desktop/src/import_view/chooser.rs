@@ -99,7 +99,12 @@ enum Found {
 }
 
 impl Request {
-    fn run(self, demo: bool, live: impl Fn() -> bool) -> Result<Found, &'static str> {
+    fn run(
+        self,
+        demo: bool,
+        fonts: &[preferences::UiFont],
+        live: impl Fn() -> bool,
+    ) -> Result<Found, &'static str> {
         match self {
             Self::Discover if demo => Ok(Found::Options(vec![
                 Choice::Example { backup: false },
@@ -115,7 +120,7 @@ impl Request {
                 ))
             }
             Self::Read(Choice::Existing(source)) if !demo => Ok(Found::Preview(
-                Some(source.preview_while(live)?),
+                Some(source.preview_while(fonts, live)?),
                 source.backup,
             )),
             Self::Read(Choice::Example { backup }) if demo => Ok(Found::Preview(None, backup)),
@@ -208,6 +213,7 @@ impl Desktop {
         self.transfer.review = None;
         self.transfer.notice = None;
         self.transfer.reading = true;
+        let fonts = self.fonts.families.clone();
         let started = Instant::now();
         self.keys[CancelImport as usize].focus(w, cx);
         self.transfer.task = Some(cx.spawn_in(w, async move |weak, cx| {
@@ -227,7 +233,7 @@ impl Desktop {
                     if !live() {
                         return Err(EXPIRED);
                     }
-                    request.run(demo, live)
+                    request.run(demo, &fonts, live)
                 })
                 .await;
             drop(reading);
@@ -332,9 +338,9 @@ impl Desktop {
             panel = panel.child(
                 row()
                     .w_full()
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .gap(px(8.))
+                    .p(dp(12.))
+                    .rounded(dp(8.))
+                    .gap(dp(8.))
                     .bg(rgb(p.base))
                     .id(("source", i))
                     .role(Role::Button)
@@ -354,7 +360,7 @@ impl Desktop {
                     .child(
                         col()
                             .flex_1()
-                            .gap(px(3.))
+                            .gap(dp(3.))
                             .child(bold(label, 14., p.text))
                             .when_some(item.when.as_ref(), |e, time| {
                                 e.child(text(time.clone(), 13., p.quiet))
@@ -362,7 +368,7 @@ impl Desktop {
                     )
                     .child(
                         row()
-                            .gap(px(4.))
+                            .gap(dp(4.))
                             .flex_none()
                             .child(text("预览", 14., p.accent))
                             .child(Icon::Next.draw(p.accent, 16.)),
@@ -376,7 +382,7 @@ impl Desktop {
         }
         panel.child(
             row()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .child(
                     self.button(CancelImport, "取消", false, cx)
                         .child("取消")

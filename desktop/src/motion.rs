@@ -1,6 +1,7 @@
 //! Bell paths and ring/slide recipes adapted from PulsoIcon Core 7.0.0.
 //! https://github.com/CityPulso/PulsoIcon-Package/tree/5179997995a71c227167196116367ece7c078b7e/packages/core/src
 //! Keep assets/icons/PulsoIcon-LICENSE.txt with the app (CityPulso and Lucide).
+use crate::design::{dp, ui_factor};
 use gpui::{Div, Transformation, div, point, prelude::*, px, radians, rgb, size, svg};
 use gpui_kit as gpui;
 use std::time::Instant;
@@ -208,11 +209,11 @@ pub fn activity(
             .data(data)
             .absolute()
             .inset_0()
-            .size(px(24.))
+            .size(dp(24.))
             .text_color(rgb(color))
     };
     div()
-        .size(px(24.))
+        .size(dp(24.))
         .relative()
         .flex_none()
         .child(layer(
@@ -220,8 +221,12 @@ pub fn activity(
             line,
         ))
         .child(
-            layer(include_bytes!("../assets/icons/activity-point.svg"), color)
-                .with_transformation(Transformation::translate(point(px(x - 21.), px(y - 13.)))),
+            layer(include_bytes!("../assets/icons/activity-point.svg"), color).with_transformation(
+                Transformation::translate(point(
+                    px((x - 21.) * ui_factor(w)),
+                    px((y - 13.) * ui_factor(w)),
+                )),
+            ),
         )
 }
 
@@ -259,16 +264,17 @@ pub fn lock(
             .data(data)
             .absolute()
             .inset_0()
-            .size(px(24.))
+            .size(dp(24.))
             .text_color(rgb(color))
     };
     div()
-        .size(px(24.))
+        .size(dp(24.))
         .relative()
         .flex_none()
         .child(
-            layer(include_bytes!("../assets/icons/lock-shackle.svg"))
-                .with_transformation(Transformation::translate(point(px(0.), px(dy)))),
+            layer(include_bytes!("../assets/icons/lock-shackle.svg")).with_transformation(
+                Transformation::translate(point(px(0.), px(dy * ui_factor(w)))),
+            ),
         )
         .child(layer(include_bytes!("../assets/icons/lock-body.svg")))
 }

@@ -244,7 +244,7 @@ impl Desktop {
         let cancel = button(CancelPicker, "返回名单");
         let panel = panel.child(
             row()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .child(Icon::Shield.draw(p.accent, 20.))
                 .child(bold("选择要保护的窗口", 17., p.text)),
         );
@@ -257,7 +257,7 @@ impl Desktop {
             Picker::Failed(message) => {
                 return panel.child(text(*message, 14., p.warning)).child(
                     row()
-                        .gap(px(8.))
+                        .gap(dp(8.))
                         .child(cancel)
                         .child(button(PickApps, "重试")),
                 );
@@ -279,7 +279,7 @@ impl Desktop {
                 ))
                 .child(
                     row()
-                        .gap(px(8.))
+                        .gap(dp(8.))
                         .child(cancel)
                         .child(button(PickApps, "刷新")),
                 );
@@ -293,8 +293,8 @@ impl Desktop {
             let disabled = !selected && count == data.capacity;
             let handle = &handles[i % PAGE];
             let check = div()
-                .size(px(18.))
-                .rounded(px(4.))
+                .size(dp(18.))
+                .rounded(dp(4.))
                 .flex_none()
                 .border_1()
                 .border_color(rgb(if selected { p.accent } else { p.muted }))
@@ -305,9 +305,9 @@ impl Desktop {
             panel = panel.child(
                 row()
                     .w_full()
-                    .gap(px(10.))
-                    .p(px(10.))
-                    .rounded(px(8.))
+                    .gap(dp(10.))
+                    .p(dp(10.))
+                    .rounded(dp(8.))
                     .bg(rgb(if selected { p.selected } else { p.base }))
                     .id(("available-app", i))
                     .role(Role::Button)
@@ -334,7 +334,7 @@ impl Desktop {
             panel = panel.child(
                 row()
                     .flex_wrap()
-                    .gap(px(6.))
+                    .gap(dp(6.))
                     .when(data.page > 0, |e| e.child(button(PrevApps, "上一页")))
                     .child(text(format!("{} / {}", data.page + 1, pages), 14., p.quiet))
                     .when(data.page + 1 < pages, |e| {
@@ -355,13 +355,13 @@ impl Desktop {
                 14.,
                 p.text,
             ))
-            .child(row().flex_wrap().gap(px(8.)).child(cancel).when_else(
+            .child(row().flex_wrap().gap(dp(8.)).child(cancel).when_else(
                 count > 0,
                 |e| e.child(button(AddSelected, "添加到名单")),
                 |e| {
                     e.child(
                         text("添加到名单", 14., p.quiet)
-                            .px(px(11.))
+                            .px(dp(11.))
                             .a11y_disabled(true),
                     )
                 },
