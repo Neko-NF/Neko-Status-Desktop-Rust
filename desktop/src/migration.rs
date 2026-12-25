@@ -5,16 +5,17 @@ use crate::{
     preferences::{Mode, Preferences},
     privacy::valid_rules,
 };
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    fs::{self, Metadata, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
 
 mod parse;
+mod sources;
+pub use sources::{MAX_SOURCES, Source, sources};
 
 type Result<T> = std::result::Result<T, &'static str>;
 type Bytes = Zeroizing<Vec<u8>>;
@@ -30,9 +31,18 @@ const SOURCES: [(&str, [&str; 2]); 5] = [
         ["Electron v2 · 主文件", "Electron v2 · 备份"],
     ),
     ("neko-status-desktop", ["v1 · 主文件", "v1 · 备份"]),
-    ("NekoStatus", ["v1 · NekoStatus", "v1 · NekoStatus 备份"]),
-    ("Neko Status", ["v1 · Neko Status", "v1 · Neko Status 备份"]),
-    ("neko_status", ["v1 · neko_status", "v1 · neko_status 备份"]),
+    (
+        "NekoStatus",
+        ["v1 · NekoStatus 主文件", "v1 · NekoStatus 备份"],
+    ),
+    (
+        "Neko Status",
+        ["v1 · Neko Status 主文件", "v1 · Neko Status 备份"],
+    ),
+    (
+        "neko_status",
+        ["v1 · neko_status 主文件", "v1 · neko_status 备份"],
+    ),
 ];
 
 #[derive(PartialEq, Default)]
@@ -70,17 +80,11 @@ pub struct Preview {
     pub interval: Option<u32>,
     pub ignored: Vec<&'static str>,
     pub rules: Vec<String>,
-    base: PathBuf,
+    selected: Box<Source>,
     inspected: Vec<Option<[u8; 32]>>,
 }
 
 impl Preview {
-    /// Recheck *all* earlier candidates including absences and truncated files.
-    /// A newly readable primary invalidates a review of a lower-priority copy.
-    pub fn current(&self) -> bool {
-        inspect(&self.base).is_ok_and(|now| &now == self)
-    }
-
     /// The unchanged prefix belongs to Rust. The suffix is the list of additions
     /// to display before committing. Never drop a rule to make an import fit.
     pub fn merged_rules(&self, existing: &[String]) -> Result<Vec<String>> {
@@ -108,7 +112,7 @@ pub(crate) fn merge(existing: &[String], incoming: &[String]) -> Result<Vec<Stri
     Ok(result)
 }
 
-pub fn preview() -> Result<Preview> {
+fn legacy_directory() -> Result<PathBuf> {
     if !cfg!(windows)
         || crate::flag("--demo")
         || crate::flag("--pair-lab")
@@ -132,45 +136,17 @@ pub fn preview() -> Result<Preview> {
             return Err(READ);
         }
     }
-    inspect(&base)
+    Ok(base)
 }
 
+// Profile tests with a single known fixture do not choose by precedence.
+#[cfg(test)]
 pub(crate) fn inspect(base: &Path) -> Result<Preview> {
-    let mut inspected = Vec::new();
-    for (index, (folder, sources)) in SOURCES.into_iter().enumerate() {
-        let v2 = index == 0;
-        let name = if v2 {
-            "profile.v1.json"
-        } else {
-            "neko-config.json"
-        };
-        let limit = if v2 { PROFILE } else { LEGACY };
-        for (source, suffix) in sources.into_iter().zip(["", ".bak"]) {
-            let path = base.join(folder).join(format!("{name}{suffix}"));
-            let Some(bytes) = read(&path, limit)? else {
-                inspected.push(None);
-                continue;
-            };
-            inspected.push(Some(Sha256::digest(&*bytes).into()));
-            let Some(fields) = parse::settings(&bytes, v2)? else {
-                continue;
-            };
-            return Ok(Preview {
-                source,
-                appearance: fields.appearance,
-                interval: fields.interval,
-                ignored: fields.ignored,
-                rules: fields.rules,
-                base: base.to_owned(),
-                inspected,
-            });
-        }
-    }
-    if inspected.iter().any(Option::is_some) {
-        Err("未识别到完整的旧配置。原文件已保留。")
-    } else {
-        Err("未找到旧版配置或备份。")
-    }
+    let choices = sources::list(base)?;
+    let [source] = choices.as_slice() else {
+        return Err("请选择一份旧配置。");
+    };
+    source.preview()
 }
 
 fn linked(meta: &Metadata) -> bool {
@@ -187,6 +163,12 @@ fn linked(meta: &Metadata) -> bool {
 }
 
 pub(crate) fn read(path: &Path, limit: usize) -> Result<Option<Bytes>> {
+    open(path)?
+        .map(|(file, meta)| contents(file, meta.len(), limit))
+        .transpose()
+}
+
+fn open(path: &Path) -> Result<Option<(File, Metadata)>> {
     // Check ancestors before descending into a redirected profile directory.
     for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         #[cfg(windows)]
@@ -221,13 +203,20 @@ pub(crate) fn read(path: &Path, limit: usize) -> Result<Option<Bytes>> {
     }
     let file = options.open(path).map_err(|_| READ)?;
     let meta = file.metadata().map_err(|_| READ)?;
-    if linked(&meta) || !meta.is_file() || meta.len() > limit as u64 {
+    if linked(&meta) || !meta.is_file() {
         return Err(READ);
     }
-    let mut bytes = Bytes::new(vec![0; meta.len() as usize + 1]);
+    Ok(Some((file, meta)))
+}
+
+fn contents(mut file: File, len: u64, limit: usize) -> Result<Bytes> {
+    if len > limit as u64 {
+        return Err(READ);
+    }
+    let mut bytes = Bytes::new(vec![0; len as usize + 1]);
     let mut pos = 0;
     while pos < bytes.len() {
-        let size = (&file).read(&mut bytes[pos..]).map_err(|_| READ)?;
+        let size = file.read(&mut bytes[pos..]).map_err(|_| READ)?;
         if size == 0 {
             break;
         }
@@ -237,7 +226,7 @@ pub(crate) fn read(path: &Path, limit: usize) -> Result<Option<Bytes>> {
         return Err(READ);
     }
     bytes.truncate(pos);
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 #[cfg(test)]

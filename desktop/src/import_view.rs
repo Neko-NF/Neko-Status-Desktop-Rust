@@ -1,6 +1,7 @@
 //! A local review has its own lifetime and never grants permission to report.
 use super::*;
 use crate::desktop_guard as guard;
+mod chooser;
 
 const PERIODS: [(Intent, u32, &str); 7] = [
     (Every5, 5, "5 秒"),
@@ -23,6 +24,7 @@ enum Source {
 
 struct Review {
     source: Source,
+    backup: bool,
     label: &'static str,
     next: Preferences,
     seconds: u32,
@@ -46,12 +48,38 @@ impl Review {
 #[derive(Default)]
 pub(super) struct Transfer {
     review: Option<Review>,
+    choices: Option<chooser::Choices>,
+    reading: bool,
+    last_click: Option<(Instant, Point<Pixels>)>,
     task: Option<Task<()>>,
     notice: Option<&'static str>,
     sample_before: Option<(Preferences, u32, usize)>,
 }
 
 impl Transfer {
+    // A second press must not land on the setting revealed by the first.
+    // Only protect the previous hit position, never keyboard navigation.
+    pub fn protect(&mut self, event: &gpui::ClickEvent) {
+        self.last_click = (!event.is_keyboard()).then(|| (Instant::now(), event.position()));
+    }
+
+    pub fn repeated(&mut self, event: &gpui::MouseDownEvent) -> bool {
+        if event.button != gpui::MouseButton::Left {
+            return false;
+        }
+        let Some((at, pos)) = self.last_click.take() else {
+            return false;
+        };
+        if (at.elapsed() < Duration::from_millis(600) || event.click_count > 1)
+            && (pos.x - event.position.x).as_f32().abs() <= 8.
+            && (pos.y - event.position.y).as_f32().abs() <= 8.
+        {
+            self.last_click = Some((Instant::now(), pos));
+            return true;
+        }
+        false
+    }
+
     pub(super) fn feedback(&self) -> Option<&'static str> {
         self.notice
     }
@@ -67,6 +95,8 @@ impl Transfer {
     }
     pub fn dismiss(&mut self) {
         self.review = None;
+        self.choices = None;
+        self.reading = false;
         self.task = None;
         self.notice = None;
     }
@@ -277,6 +307,7 @@ impl Desktop {
     fn make_review(
         &self,
         file: Option<migration::Preview>,
+        backup: bool,
         epoch: u64,
     ) -> Result<Review, &'static str> {
         if epoch != guard::generation() || self.host.borrow().snapshot().active {
@@ -291,10 +322,22 @@ impl Desktop {
                     period,
                     self.profile.rules[..count].to_vec(),
                 )
+            } else if backup {
+                (
+                    Source::Sample,
+                    "演示 · Electron v2 备份",
+                    Preferences {
+                        mode: Mode::System,
+                        still: true,
+                        ..self.prefs
+                    },
+                    30,
+                    migration::merge(&self.profile.rules, &["Editor.exe".into()])?,
+                )
             } else {
                 (
                     Source::Sample,
-                    "演示 · 合成旧版配置",
+                    "演示 · v1 主文件",
                     Preferences {
                         close: preferences::CloseAction::Ask,
                         mode: Mode::Dark,
@@ -338,6 +381,7 @@ impl Desktop {
         };
         Ok(Review {
             source,
+            backup,
             label,
             next,
             seconds,
@@ -348,11 +392,7 @@ impl Desktop {
     }
 
     pub(super) fn restore_import_focus(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page == Page::Settings
-            && [CancelImport, CommitImport]
-                .iter()
-                .any(|&id| self.keys[id as usize].is_focused(w))
-        {
+        if self.page == Page::Settings && self.transfer.busy() {
             self.keys[Back as usize].focus(w, cx);
         }
     }
@@ -367,65 +407,16 @@ impl Desktop {
             return;
         }
         match id {
-            PreviewSettings if !self.transfer.busy() => {
-                self.transfer.dismiss();
-                let epoch = guard::generation();
-                let read = !flag("--demo") && !self.profile.can_undo();
-                self.transfer.task = Some(cx.spawn_in(w, async move |weak, cx| {
-                    let file = if read {
-                        cx.background_executor()
-                            .spawn(async { migration::preview().map(Some) })
-                            .await
-                    } else {
-                        Ok(None)
-                    };
-                    if !weak
-                        .update_in(cx, |s, w, cx| {
-                            match file.and_then(|file| s.make_review(file, epoch)) {
-                                Ok(review) => s.transfer.review = Some(review),
-                                Err(message) => {
-                                    s.transfer.dismiss();
-                                    s.transfer.notice = Some(message);
-                                    s.restore_import_focus(w, cx);
-                                }
-                            }
-                            cx.notify();
-                            s.transfer.review.is_some()
-                        })
-                        .unwrap_or(false)
-                    {
-                        return;
-                    }
-                    let mut ready = false;
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(200))
-                            .await;
-                        if !weak
-                            .update_in(cx, |s, w, cx| {
-                                let Some(review) = s.transfer.review.as_ref() else {
-                                    return false;
-                                };
-                                if !review.live() {
-                                    s.transfer.dismiss();
-                                    s.transfer.notice = Some(EXPIRED);
-                                    s.restore_import_focus(w, cx);
-                                    cx.notify();
-                                    return false;
-                                }
-                                if !ready && review.ready() {
-                                    ready = true;
-                                    cx.notify();
-                                }
-                                true
-                            })
-                            .unwrap_or(false)
-                        {
-                            break;
-                        }
-                    }
-                }));
-                self.keys[CancelImport as usize].focus(w, cx);
+            PreviewSettings if !self.transfer.busy() => self.start_transfer(w, cx),
+            ChooseSource
+                if self.transfer.choosing()
+                    || self
+                        .transfer
+                        .review
+                        .as_ref()
+                        .is_some_and(|r| !r.reverting()) =>
+            {
+                self.start_transfer(w, cx)
             }
             CancelImport => {
                 self.transfer.dismiss();
@@ -488,6 +479,9 @@ impl Desktop {
             .button(CancelImport, "取消预览", false, cx)
             .child("取消")
             .a11y_disabled(false);
+        if self.transfer.choosing() {
+            return self.choose_panel(panel, cx);
+        }
         let Some(review) = &self.transfer.review else {
             return panel
                 .child(text("正在读取旧版设置…", 14., p.quiet))
@@ -509,7 +503,9 @@ impl Desktop {
                         p.text,
                     )),
             )
-            .child(text(review.label, 14., p.accent))
+            .child(row().gap(px(8.)).flex_wrap().child(text(review.label,14.,p.accent))
+                .when(!undo,|e|e.child(self.button(ChooseSource,"重新选择",false,cx).child("重新选择").a11y_disabled(false))))
+            .when(review.backup, |e|e.child(text("这是备份，请核对最近添加的排除项是否齐全。",14.,p.warning)))
             .child(text(
                 if undo {
                     "将恢复导入前的外观、关闭方式和上报间隔，移除导入的排除项。手动新增与删除的规则会保留。"

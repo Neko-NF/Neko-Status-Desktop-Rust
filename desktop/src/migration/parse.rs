@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 type Object<'a> = HashMap<String, &'a RawValue>;
 const FORMAT: &str = "旧配置格式不受支持。请核对原文件。";
-const AMBIGUOUS: &str = "旧配置存在重复字段或结构过于复杂，未读取备份。";
+const AMBIGUOUS: &str = "旧配置存在重复字段或结构过于复杂，未导入。";
 
 pub(super) struct Settings {
     pub appearance: Appearance,
@@ -236,8 +236,6 @@ pub(super) fn settings(bytes: &[u8], is_v2: bool) -> Result<Option<Settings>> {
     let text = std::str::from_utf8(bytes).map_err(|_| READ)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     check_structure(text)?;
-    // Only an incomplete JSON document permits fallback. A conflicting
-    // complete document must not silently resurrect an older set of rules.
     let root = match from_str::<&RawValue>(text) {
         Ok(root) => root,
         Err(error) if error.is_eof() => return Ok(None),
