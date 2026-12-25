@@ -1,6 +1,6 @@
 //! Screen-only eligibility checks around the two sides of the GDI copy.
 use super::{
-    Attempt, Failure, Focus, Omitted, ScreenBlock, Source, UNAVAILABLE, Zeroizing, exclusion_key,
+    Attempt, Exclusions, Failure, Focus, Omitted, ScreenBlock, Source, UNAVAILABLE, Zeroizing,
     executable,
 };
 use std::cell::Cell;
@@ -66,14 +66,10 @@ impl Layout {
         &self,
         source: &S,
         focus: Focus,
-        rules: &[String],
+        rules: &Exclusions,
         stable: &impl Fn() -> Attempt<()>,
     ) -> Attempt<Vec<(u32, S::Process)>> {
         let mut owners = Vec::new();
-        let keys: Vec<_> = rules
-            .iter()
-            .map(|s| Zeroizing::new(exclusion_key(s)))
-            .collect();
         for (owner, _) in &self.windows {
             let pid = owner.pid;
             // The caller already pinned and checked the foreground owner.
@@ -90,8 +86,7 @@ impl Layout {
             let name = units
                 .and_then(|n| executable(&path, n))
                 .ok_or(block(ScreenBlock::Unknown))?;
-            let key = Zeroizing::new(exclusion_key(&name));
-            if keys.contains(&key) {
+            if rules.contains(&name) {
                 return Err(block(ScreenBlock::Excluded));
             }
             if super::hosted(&name) {
@@ -106,7 +101,7 @@ impl Layout {
 pub(super) fn capture<T>(
     source: &impl Inspect,
     focus: Focus,
-    rules: &[String],
+    rules: &Exclusions,
     current: &dyn Fn() -> bool,
     stable: impl Fn() -> Attempt<()>,
     purpose: Purpose,

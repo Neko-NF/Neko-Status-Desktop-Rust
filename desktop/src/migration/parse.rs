@@ -306,7 +306,9 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
         .iter()
         .map(|s| crate::privacy::program::legacy_rule(s))
         .collect::<Option<Vec<_>>>()
-        .ok_or("旧排除名单含无法识别的程序名或路径。请核对旧名单，设置尚未导入。")?;
+        .ok_or(
+            "无法识别旧名单中的程序名或路径，未导入。请核对旧名单，或用「选择程序」重新添加。",
+        )?;
     let rules = merge(&[], &names)?;
     if portable == Portable::default() && interval.is_none() && rules.is_empty() {
         // A recognized config with no portable values is authoritative. Do

@@ -24,6 +24,7 @@ struct Fixture {
     events: RefCell<Vec<Step>>,
     window: Cell<super::Focus>,
     path: Cell<&'static str>,
+    other_path: &'static str,
     title: Cell<&'static str>,
     change: fn(&Self, Step),
     layout: fn(&Self) -> Result<screen_guard::Layout, ScreenBlock>,
@@ -42,6 +43,7 @@ impl Default for Fixture {
                 tid: 3,
             }),
             path: Cell::new(r"C:\Samples\Editor.exe"),
+            other_path: r"C:\Samples\Σ.exe",
             title: Cell::new("夜航📝"),
             change: |_, _| {},
             layout: |s| Ok(s.primary()),
@@ -122,7 +124,7 @@ impl Source for Fixture {
         if *process == self.window.get().pid {
             copy(self.path.get(), buffer)
         } else {
-            copy(r"C:\Samples\Σ.exe", buffer)
+            copy(self.other_path, buffer)
         }
     }
 
@@ -787,6 +789,32 @@ fn excluded_name_only_short_circuits_before_any_caption_or_image() {
         ),
         (0, 0, 0)
     );
+}
+
+#[test]
+fn saved_v1_prefix_protects_the_foreground_and_other_windows() {
+    let rules = &["nOtEs.exe".to_owned()];
+    let foreground = Fixture {
+        path: Cell::new(r"C:\Samples\Notes.ExE.helper.exe"),
+        ..Default::default()
+    };
+    blocked(foreground.run(Scope { rules, ..both() }), Omitted::Excluded);
+    for step in [Length, Step::Text, Prepare, Copy] {
+        assert_eq!(foreground.seen(step), 0);
+    }
+
+    let background = Fixture {
+        other_path: r"C:\Other\Notes.EXE-副本.exe",
+        layout: |s| Ok(background(s, [10, 10, 100, 100])),
+        ..Default::default()
+    };
+    let items = background.run(Scope { rules, ..both() });
+    assert!(items.app.is_ok());
+    assert!(matches!(
+        items.screen,
+        Err(Omitted::Screen(ScreenBlock::Excluded))
+    ));
+    assert_eq!(background.seen(Copy), 0);
 }
 
 #[test]

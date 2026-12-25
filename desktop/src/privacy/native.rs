@@ -1,8 +1,8 @@
 //! A single, post-validation observation. There is no timer, cache, file,
 //! network client or UI in this module. Tests supply a fictional desktop.
 use super::{
-    AppMode, attachment::AppInfo, exclusion_key, manual::Frame, mosaic, shareable_title,
-    valid_rule, valid_rules,
+    AppMode, attachment::AppInfo, exclusion_key, manual::Frame, mosaic, program::Exclusions,
+    shareable_title, valid_rule, valid_rules,
 };
 use zeroize::Zeroizing;
 
@@ -265,14 +265,14 @@ fn observe<T>(
     // Keep the original process object alive throughout. This also prevents
     // its PID being recycled in between our separate observations.
     let (name, _owner) = identify()?;
-    let key = Zeroizing::new(exclusion_key(&name));
-    if scope.rules.iter().any(|rule| exclusion_key(rule) == *key) {
+    let rules = Exclusions::new(scope.rules);
+    if rules.contains(&name) {
         return Err(Failure::Omit(Omitted::Excluded));
     }
 
     // A UWP frame can display a different application's title. The host
     // basename cannot establish that the real app passed the exclusions.
-    if (purpose == Purpose::Manual || !scope.rules.is_empty()) && hosted(&name) {
+    if (purpose == Purpose::Manual || !rules.is_empty()) && hosted(&name) {
         return Err(Failure::Omit(Omitted::UnknownOwner));
     }
     let read = || {
@@ -298,14 +298,8 @@ fn observe<T>(
     let first = caption.then(read).transpose()?;
     let screen = if scope.screen {
         stable()?;
-        let picture = match screen_guard::capture(
-            source,
-            focus,
-            scope.rules,
-            &current,
-            stable,
-            purpose,
-            |check| {
+        let picture =
+            match screen_guard::capture(source, focus, &rules, &current, stable, purpose, |check| {
                 image(&|| {
                     authorized()?;
                     let size = check()?;
@@ -317,11 +311,10 @@ fn observe<T>(
                     }
                     Ok(size)
                 })
-            },
-        ) {
-            Err(Failure::Omit(why @ Omitted::Screen(_))) => Err(why),
-            result => result?.ok_or(Omitted::Unavailable),
-        };
+            }) {
+                Err(Failure::Omit(why @ Omitted::Screen(_))) => Err(why),
+                result => result?.ok_or(Omitted::Unavailable),
+            };
         if purpose == Purpose::Manual
             && let Err(why) = picture
         {

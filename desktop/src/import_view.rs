@@ -780,7 +780,7 @@ impl Desktop {
                     p.text,
                 ));
             if !undo {
-                list = list.child(text("只保存文件名。同名程序都会排除。", 14., p.quiet));
+                list = list.child(text("只保存文件名，沿用旧版的同名排除规则。", 14., p.quiet));
             }
             for name in changes {
                 let mut visible = String::new();

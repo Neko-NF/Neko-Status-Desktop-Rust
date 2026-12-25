@@ -1,6 +1,42 @@
 //! Rule sources share a filename, never a file handle. Old settings must
 //! remain portable even when a drive or program is no longer present.
-use super::{CodePointSetData, DefaultIgnorableCodePoint, valid_rule};
+use super::{CodePointSetData, DefaultIgnorableCodePoint, exclusion_key, valid_rule};
+use zeroize::Zeroizing;
+
+// v1 could store Notes.exe for Notes.exe.helper.exe. Its word boundary
+// was ASCII and did not apply before a digit, letter or underscore.
+fn legacy_prefix(value: &str) -> Option<&str> {
+    let at = value.as_bytes().get(1..)?.windows(5).position(|w| {
+        w[..4].eq_ignore_ascii_case(b".exe") && !w[4].is_ascii_alphanumeric() && w[4] != b'_'
+    })?;
+    value.get(..at + 5)
+}
+
+pub(super) struct Exclusions(Vec<Zeroizing<String>>);
+
+impl Exclusions {
+    pub(super) fn new(names: &[String]) -> Self {
+        Self(
+            names
+                .iter()
+                .map(|name| Zeroizing::new(exclusion_key(name)))
+                .collect(),
+        )
+    }
+
+    pub(super) fn contains(&self, name: &str) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let listed = |s: &str| self.0.contains(&Zeroizing::new(exclusion_key(s)));
+        listed(name) || legacy_prefix(name).is_some_and(listed)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 fn component(part: &str) -> bool {
     let hidden = CodePointSetData::new::<DefaultIgnorableCodePoint>();
@@ -64,11 +100,7 @@ pub(crate) fn legacy_rule(raw: &str) -> Option<String> {
     };
     // Electron used the first .exe followed by a word boundary. A directory
     // or an argument could therefore change the effective rule. Never guess.
-    if value.as_bytes().windows(5).any(|w| {
-        w[..4].eq_ignore_ascii_case(b".exe") && !w[4].is_ascii_alphanumeric() && w[4] != b'_'
-    }) || value.starts_with('\'')
-        || value.ends_with('\'')
-    {
+    if legacy_prefix(value).is_some() || value.starts_with('\'') || value.ends_with('\'') {
         return None;
     }
     if value.contains(['/', '\\']) {
@@ -93,6 +125,33 @@ pub(crate) fn legacy_rule(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actual_names_keep_the_v1_boundary_without_losing_the_full_name() {
+        let rules = Exclusions::new(&[
+            "notes.exe".into(),
+            "笔记.exe.copy.exe".into(),
+            ".exe.demo.exe".into(),
+        ]);
+        for name in [
+            "NOTES.EXE",
+            "Notes.eXe.2.exe",
+            "Notes.exe-随记.exe",
+            "笔记.EXE.COPY.exe",
+            ".exe.demo.EXE.helper.exe",
+        ] {
+            assert!(rules.contains(name), "{name}");
+        }
+        for name in [
+            "Notes.exeA.exe",
+            "Notes.exe1.exe",
+            "Notes.exe_.exe",
+            "MyNotes.exe",
+            "笔记.exe",
+        ] {
+            assert!(!rules.contains(name), "{name}");
+        }
+    }
 
     #[test]
     fn invalid_paths_never_reach_the_drive_check() {

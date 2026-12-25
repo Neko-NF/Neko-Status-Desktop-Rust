@@ -148,8 +148,7 @@ fn choose<'a, T>(
     let Some(name) = name.filter(|n| valid_rule(n) && valid_rules(rules)) else {
         return block(Skip::Unavailable);
     };
-    let key = exclusion_key(name);
-    if rules.iter().any(|rule| exclusion_key(rule) == key) {
+    if program::Exclusions::new(rules).contains(name) {
         return block(Skip::Excluded);
     }
 
