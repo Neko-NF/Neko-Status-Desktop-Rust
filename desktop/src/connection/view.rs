@@ -224,6 +224,8 @@ impl Desktop {
                                 | AllowApp
                                 | AllowTitle
                                 | AllowScreen
+                                | TestServer
+                                | StopTest
                                 | ForgetDevice
                         ),
                     |b| b.border_color(rgb(p.muted)),
@@ -236,6 +238,15 @@ impl Desktop {
         };
         let button = |id, label| option(id, label, false);
         let pending = |label| waiting(label, p);
+        let test_button = |check: Option<&probe::Check>| {
+            if check.is_some_and(probe::Check::waiting) {
+                pending("测试连接").into_any_element()
+            } else if check.is_some_and(probe::Check::active) {
+                button(StopTest, "停止测试").into_any_element()
+            } else {
+                button(TestServer, "测试连接").into_any_element()
+            }
+        };
         let note = |s: &'static str| text(s, 13., p.quiet);
         let actions = || row().flex_wrap().gap(px(8.));
         let label = |s: &'static str| bold(s, 14., p.text);
@@ -397,6 +408,12 @@ impl Desktop {
                     State::Paired { remembered: true } => "当前 Windows 账户已记住这台设备。",
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };
+                let test = self
+                    .connect
+                    .paired
+                    .as_ref()
+                    .filter(|probe| probe.matches(host.recipient(), guard::generation()))
+                    .map(|probe| &probe.check);
                 let reason = if !preview && !guard::monitor_ready() {
                     Some(WAIT_SESSION)
                 } else {
@@ -418,6 +435,12 @@ impl Desktop {
                                     && !self.storage_unavailable(),
                                 |e| e.child(button(ReviewShare, "设置上报")),
                             )
+                            .when(
+                                done && !preview
+                                    && guard::monitor_ready()
+                                    && host.origin().is_some(),
+                                |e| e.child(test_button(test)),
+                            )
                             .child(button(
                                 ForgetDevice,
                                 if state == State::RemovalFailed {
@@ -426,6 +449,12 @@ impl Desktop {
                                     "移除本机配对"
                                 },
                             )),
+                    )
+                    .when_some(
+                        test.and_then(probe::Check::message),
+                        |e, (message, failed)| {
+                            e.child(text(message, 14., if failed { p.warning } else { p.text }))
+                        },
                     )
             }
             Step::Register(draft) => self.register_form(panel, draft, preview, cx),
@@ -467,20 +496,7 @@ impl Desktop {
                 .child(
                     actions()
                         .child(button(Continue, "下一步"))
-                        .when(!preview, |e| {
-                            if check.waiting() {
-                                e.child(pending("测试连接"))
-                            } else {
-                                e.child(button(
-                                    TestServer,
-                                    if check.active() {
-                                        "停止测试"
-                                    } else {
-                                        "测试连接"
-                                    },
-                                ))
-                            }
-                        })
+                        .when(!preview, |e| e.child(test_button(Some(check))))
                         .child(button(CancelDevice, "取消")),
                 ),
             Step::Secret {

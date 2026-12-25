@@ -148,6 +148,7 @@ enum Intent {
     RetryPair,
     LoginMethod,
     TestServer,
+    StopTest,
     Continue,
     Verify,
     AcceptDevice,
@@ -612,7 +613,9 @@ impl Desktop {
     }
     fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.host.borrow_mut().cancel_unstarted();
-        if self.page == Page::Privacy && (self.automatic.busy() || self.connect.busy()) {
+        if self.page == Page::Privacy
+            && (self.automatic.busy() || self.connect.busy() || self.connect.testing())
+        {
             // The focused control disappears below. Retain keyboard navigation
             // on return, without activating a hidden window.
             self.keys[Privacy as usize].focus(w, cx);
@@ -672,6 +675,12 @@ impl Desktop {
                     return;
                 }
             }
+        }
+        if matches!(
+            id,
+            EditRules | OpenPicture | ReviewShare | ReviewStartup | ForgetDevice
+        ) {
+            self.connect.clear_test();
         }
         let mut focus = id;
         if matches!(
@@ -744,8 +753,8 @@ impl Desktop {
             ReviewShare | ReviewStartup | AllowBase | AllowApp | AllowTitle | AllowScreen
             | StartShare | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod
             | RegisterMethod | SubmitRegistration | LoginExisting | ChooseName | RetryPair
-            | TestServer | Continue | Verify | AcceptDevice | CancelDevice | ForgetDevice
-            | RemoveDevice | EditSite => {
+            | TestServer | StopTest | Continue | Verify | AcceptDevice | CancelDevice
+            | ForgetDevice | RemoveDevice | EditSite => {
                 return self.connection_action(id, w, cx);
             }
             Editor | Notes | Untitled | UnknownApp => {
@@ -918,6 +927,7 @@ impl Desktop {
                 CancelPicker
             }
             (false, "escape") if self.page == Page::Privacy && self.connect.editing() => CloseRules,
+            (false, "escape") if self.page == Page::Privacy && self.connect.testing() => StopTest,
             (false, "escape") if self.page == Page::Privacy && self.connect.busy() => CancelDevice,
             (false, "escape") if self.page != Page::Overview => Back,
             _ => return,
@@ -933,7 +943,7 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let p = self.ink;
-        let handle = self.keys[id as usize].clone();
+        let handle = self.keys[if id == StopTest { TestServer } else { id } as usize].clone();
         let bound_grant = matches!(id, RetryNow | WithdrawApp | WithdrawTitle | WithdrawScreen)
             .then(|| self.host.borrow().snapshot().grant_id);
         let primary = matches!(
@@ -1022,6 +1032,8 @@ impl Desktop {
                 if matches!(
                     id,
                     OpenPicture
+                        | TestServer
+                        | StopTest
                         | CancelStartup
                         | SaveStartup
                         | ForgetStartup

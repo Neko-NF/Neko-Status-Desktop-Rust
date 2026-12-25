@@ -345,6 +345,7 @@ impl Request<'_> {
         let cooldown = match self {
             Self::Login { .. } | Self::DeviceKey { .. } => Some(super::pairing_delay(true)),
             Self::Register { .. } => Some(&super::REGISTRATION),
+            Self::Health => Some(&super::READINESS),
             // A response may reach this layer after the UI revoked the
             // grant. Retain server limits independently of its receipts.
             Self::Validate { .. } | Self::Report { .. } => Some(super::pairing_delay(false)),

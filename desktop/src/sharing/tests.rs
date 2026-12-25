@@ -520,12 +520,17 @@ fn tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant() {
     assert!(guard::watch(&grant.stop, grant.epoch));
     let other = Arc::new(AtomicBool::new(false));
     let account_stop = Arc::new(AtomicBool::new(false));
+    let probe_stop = Arc::new(AtomicBool::new(false));
     assert!(guard::watch_account(&account_stop, grant.epoch));
     assert!(!guard::watch_account(&other, grant.epoch));
+    assert!(guard::watch_probe(&probe_stop, grant.epoch));
+    assert!(!guard::watch_probe(&other, grant.epoch));
     if case == "locked" {
         guard::interrupt();
         assert!(grant.stop.load(Ordering::Acquire));
         assert!(account_stop.load(Ordering::Acquire));
+        assert!(probe_stop.load(Ordering::Acquire));
+        assert!(!guard::watch_probe(&other, grant.epoch));
         assert!(!guard::watch_account(&other, grant.epoch));
         return;
     }
@@ -539,6 +544,8 @@ fn tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant() {
     let wait = begin_tray_exit();
     assert!(guard::closing());
     assert!(account_stop.load(Ordering::Acquire));
+    assert!(probe_stop.load(Ordering::Acquire));
+    assert!(!guard::watch_probe(&other, grant.epoch));
     assert!(!guard::watch_account(&other, grant.epoch));
     assert!(grant.stop.load(Ordering::Acquire));
     assert!(!state.active());

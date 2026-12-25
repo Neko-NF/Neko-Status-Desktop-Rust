@@ -15,6 +15,7 @@ use gpui_kit::component::input::InputEvent;
 #[derive(Default)]
 pub(super) struct Form {
     stage: Step,
+    paired: Option<probe::Paired>,
     editor: Option<rules::Editor>,
     reviewed: Option<Vec<String>>,
     epoch: u64,
@@ -87,6 +88,21 @@ impl Form {
             Step::Registered(_) => 8,
             Step::Removing(_) => 9,
             Step::Consent { .. } => 10,
+        }
+    }
+
+    pub(super) fn testing(&self) -> bool {
+        matches!(&self.stage, Step::Site {check, ..} if check.active())
+            || self.paired.as_ref().is_some_and(|p| p.check.active())
+    }
+
+    pub(super) fn has_paired_test(&self) -> bool {
+        self.paired.is_some()
+    }
+
+    pub(super) fn clear_test(&mut self) {
+        if self.paired.take().is_some() {
+            self.task = None;
         }
     }
 
@@ -242,6 +258,32 @@ pub(super) const INVALID_SERVER: &str =
     "请输入完整的服务器地址，例如 https://status.example.com，不含页面路径。";
 
 impl Desktop {
+    fn poll_test(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(probe) = self.connect.paired.as_mut() else {
+            return false;
+        };
+        let active = w.is_visible() && w.is_window_active();
+        if !active
+            || !guard::monitor_ready()
+            || !probe.matches(self.host.borrow().recipient(), guard::generation())
+            || (probe.check.active() && !guard::Foreground::read(w).valid())
+        {
+            self.connect.clear_test();
+            if self.keys[TestServer as usize].is_focused(w) {
+                self.keys[Privacy as usize].focus(w, cx);
+            }
+            cx.notify();
+            return false;
+        }
+        if probe.check.poll() {
+            if probe.check.waiting() && self.keys[TestServer as usize].is_focused(w) {
+                self.keys[Privacy as usize].focus(w, cx);
+            }
+            cx.notify();
+        }
+        probe.running()
+    }
+
     fn watch_form(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.connect.task = Some(cx.spawn_in(w, async move |weak, cx| {
             loop {
@@ -250,6 +292,9 @@ impl Desktop {
                     .await;
                 if !weak
                     .update_in(cx, |s, w, cx| {
+                        if s.connect.paired.is_some() {
+                            return s.poll_test(w, cx);
+                        }
                         if s.connect.poll() {
                             let focus = match s.connect.stage {
                                 Step::Registered(_) => {
@@ -257,6 +302,12 @@ impl Desktop {
                                     Some(LoginExisting)
                                 }
                                 Step::Failed { .. } => Some(RetryPair),
+                                Step::Site { ref check, .. }
+                                    if check.waiting()
+                                        && s.keys[TestServer as usize].is_focused(w) =>
+                                {
+                                    Some(Privacy)
+                                }
                                 _ => None,
                             };
                             if let Some(id) = focus
@@ -453,23 +504,62 @@ impl Desktop {
                         .fail("无法开始上报。请核对凭据与桌面状态，必要时重新配对。");
                 }
             }
+            StopTest if self.connect.testing() => {
+                if let Some(probe) = &mut self.connect.paired {
+                    probe.check.cancel();
+                } else if let Step::Site { check, .. } = &mut self.connect.stage {
+                    check.cancel();
+                }
+                focus = TestServer;
+            }
+            TestServer if self.connect.testing() => return,
+            TestServer
+                if matches!(state, State::Paired { .. })
+                    && ready
+                    && !preview
+                    && !self.connect.busy()
+                    && !self.automatic.busy()
+                    && !self.picture.open()
+                    && !self.ask_close =>
+            {
+                let host = self.host.borrow();
+                let Some(recipient) = host.recipient() else {
+                    return;
+                };
+                let mut probe = self
+                    .connect
+                    .paired
+                    .take()
+                    .filter(|p| p.matches(Some(recipient), epoch))
+                    .unwrap_or_else(|| probe::Paired::new(recipient, epoch));
+                probe.check.begin(recipient.1.to_owned(), epoch, window);
+                drop(host);
+                focus = if probe.check.waiting() {
+                    Privacy
+                } else {
+                    TestServer
+                };
+                let ticking = probe.running();
+                self.connect.paired = Some(probe);
+                if ticking {
+                    self.watch_form(w, cx);
+                }
+            }
             TestServer
                 if state == State::Local && !preview && ready && !self.storage_unavailable() =>
             {
                 let Step::Site { address, check, .. } = &mut self.connect.stage else {
                     return;
                 };
-                if check.active() {
-                    *check = probe::Check::default();
-                } else if let Some(origin) = protocol::origin(&address.read(cx).value()) {
-                    check.begin(origin, epoch);
+                if let Some(origin) = protocol::origin(&address.read(cx).value()) {
+                    check.begin(origin, epoch, window);
                 } else {
                     self.connect.error = Some(INVALID_SERVER);
                     address.update(cx, |v, cx| v.focus(w, cx));
                     cx.notify();
                     return;
                 }
-                focus = TestServer;
+                focus = if check.waiting() { Privacy } else { TestServer };
             }
             SubmitRegistration
                 if state == State::Local && ready && !self.storage_unavailable() && !preview =>

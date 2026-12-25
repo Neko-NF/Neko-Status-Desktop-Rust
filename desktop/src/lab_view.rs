@@ -35,7 +35,7 @@ impl Desktop {
             self.transfer.dismiss();
             cx.notify();
         }
-        if self.connect.busy() {
+        if self.connect.busy() || self.connect.has_paired_test() {
             self.connect.abandon();
             cx.notify();
         }
