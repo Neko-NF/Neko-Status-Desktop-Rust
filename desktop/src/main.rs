@@ -854,6 +854,9 @@ impl Desktop {
                 };
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
+                if matches!(id, Settings | RecoverSettings) {
+                    self.flush_page();
+                }
                 if id != Notices && !self.automatic.reading_status() {
                     self.read_automatic(cx);
                 }
@@ -873,7 +876,6 @@ impl Desktop {
                     _ => Page::Privacy,
                 };
                 if self.page == Page::Settings {
-                    self.flush_page();
                     self.sync_font(w, cx);
                     #[cfg(windows)]
                     self.refresh_startup();
