@@ -338,6 +338,9 @@ impl Desktop {
                 .child(transfer)
                 .when(can_choose_layout, |e| e.child(layout))
         };
+        let body = body.when(self.tray, |e| {
+            e.child(text("关闭窗口后在托盘运行。按 Ctrl+Q 退出。", 13., p.quiet))
+        });
         body.when(self.save_failed && !self.storage_unavailable(), |e| {
             e.child(text(
                 "设置未保存。请检查文件权限，重新打开窗口后再试。",

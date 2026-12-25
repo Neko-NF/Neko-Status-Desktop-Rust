@@ -213,6 +213,27 @@ fn grant_never_falls_back_to_defaults_after_a_saved_profile_vanishes() {
 }
 
 #[test]
+fn tray_reopen_guards_loaded_or_edited_rules_even_before_first_grant() {
+    let dir = Fixture::new();
+    let mut edited = dir.open();
+    edited.protect_missing();
+    assert!(edited.available());
+    edited
+        .save_rules(vec!["Editor.exe".into()], || true)
+        .unwrap();
+    let mut loaded = dir.open();
+    loaded.protect_missing();
+    fs::remove_file(dir.0.join(SETTINGS)).unwrap();
+    for session in [edited, loaded] {
+        let mut missing = dir.open();
+        missing.revisions = session.revisions;
+        missing.protect_missing();
+        assert!(!missing.available());
+        assert!(!missing.prepare_grant(|| true));
+    }
+}
+
+#[test]
 fn reopen_cannot_hide_missing_or_replaced_grant_settings() {
     let dir = Fixture::new();
     let mut current = dir.open();

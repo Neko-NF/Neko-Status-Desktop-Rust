@@ -12,7 +12,10 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -83,6 +86,7 @@ pub struct Revisions(Arc<Resident>);
 
 #[derive(Default)]
 struct Resident {
+    seen_settings: AtomicBool,
     expected: Mutex<Option<[u8; 32]>>,
     // Never put a failed draft, even its program names, into resident state.
     // Serialize explicit rule edits independently of background grant reads.
@@ -128,17 +132,14 @@ impl Profile {
     }
 
     fn protect_missing(&mut self) {
-        // This resident has already granted against a specific settings file.
-        // Do not treat its disappearance as a fresh install on tray reopen.
-        if matches!(self.storage, Some((_, Revision::Initial(_))))
-            && self
-                .revisions
-                .0
-                .expected
-                .lock()
-                .map_or(true, |stamp| stamp.is_some())
-        {
-            self.storage = None;
+        // Keep knowledge that this installation had settings independent
+        // from the digest of any current grant. A tray reopen before the
+        // first grant must not silently lose imported exclusions, either.
+        let seen = &self.revisions.0.seen_settings;
+        match &self.storage {
+            Some((_, Revision::Initial(_))) if seen.load(Ordering::Acquire) => self.storage = None,
+            Some((_, Revision::Initial(_))) => (),
+            _ => seen.store(true, Ordering::Release),
         }
     }
 
@@ -364,6 +365,7 @@ impl Profile {
             let _ = fs::remove_file(&tmp);
             return result;
         }
+        revisions.0.seen_settings.store(true, Ordering::Release);
         if !matches_bytes(&target, &bytes) {
             // Ambiguous outcome. Never write again from an obsolete in-memory copy.
             self.storage = None;
