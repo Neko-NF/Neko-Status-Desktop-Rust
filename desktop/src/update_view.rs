@@ -278,12 +278,12 @@ impl Desktop {
             _ => "预发布版",
         };
         let card = card
-            .gap(px(if narrow { 10. } else { 14. }))
-            .py(px(if narrow { 12. } else { 20. }))
+            .gap(dp(if narrow { 10. } else { 14. }))
+            .py(dp(if narrow { 12. } else { 20. }))
             .child(
-                row().gap(px(12.)).child(logo(p.accent)).child(
+                row().gap(dp(12.)).child(logo(p.accent)).child(
                     col()
-                        .gap(px(4.))
+                        .gap(dp(4.))
                         .child(bold("Neko Status Desktop", 18., p.text))
                         .child(text(
                             format!("当前版本 v{} · {track}", update::CURRENT),
@@ -297,9 +297,9 @@ impl Desktop {
         }
         let panel = &self.updates;
         let controls = row().justify_between().flex_wrap();
-        let controls = controls.gap(px(8.)).child(
+        let controls = controls.gap(dp(8.)).child(
             col()
-                .gap(px(4.))
+                .gap(dp(4.))
                 .child(bold("更新通道", 15., p.text))
                 .child(text("稳定版 · GitHub", 14., p.quiet)),
         );
@@ -327,7 +327,7 @@ impl Desktop {
             controls.child(text(wait, 14., p.quiet).a11y_disabled(true))
         };
         let card = card
-            .child(div().w_full().h(px(1.)).bg(rgb(p.line)))
+            .child(div().w_full().h(dp(1.)).bg(rgb(p.line)))
             .child(controls);
         let (message, color) = match &panel.result {
             None if panel.checking() => ("正在检查更新…".into(), p.accent),
@@ -360,11 +360,11 @@ impl Desktop {
                 .w_full()
                 .flex_wrap()
                 .justify_between()
-                .gap(px(6.))
+                .gap(dp(6.))
                 .child(
                     LiveRegion::new("update-status", message)
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(dp(14.))
+                        .line_height(dp(20.))
                         .text_color(rgb(color)),
                 )
                 .when_some(panel.checked.clone(), |e, stamp| {
@@ -437,14 +437,14 @@ impl Desktop {
         card.child(
             col()
                 .w_full()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .child(bold(caption, 15., p.text))
                 .child(text(offer.filename().replace('-', "-\u{200b}"), 13., p.quiet).w_full())
                 .when(saving, |view| {
                     view.child(
                         div()
                             .w_full()
-                            .h(px(5.))
+                            .h(dp(5.))
                             .rounded_full()
                             .bg(rgb(p.line))
                             .child(
@@ -458,15 +458,15 @@ impl Desktop {
                 })
                 .child(
                     LiveRegion::new("portable-transfer", status.0)
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(dp(14.))
+                        .line_height(dp(20.))
                         .text_color(rgb(status.1)),
                 )
                 .when(can_save, |view| {
                     view.child(
                         row()
                             .flex_wrap()
-                            .gap(px(10.))
+                            .gap(dp(10.))
                             .child(
                                 self.button(DownloadUpdate, "下载便携版", false, cx)
                                     .child("下载便携版")

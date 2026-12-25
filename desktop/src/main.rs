@@ -1121,7 +1121,6 @@ impl Desktop {
             Details
                 | ServiceHealth
                 | RefreshHealth
-                | CheckUpdate
                 | DownloadUpdate
                 | ConfirmPicture
                 | SaveStartup
@@ -1443,7 +1442,7 @@ impl Desktop {
                     e.child(text("演示", 12., p.quiet))
                 })
                 .when(self.page == Page::Settings && !self.transfer.busy(), |e| {
-                    e.w_full().child(div().flex_1()).child(
+                    e.w_full().flex_wrap().child(div().flex_1()).child(
                         self.button(UpdateCenter, self.update_title(), false, cx)
                             .child(text(self.update_title(), 14., p.accent))
                             .a11y_disabled(false),
