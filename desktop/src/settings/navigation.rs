@@ -2,7 +2,7 @@
 use super::*;
 
 impl Desktop {
-    fn may_reopen(&self) -> bool {
+    fn may_track_page(&self) -> bool {
         (!cfg!(windows) || (self.tray && desktop_guard::monitor_ready()))
             && self.can_remember_page()
     }
@@ -16,7 +16,7 @@ impl Desktop {
             || !self.profile.saved()
             || self.profile.rules_pending()
             || self.automatic.busy()
-            || self.automatic.configured()
+            || (self.automatic.configured() && !self.automatic.reading_status())
             || self.picture.open()
         {
             return false;
@@ -38,7 +38,11 @@ impl Desktop {
     }
 
     pub(crate) fn restore_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page == Page::Overview && self.prefs.reopen == Reopen::System && self.may_reopen() {
+        if self.page == Page::Overview
+            && self.prefs.reopen == Reopen::System
+            && !self.automatic.configured()
+            && self.may_track_page()
+        {
             self.page = Page::System;
             self.return_focus = SystemInfo;
             self.keys[Back as usize].focus(w, cx);
@@ -54,11 +58,18 @@ impl Desktop {
             _ => return,
         }
         .filter(|target| {
-            self.prefs.reopen != Reopen::Off && *target != self.prefs.reopen && self.may_reopen()
+            self.prefs.reopen != Reopen::Off
+                && *target != self.prefs.reopen
+                && self.may_track_page()
         });
     }
 
     pub(crate) fn flush_page(&mut self) -> bool {
+        // Only the candidate may change while the menu is reading WinCred.
+        // A confirmed choice or an indeterminate result still blocks the write.
+        if self.automatic.reading_status() {
+            return true;
+        }
         let Some(target) = self.pending_page.take() else {
             return true;
         };
@@ -91,8 +102,10 @@ impl Desktop {
                 self.host.borrow_mut().pause();
             }
         } else {
+            if next.reopen != self.prefs.reopen {
+                self.pending_page = None;
+            }
             self.prefs = next;
-            self.pending_page = None;
             self.save_failed = false;
         }
         cx.notify();

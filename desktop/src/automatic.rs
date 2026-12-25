@@ -130,6 +130,11 @@ impl Desktop {
                             return true;
                         };
                         s.automatic.stored = Stored::resolve(result);
+                        if s.automatic.configured() {
+                            s.pending_page = None;
+                        } else if s.page == Page::Settings && !s.transfer.busy() && !s.ask_close {
+                            s.flush_page();
+                        }
                         if warn_scope && !s.automatic.configured() {
                             s.automatic.note = None;
                         }

@@ -462,6 +462,7 @@ impl Desktop {
                 self.transfer.notice = Some(match result {
                     Ok(()) => {
                         self.prefs = self.profile.prefs;
+                        self.pending_page = None;
                         self.interval = self.profile.interval;
                         self.sync_period(w, cx);
                         self.image_time.sync(self.prefs.screenshot.seconds, w, cx);
