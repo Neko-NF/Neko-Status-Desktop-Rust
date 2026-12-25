@@ -36,6 +36,10 @@ struct Values {
     font: super::UiFont,
     #[serde(default, skip_serializing_if = "super::UiScale::is_default")]
     scale: super::UiScale,
+    #[serde(default, skip_serializing_if = "super::Layout::is_split")]
+    layout: super::Layout,
+    #[serde(default, skip_serializing_if = "super::Reopen::is_off")]
+    reopen: super::Reopen,
     #[serde(default, skip_serializing_if = "super::ScreenshotTiming::is_default")]
     screenshot: super::ScreenshotTiming,
     interval: u32,
@@ -48,6 +52,8 @@ impl Values {
             appearance: prefs.encode().ok_or(FAILED)?,
             font: prefs.font,
             scale: prefs.scale,
+            layout: prefs.layout,
+            reopen: prefs.reopen,
             close: prefs.close,
             screenshot: prefs.screenshot,
             interval,
@@ -67,6 +73,8 @@ impl Values {
         let mut prefs = Preferences::parse(&self.appearance).ok_or(CHANGED)?;
         prefs.font = self.font;
         prefs.scale = self.scale;
+        prefs.layout = self.layout;
+        prefs.reopen = self.reopen;
         prefs.close = self.close;
         prefs.screenshot = self.screenshot;
         Ok(prefs)
@@ -138,6 +146,7 @@ pub struct Revisions(Arc<Resident>);
 #[derive(Default)]
 struct Resident {
     seen_settings: AtomicBool,
+    missed_page: AtomicBool,
     expected: Mutex<Option<[u8; 32]>>,
     // Never put a failed draft, even its program names, into resident state.
     // Serialize explicit rule edits independently of background grant reads.
@@ -175,6 +184,28 @@ impl Profile {
 
     pub(crate) fn saved(&self) -> bool {
         matches!(self.storage, Some((_, Revision::Saved(_))))
+    }
+
+    pub(crate) fn missed_page(&self) -> bool {
+        self.revisions.0.missed_page.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn remember_page(&mut self, page: super::Reopen) -> bool {
+        let mut next = self.prefs;
+        if !self.saved() || next.reopen.is_off() || page.is_off() || self.rules_pending() {
+            return false;
+        }
+        if next.reopen == page {
+            return true;
+        }
+        next.reopen = page;
+        Values::new(next, self.interval, self.rules.clone())
+            .and_then(|next| self.write(next, self.undo.clone(), || true, || true, true))
+            .is_ok()
+    }
+
+    pub(crate) fn mark_missed_page(&self) {
+        self.revisions.0.missed_page.store(true, Ordering::Release);
     }
 
     pub fn available(&self) -> bool {
@@ -383,6 +414,17 @@ impl Profile {
         source: impl Fn() -> bool,
         valid: impl Fn() -> bool,
     ) -> Result<()> {
+        self.write(active, undo, source, valid, false)
+    }
+
+    fn write(
+        &mut self,
+        active: Values,
+        undo: Option<Values>,
+        source: impl Fn() -> bool,
+        valid: impl Fn() -> bool,
+        skip_busy_reader: bool,
+    ) -> Result<()> {
         let (dir, _) = self.storage.as_ref().ok_or(CHANGED)?;
         let verify = || {
             if !valid() || !source() {
@@ -396,6 +438,10 @@ impl Profile {
             }
             Ok(())
         };
+        // Windows can run a resident in more than one session of this user.
+        // Writers must not both validate the same revision before replacing it.
+        #[cfg(all(windows, not(test)))]
+        let _writer = crate::vault::settings_writer().map_err(|_| CHANGED)?;
         verify()?;
         let settings = Settings {
             version: 1,
@@ -412,7 +458,11 @@ impl Profile {
         let target = dir.join(SETTINGS);
         let tmp = dir.join(format!("settings-{}.tmp", uuid::Uuid::new_v4()));
         let revisions = self.revisions.clone();
-        let mut expected = revisions.0.expected.lock().map_err(|_| CHANGED)?;
+        let mut expected = if skip_busy_reader {
+            revisions.0.expected.try_lock().map_err(|_| CHANGED)?
+        } else {
+            revisions.0.expected.lock().map_err(|_| CHANGED)?
+        };
         let mut file = File::create_new(&tmp).map_err(|_| FAILED)?;
         let result = (|| {
             let written = file.write_all(&bytes).and_then(|_| file.sync_all());

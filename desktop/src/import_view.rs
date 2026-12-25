@@ -274,9 +274,9 @@ impl Desktop {
         } else if demo {
             "可预览示例，原设置不受影响。"
         } else if undo {
-            "可还原外观、关闭方式、上报与截图间隔，移除导入的排除项。"
+            "可还原外观、窗口偏好、上报与截图间隔，移除导入的排除项。"
         } else {
-            "导入外观、关闭方式、上报与截图间隔和排除名单，保留原文件。"
+            "导入外观、窗口偏好、上报与截图间隔和排除名单，保留原文件。"
         };
         panel
             .child(
@@ -570,13 +570,7 @@ impl Desktop {
                     Source::File(f) if !f.ignored.is_empty() => Some(f.ignored.join("、")),
                     _ => None,
                 },
-                |e, labels| {
-                    e.child(text(
-                        format!("{labels}无法导入，将沿用当前设置。"),
-                        13.,
-                        p.warning,
-                    ))
-                },
+                |e, labels| e.child(text(format!("已跳过{labels}。"), 13., p.warning)),
             )
             .when(matches!(&review.source, Source::File(_)), |e| {
                 e.child(text(
@@ -639,6 +633,27 @@ impl Desktop {
                         "{}%  →  {}%",
                         self.prefs.scale.percent(),
                         review.next.scale.percent()
+                    ),
+                ))
+            })
+            .when(self.prefs.reopen != review.next.reopen, |e| {
+                e.child(line(
+                    "启动时恢复上次页面",
+                    format!(
+                        "{}  →  {}",
+                        self.prefs.reopen.label(),
+                        review.next.reopen.label()
+                    ),
+                ))
+                .child(text("仅恢复概览或网络与系统信息。", 13., p.quiet))
+            })
+            .when(self.prefs.layout != review.next.layout, |e| {
+                e.child(line(
+                    "概览布局",
+                    format!(
+                        "{}  →  {}",
+                        self.prefs.layout.label(),
+                        review.next.layout.label()
                     ),
                 ))
             })

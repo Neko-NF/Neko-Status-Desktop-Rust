@@ -1,6 +1,7 @@
 //! Appearance and accent are independent. Save the user's seed, never the derived palette.
 use super::*;
 pub(crate) mod font;
+mod navigation;
 mod scale;
 pub(crate) mod screenshot;
 const SWATCHES: [Intent; 7] = [Blue, Iris, Graphite, Lavender, Apricot, Sakura, Ocean];
@@ -43,6 +44,8 @@ impl Desktop {
             Reset => {
                 self.prefs = Preferences {
                     close: self.prefs.close,
+                    layout: self.prefs.layout,
+                    reopen: self.prefs.reopen,
                     screenshot: self.prefs.screenshot,
                     ..Preferences::default()
                 };
@@ -88,7 +91,7 @@ impl Desktop {
         body: Div,
         narrow: bool,
         wide: bool,
-        can_choose_layout: bool,
+        fits: bool,
         w: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -222,7 +225,7 @@ impl Desktop {
             (Workbench, "工作台", Layout::Workbench),
             (Sidebar, "侧边栏", Layout::Sidebar),
         ] {
-            layouts = layouts.child(option(id, label, self.layout == layout));
+            layouts = layouts.child(option(id, label, prefs.layout == layout));
         }
         let appearance = section()
             .child(choices)
@@ -314,7 +317,31 @@ impl Desktop {
                     if self.invalid { p.danger } else { p.quiet },
                 ))
             });
-        let layout = section().child(responsive("本次概览布局").child(layouts));
+        let restore_label = "启动时恢复上次页面";
+        let saved = self.persist && !self.storage_unavailable();
+        let layout_title = if saved {
+            "概览布局"
+        } else {
+            "本次概览布局"
+        };
+        let layout = section()
+            .child(responsive(layout_title).child(layouts))
+            .when(!fits, |e| {
+                e.child(text(
+                    format!("放大窗口后显示{}布局。", prefs.layout.label()),
+                    13.,
+                    p.quiet,
+                ))
+            })
+            .when(saved, |e| {
+                e.child(divider())
+                    .child(line(restore_label).child(
+                        switch(restore_label, prefs.reopen != Reopen::Off).on_change(
+                            cx.listener(|s, value: &bool, w, cx| s.choose_reopen(*value, w, cx)),
+                        ),
+                    ))
+                    .child(text("仅恢复概览或网络与系统信息。", 13., p.quiet))
+            });
         let background = self.background_preferences(section(), cx);
         let reporting = self.report_preferences(section(), narrow, cx);
         let reporting = if self.storage_unavailable() || self.host.borrow().snapshot().active {
@@ -355,12 +382,7 @@ impl Desktop {
                     .flex()
                     .items_start()
                     .gap(dp(16.))
-                    .child(
-                        group()
-                            .child(appearance)
-                            .child(colors)
-                            .when(can_choose_layout, |e| e.child(layout)),
-                    )
+                    .child(group().child(appearance).child(colors).child(layout))
                     .child(group().child(reporting).child(background).child(transfer)),
             )
         } else {
@@ -369,7 +391,7 @@ impl Desktop {
                 .child(reporting)
                 .child(background)
                 .child(transfer)
-                .when(can_choose_layout, |e| e.child(layout))
+                .child(layout)
         }
     }
 }

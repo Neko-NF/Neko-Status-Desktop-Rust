@@ -2,7 +2,7 @@
 //! preferences. Unknown fields in a v1 file can include plaintext secrets.
 use super::{Mode, Portable, READ, RULES, Result, merge, valid_rules};
 use crate::preferences::{
-    CloseAction, Night, REPORT_SECONDS, SCREENSHOT_SECONDS, ScreenshotTiming,
+    CloseAction, Night, REPORT_SECONDS, Reopen, SCREENSHOT_SECONDS, ScreenshotTiming,
 };
 use serde_json::{from_str, value::RawValue};
 use std::collections::{HashMap, HashSet};
@@ -218,7 +218,23 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
             _ => None,
         });
     let screenshot = timing(row);
+    // Some v1 releases recorded lastPage even while restoration was disabled.
+    // It must not turn this preference on by itself.
+    let (reopen, skipped) = match value(row, "restoreLastState") {
+        Some("false") => (Some(Reopen::Off), false),
+        Some("true") => match value(row, "lastPage")
+            .filter(|raw| raw.len() <= 128)
+            .and_then(|raw| from_str::<String>(raw).ok())
+            .as_deref()
+        {
+            Some("page-device-status") => (Some(Reopen::System), false),
+            Some("mainDashboardArea") => (Some(Reopen::Overview), false),
+            _ => (Some(Reopen::Overview), row.contains_key("lastPage")),
+        },
+        _ => (None, false),
+    };
     let portable = Portable {
+        reopen,
         font: value(row, "uiFont")
             .filter(|s| s.len() <= crate::preferences::UiFont::MAX_JSON_BYTES)
             .and_then(|s| from_str(s).ok()),
@@ -233,6 +249,15 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     };
     let interval = interval(row, "reportInterval");
     let ignored = [
+        (
+            row.contains_key("restoreLastState") && reopen.is_none(),
+            "启动时恢复上次页面",
+        ),
+        (skipped, "旧版页面（改为概览）"),
+        (
+            value(row, "dashboardLayout").is_some_and(|v| v != "null" && v != "[]"),
+            "旧版卡片排列",
+        ),
         (
             screenshot.is_none()
                 && [

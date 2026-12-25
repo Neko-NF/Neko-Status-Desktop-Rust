@@ -50,6 +50,7 @@ const SOURCES: [(&str, [&str; 2]); 5] = [
 pub struct Portable {
     pub font: Option<crate::preferences::UiFont>,
     pub scale: Option<crate::preferences::UiScale>,
+    pub reopen: Option<crate::preferences::Reopen>,
     pub screenshot: Option<crate::preferences::ScreenshotTiming>,
     pub close: Option<crate::preferences::CloseAction>,
     pub theme: Option<Mode>,
@@ -65,6 +66,8 @@ impl Portable {
         Preferences {
             font: self.font.unwrap_or(current.font),
             scale: self.scale.unwrap_or(current.scale),
+            layout: current.layout,
+            reopen: self.reopen.unwrap_or(current.reopen),
             close: self.close.unwrap_or(current.close),
             screenshot: self.screenshot.unwrap_or(current.screenshot),
             mode: self.theme.unwrap_or(current.mode),

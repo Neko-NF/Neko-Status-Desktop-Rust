@@ -1,5 +1,32 @@
 use super::*;
 
+fn padding(width: f32, height: f32, snug: bool) -> f32 {
+    if snug {
+        6.
+    } else if width < 580. || height < 420. {
+        10.
+    } else if width < 940. {
+        20.
+    } else {
+        28.
+    }
+}
+
+impl Layout {
+    // The preference survives snapping a window or increasing the scale.
+    pub(super) fn fits(self, width: f32, height: f32) -> bool {
+        match self {
+            Self::Workbench => true,
+            Self::Sidebar => width >= 950. && height >= 540.,
+            Self::Split => {
+                let height = height - TOP_BAR;
+                let margins = 2. * padding(width, height, false);
+                width - margins >= 850. && height - margins >= 476.
+            }
+        }
+    }
+}
+
 impl Desktop {
     fn hero(
         &self,
@@ -179,6 +206,8 @@ impl Desktop {
             .child(text(
                 if self.storage_unavailable() {
                     "设置无法读取，已暂停上报"
+                } else if self.save_failed {
+                    "设置未保存，请重新核对"
                 } else if self.lab.status() == pairing::Status::Paired {
                     "已模拟配对，未上报"
                 } else if matches!(self.host.borrow().state(), device::State::Paired { .. }) {
@@ -197,7 +226,7 @@ impl Desktop {
                 if compact { 12. } else { 14. },
                 p.quiet,
             ));
-        let action = if self.storage_unavailable() {
+        let action = if self.storage_unavailable() || self.save_failed {
             "查看设置"
         } else {
             match self.host.borrow().state() {
@@ -208,7 +237,7 @@ impl Desktop {
         };
         let main = self
             .button(
-                if self.storage_unavailable() {
+                if self.storage_unavailable() || self.save_failed {
                     RecoverSettings
                 } else {
                     Details
@@ -569,6 +598,7 @@ impl Desktop {
         &self,
         width: f32,
         height: f32,
+        split: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -577,19 +607,10 @@ impl Desktop {
         // Even at 200% in a 960×640 window keep the sampling time visible.
         // Never compress the active reporting scope to make room.
         let snug = !reporting && width < 560. && height < 310.;
-        let pad = if snug {
-            6.
-        } else if width < 580. || height < 420. {
-            10.
-        } else if width < 940. {
-            20.
-        } else {
-            28.
-        };
+        let pad = padding(width, height, snug);
         let width = (width - 2. * pad).clamp(292., MAX_BODY);
         let top = pad.max((height - 1120.) * 0.5);
         let height = (height - 2. * pad).clamp(if snug { 258. } else { 290. }, 1120.);
-        let split = self.layout == Layout::Split && width >= 850. && height >= 476.;
         let gap = if snug {
             6.
         } else if height < 420. {

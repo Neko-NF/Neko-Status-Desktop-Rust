@@ -8,6 +8,12 @@ use zeroize::Zeroizing;
 pub(crate) mod account;
 #[cfg(all(windows, not(test)))]
 mod gate;
+
+#[cfg(all(windows, not(test)))]
+pub(crate) fn settings_writer() -> Result<std::os::windows::io::OwnedHandle, ()> {
+    gate::acquire("Settings")
+}
+
 pub(crate) mod servers;
 pub(crate) mod startup;
 #[cfg(windows)]

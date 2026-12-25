@@ -124,8 +124,58 @@ impl CloseAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    #[default]
+    Split,
+    Workbench,
+    Sidebar,
+}
+
+impl Layout {
+    fn is_split(&self) -> bool {
+        *self == Self::Split
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Split => "分栏",
+            Self::Workbench => "工作台",
+            Self::Sidebar => "侧边栏",
+        }
+    }
+}
+
+// Intentionally separate from Page. Adding a destination must never make
+// its credentials, form contents or online requests restorable by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reopen {
+    #[default]
+    Off,
+    Overview,
+    System,
+}
+
+impl Reopen {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "关闭",
+            Self::Overview => "开启 · 概览",
+            Self::System => "开启 · 网络与系统信息",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
+    pub layout: Layout,
+    pub reopen: Reopen,
     pub font: UiFont,
     pub scale: UiScale,
     pub close: CloseAction,
@@ -142,6 +192,8 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            layout: Layout::default(),
+            reopen: Reopen::default(),
             font: UiFont::default(),
             scale: UiScale::default(),
             close: CloseAction::default(),
@@ -288,6 +340,8 @@ impl Preferences {
             None => Accent::Preset(value.parse().ok()?),
         };
         let prefs = Self {
+            layout: Layout::default(),
+            reopen: Reopen::default(),
             font: UiFont::default(),
             scale: UiScale::default(),
             close: CloseAction::default(),
@@ -340,6 +394,8 @@ mod tests {
                 Accent::Custom(0x001aff),
             ] {
                 let prefs = Preferences {
+                    layout: Layout::default(),
+                    reopen: Reopen::default(),
                     font: UiFont::default(),
                     scale: UiScale::default(),
                     close: CloseAction::default(),
