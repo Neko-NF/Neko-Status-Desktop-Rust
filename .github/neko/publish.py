@@ -75,6 +75,15 @@ def recheck_reviews(record):
     rows = reports(record["sha"], int(issuer))
     require(report_digest(rows) == record["report_digest"], "reviews changed since acceptance")
     now = datetime.now(timezone.utc)
+    run = record["candidate_run"]
+    name = "neko-desktop-evaluation-" + record["sha"]
+    result = api(f"actions/runs/{run}/artifacts?name={name}&per_page=100")
+    require(len(result["artifacts"]) == result["total_count"] == 1, "missing evaluation artifact")
+    item = result["artifacts"][0]
+    require(item["name"] == name and item["expired"] is False and
+            now < datetime.fromisoformat(item["expires_at"]) and
+            str(item["workflow_run"]["id"]) == run and item["workflow_run"]["head_sha"] == record["sha"]
+            and item["digest"] == record["evaluation_digest"], "evaluation changed or expired")
     for row in rows.values():
         age = now - datetime.fromisoformat(row["completed_at"])
         require(timedelta() <= age <= timedelta(days=7), "expired review")

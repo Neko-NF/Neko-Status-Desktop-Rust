@@ -28,7 +28,7 @@ class Evidence(unittest.TestCase):
         self.now = datetime(2025, 3, 1, tzinfo=timezone.utc)
         self.item = dict(digest="sha256:" + "7" * 64, created_at=(self.now - timedelta(days=1)).isoformat(),
                          expires_at=(self.now + timedelta(days=1)).isoformat())
-        self.binding = dict(sha="b" * 40, candidate_run="27", channel="stable", tag="v1.2.3",
+        self.binding = dict(evaluation_digest="sha256:" + "a"*64, sha="b" * 40, candidate_run="27", channel="stable", tag="v1.2.3",
                             sha256={name: "e" * 64 for name in a.FILES})
         self.rows = {}
         for index, (role, gates) in enumerate(a.ROLES.items(), 1):
@@ -95,8 +95,16 @@ class Evidence(unittest.TestCase):
         for row in self.rows.values():
             row.update(started_at=self.now.isoformat(), completed_at=self.now.isoformat())
         verdict = self.check()
-        with patch.dict(os.environ, {"NEKO_REVIEW_APP_ID": "31"}), patch.object(a.pub, "reports", return_value=self.rows):
+        item = dict(self.item, expired=False, name="neko-desktop-evaluation-" + verdict["sha"],
+                    workflow_run=dict(id=27, head_sha=verdict["sha"]), digest=verdict["evaluation_digest"])
+        with patch.dict(os.environ, {"NEKO_REVIEW_APP_ID": "31"}), \
+                patch.object(a.pub, "reports", return_value=self.rows), \
+                patch.object(a.pub, "api", return_value=dict(total_count=1, artifacts=[item])):
             a.pub.recheck_reviews(verdict)
+            item["expired"] = True
+            with self.assertRaises(SystemExit):
+                a.pub.recheck_reviews(verdict)
+            item["expired"] = False
             self.rows["privacy"]["conclusion"] = "failure"
             with self.assertRaises(SystemExit):
                 a.pub.recheck_reviews(verdict)
