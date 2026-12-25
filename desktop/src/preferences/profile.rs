@@ -11,6 +11,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -62,7 +63,13 @@ enum Revision {
     Saved([u8; 32]),
 }
 
+// The resident keeps this across window destruction. Only a successful local
+// write or explicit new consent can advance the digest used by a live grant.
+#[derive(Clone, Default)]
+pub struct Revisions(Arc<Mutex<Option<[u8; 32]>>>);
+
 pub struct Profile {
+    revisions: Revisions,
     pub prefs: Preferences,
     pub interval: u32,
     pub rules: Vec<String>,
@@ -80,15 +87,18 @@ impl Default for Profile {
             imported: false,
             undo: None,
             storage: None,
+            revisions: Default::default(),
         }
     }
 }
 
 impl Profile {
-    pub fn load() -> Self {
-        directory()
+    pub fn load(revisions: Revisions) -> Self {
+        let mut profile = directory()
             .and_then(|dir| Self::open(dir).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        profile.revisions = revisions;
+        profile
     }
 
     fn open(dir: PathBuf) -> Result<Self> {
@@ -126,27 +136,41 @@ impl Profile {
             rules: settings.active.rules,
             imported: settings.undo.is_some(),
             undo: settings.undo,
+            revisions: Default::default(),
             storage: Some((dir, Revision::Saved(Sha256::digest(&*bytes).into()))),
         })
     }
 
-    /// Keep a fixed directory across the lifetime of a grant. Once this
-    /// installation has a settings file, its disappearance is not a reset.
+    /// Pin an actual file before consent. A grant must never reinterpret a
+    /// vanished settings file as a new installation, even between two ticks.
+    pub(crate) fn prepare_grant(&mut self, valid: impl Fn() -> bool) -> bool {
+        match &self.storage {
+            Some((_, Revision::Saved(_))) => self.current() && valid(),
+            Some((_, Revision::Initial(_))) => {
+                Values::new(self.prefs, self.interval, self.rules.clone())
+                    .and_then(|active| self.commit(active, None, || true, valid))
+                    .is_ok()
+            }
+            None => false,
+        }
+    }
+
     pub(crate) fn share_reader(
         &self,
     ) -> Option<impl Fn() -> Option<Profile> + Send + Sync + 'static> {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let (dir, revision) = self.storage.as_ref()?;
+        let (dir, Revision::Saved(stamp)) = self.storage.as_ref()? else {
+            return None;
+        };
+        let revisions = self.revisions.clone();
+        *revisions.0.lock().ok()? = Some(*stamp);
         let dir = dir.clone();
-        let saved = AtomicBool::new(matches!(revision, Revision::Saved(_)));
         Some(move || {
+            let expected = revisions.0.lock().ok()?;
             let fresh = Self::open(dir.clone()).ok()?;
-            if matches!(fresh.storage.as_ref()?.1, Revision::Saved(_)) {
-                saved.store(true, Ordering::Release);
-            } else if saved.load(Ordering::Acquire) {
-                return None;
+            match fresh.storage.as_ref()?.1 {
+                Revision::Saved(stamp) if *expected == Some(stamp) => Some(fresh),
+                _ => None,
             }
-            Some(fresh)
         })
     }
 
@@ -238,6 +262,8 @@ impl Profile {
         fs::create_dir_all(dir).map_err(|_| FAILED)?;
         let target = dir.join(SETTINGS);
         let tmp = dir.join(format!("settings-{}.tmp", uuid::Uuid::new_v4()));
+        let revisions = self.revisions.clone();
+        let mut expected = revisions.0.lock().map_err(|_| CHANGED)?;
         let mut file = File::create_new(&tmp).map_err(|_| FAILED)?;
         let result = (|| {
             let written = file.write_all(&bytes).and_then(|_| file.sync_all());
@@ -258,7 +284,11 @@ impl Profile {
             self.storage = None;
             return Err(CHANGED);
         }
-        self.storage = Some((dir.clone(), Revision::Saved(Sha256::digest(&bytes).into())));
+        let digest = Sha256::digest(&bytes).into();
+        if matches!(&self.storage,Some((_,Revision::Saved(old))) if *expected==Some(*old)) {
+            *expected = Some(digest);
+        }
+        self.storage = Some((dir.clone(), Revision::Saved(digest)));
         self.prefs = prefs;
         self.interval = settings.active.interval;
         self.rules = settings.active.rules;

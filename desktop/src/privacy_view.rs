@@ -117,7 +117,7 @@ impl Desktop {
         let mut rules = self.profile.rules.clone();
         let notes_excluded = rules
             .iter()
-            .any(|rule| rule.eq_ignore_ascii_case("Notes.exe"));
+            .any(|rule| privacy::exclusion_key(rule) == privacy::exclusion_key("Notes.exe"));
         if t.exclude && !notes_excluded && rules.len() < 64 {
             rules.push("Notes.exe".into());
         }

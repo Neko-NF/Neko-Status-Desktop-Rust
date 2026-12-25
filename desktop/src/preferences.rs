@@ -3,7 +3,7 @@ use crate::palette::{Accent, PRESETS, Scheme};
 use gpui_kit::WindowAppearance;
 use std::path::PathBuf;
 mod profile;
-pub use profile::Profile;
+pub use profile::{Profile, Revisions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {

@@ -40,7 +40,7 @@ pub fn valid_rules(rules: &[String]) -> bool {
             .all(|name| valid_rule(name) && names.insert(name.to_lowercase()))
 }
 
-fn exclusion_key(name: &str) -> String {
+pub(super) fn exclusion_key(name: &str) -> String {
     let nfc = ComposingNormalizer::new_nfc();
     let folded = nfc.normalize(name).to_lowercase().to_uppercase();
     nfc.normalize(&folded).into_owned()

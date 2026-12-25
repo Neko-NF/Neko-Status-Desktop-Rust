@@ -122,16 +122,28 @@ fn lock(state: &Mutex<Ledger>) -> MutexGuard<'_, Ledger> {
     })
 }
 
+/// An authorization decision is tied to a foreground window. A running
+/// grant is independent of that window and retains only the session epoch.
+pub struct Consent {
+    pub epoch: u64,
+    pub window: guard::Foreground,
+    pub minutes: u32,
+}
+
 impl Sharing {
     pub fn start(
         &mut self,
         origin: &str,
         key: &str,
         vault: Arc<Mutex<Vault>>,
-        minutes: u32,
-        epoch: u64,
+        consent: Consent,
         profile: &Profile,
     ) -> bool {
+        let Consent {
+            epoch,
+            window,
+            minutes,
+        } = consent;
         if self.active()
             || epoch != guard::generation()
             || !matches!(profile.interval, 5 | 10 | 15 | 30 | 60 | 120 | 300)
@@ -139,7 +151,6 @@ impl Sharing {
             || protocol::origin(origin).as_deref() != Some(origin)
             || !protocol::valid_key(key)
             || !profile.current()
-            || !guard::available()
         {
             return false;
         }
@@ -161,7 +172,11 @@ impl Sharing {
             desktop,
             limit: (minutes > 0).then(|| Duration::from_secs(u64::from(minutes) * 60)),
         });
-        if !guard::watch(&grant.stop, epoch) || !lock(&self.state).begin(grant.clone()) {
+        // Even a local settings read can block while the user switches away.
+        if !window.valid()
+            || !guard::watch(&grant.stop, epoch)
+            || !lock(&self.state).begin(grant.clone())
+        {
             return false;
         }
         #[cfg(windows)]

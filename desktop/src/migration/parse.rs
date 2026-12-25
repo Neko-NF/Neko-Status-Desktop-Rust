@@ -186,8 +186,10 @@ pub(super) fn settings(bytes: &[u8], is_v2: bool) -> Result<Option<Settings>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     check_structure(text)?;
     // Only readable truncation or an unrecognized legacy format permits fallback.
-    let Ok(root) = from_str::<&RawValue>(text) else {
-        return Ok(None);
+    let root = match from_str::<&RawValue>(text) {
+        Ok(root) => root,
+        Err(error) if !is_v2 || error.is_eof() => return Ok(None),
+        Err(_) => return Err(FORMAT),
     };
     if !root.get().starts_with('{') {
         return if is_v2 { Err(FORMAT) } else { Ok(None) };

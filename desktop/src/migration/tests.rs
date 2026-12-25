@@ -130,3 +130,13 @@ fn linked_file_or_directory_is_not_an_import_source() {
     .unwrap();
     assert!(inspect(&fixture.0).is_err());
 }
+
+#[test]
+fn ambiguous_v2_root_cannot_fall_back_to_older_rules() {
+    let fixture = Fixture::new();
+    fixture.put(&format!("{V2}.bak"), V2_DATA);
+    fixture.put(V2, format!("{V2_DATA} {{}}"));
+    assert!(inspect(&fixture.0).is_err());
+    fixture.put(V2, "{\"version\":");
+    assert_eq!(inspect(&fixture.0).unwrap().source, SOURCES[0].1[1]);
+}

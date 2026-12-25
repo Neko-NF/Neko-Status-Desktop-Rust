@@ -136,7 +136,10 @@ impl Desktop {
             .justify_between()
             .w_full()
             .child(bold("旧版设置", 15., p.text));
-        if !self.host.borrow().snapshot().active && !self.rehearse && (demo || cfg!(windows)) {
+        if !self.host.borrow().snapshot().active
+            && !self.rehearse
+            && (demo || (cfg!(windows) && self.persist))
+        {
             heading = heading.child(
                 self.button(PreviewSettings, label, false, cx)
                     .h(px(32.))
@@ -148,7 +151,7 @@ impl Desktop {
 
         let prompt = if self.host.borrow().snapshot().active {
             "暂停分享后可预览或还原设置。"
-        } else if self.rehearse || (!demo && !cfg!(windows)) {
+        } else if self.rehearse || (!demo && (!cfg!(windows) || !self.persist)) {
             "普通 Windows 模式下可从 Electron 迁移。"
         } else if demo {
             "试用合成配置，不访问旧文件。"

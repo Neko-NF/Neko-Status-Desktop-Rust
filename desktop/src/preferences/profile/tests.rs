@@ -133,6 +133,9 @@ fn changed_appearance_and_malformed_settings_block_replacement() {
 fn grant_never_falls_back_to_defaults_after_a_saved_profile_vanishes() {
     let dir = Fixture::new();
     let mut profile = dir.open();
+    assert!(profile.share_reader().is_none());
+    assert!(!profile.prepare_grant(|| false));
+    assert!(profile.prepare_grant(|| true));
     let read = profile.share_reader().unwrap();
     assert!(read().is_some());
     assert!(profile.save(
@@ -142,7 +145,34 @@ fn grant_never_falls_back_to_defaults_after_a_saved_profile_vanishes() {
         },
         10
     ));
-    assert_eq!(read().unwrap().prefs.mode, Mode::Dark);
+    // No intervening worker read before deleting the new file.
     fs::remove_file(dir.0.join(SETTINGS)).unwrap();
+    assert!(read().is_none());
+}
+
+#[test]
+fn grant_accepts_local_theme_after_window_reopen_but_rejects_external_equivalent_edit() {
+    let dir = Fixture::new();
+    let mut session = dir.open();
+    assert!(session.prepare_grant(|| true));
+    let read = session.share_reader().unwrap();
+    let mut reopened = dir.open();
+    reopened.revisions = session.revisions.clone();
+    assert!(reopened.save(
+        Preferences {
+            mode: Mode::Dark,
+            ..reopened.prefs
+        },
+        10
+    ));
+    assert_eq!(read().unwrap().prefs.mode, Mode::Dark);
+    let mut external = dir.open();
+    assert!(external.save(
+        Preferences {
+            mode: Mode::Light,
+            ..external.prefs
+        },
+        10
+    ));
     assert!(read().is_none());
 }

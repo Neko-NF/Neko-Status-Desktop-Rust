@@ -181,12 +181,13 @@ impl Desktop {
         let fixed = demo.then(|| history.demo(flag("--stale"), flag("--failed")));
         let keys = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         keys[Home as usize].focus(window, cx);
-        let persist = !flag("--demo")
+        let persist = std::env::var_os("NEKO_NEXT_HOME").is_none()
+            && !flag("--demo")
             && !flag("--pair-lab")
             && (cfg!(windows)
                 || (cfg!(target_os = "linux") && std::env::var_os("XDG_STATE_HOME").is_some()));
         let profile = if persist {
-            preferences::Profile::load()
+            preferences::Profile::load(host.borrow().revisions.clone())
         } else {
             preferences::Profile::default()
         };
@@ -922,7 +923,11 @@ fn main() {
     {
         // A pairing rehearsal never participates in the resident app, even when
         // --tray is present. Standard demo probes keep the close-to-exit contract.
-        let host = if flag("--pair-lab") || (flag("--demo") && !flag("--tray")) {
+        // Never connect an isolated Electron fixture to the normal Rust resident.
+        let host = if flag("--pair-lab")
+            || (flag("--demo") && !flag("--tray"))
+            || (std::env::var_os("NEKO_NEXT_HOME").is_some() && !flag("--demo"))
+        {
             None
         } else {
             match resident::start(flag("--demo"), flag("--no-tray")) {
