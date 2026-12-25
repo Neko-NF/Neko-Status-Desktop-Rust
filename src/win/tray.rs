@@ -5,6 +5,8 @@ use windows_sys::Win32::UI::Shell::*;
 pub const NOTIFY: u32 = WM_APP + 40;
 const OPEN: usize = 10;
 const EXIT: usize = 11;
+const PAUSE: usize = 12;
+type ShareMenu = (u32, fn() -> bool);
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 
 pub fn is_action(lp: LPARAM) -> bool {
@@ -18,10 +20,12 @@ pub struct Tray {
     data: NOTIFYICONDATAW,
     menu: HMENU,
     pub active: bool,
+    sharing: Option<ShareMenu>,
+    live: bool,
 }
 
 impl Tray {
-    pub fn new(host: HWND, icon: HICON, disabled: bool) -> Self {
+    pub fn new(host: HWND, icon: HICON, disabled: bool, sharing: Option<ShareMenu>) -> Self {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as _,
             hWnd: host,
@@ -41,6 +45,8 @@ impl Tray {
             data,
             menu: null_mut(),
             active: false,
+            sharing,
+            live: false,
         };
         if disabled || icon.is_null() {
             return tray;
@@ -72,11 +78,56 @@ impl Tray {
         }
         tray
     }
+    fn refresh_status(&mut self) -> bool {
+        let Some((_, active)) = self.sharing else {
+            return true;
+        };
+        let live = active();
+        if live == self.live {
+            return true;
+        }
+        let (label, tip) = if live {
+            (w!("分享中 · 仅设备状态"), "Neko · 分享设备状态，右键暂停")
+        } else {
+            (w!("仅本机 · 未分享"), "Neko Status · 仅本机，未分享")
+        };
+        // SAFETY: self owns this menu on the shell thread. Labels are static.
+        let ok = unsafe {
+            ModifyMenuW(
+                self.menu,
+                0,
+                MF_BYPOSITION | MF_GRAYED | MF_STRING,
+                0,
+                label,
+            ) != 0
+                && if live {
+                    InsertMenuW(
+                        self.menu,
+                        2,
+                        MF_BYPOSITION | MF_STRING,
+                        PAUSE,
+                        w!("立即暂停分享"),
+                    ) != 0
+                } else {
+                    DeleteMenu(self.menu, PAUSE as u32, MF_BYCOMMAND) != 0
+                }
+        };
+        if ok {
+            self.live = live;
+            let tip = wide(tip);
+            self.data.szTip.fill(0);
+            self.data.szTip[..tip.len()].copy_from_slice(&tip);
+        }
+        ok
+    }
     pub fn add(&mut self) {
         if self.menu.is_null() {
             return;
         }
         self.remove();
+        if !self.refresh_status() {
+            return;
+        }
         // SAFETY: host, icon, and menu outlive registration. Require V4 callbacks.
         unsafe {
             self.active = Shell_NotifyIconW(NIM_ADD, &self.data) != 0;
@@ -88,7 +139,9 @@ impl Tray {
     }
     pub fn check(&mut self) -> bool {
         // SAFETY: same registration, no borrowed memory held by the shell.
-        if self.active && unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data) } == 0 {
+        if self.active
+            && (!self.refresh_status() || unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data) } == 0)
+        {
             self.remove();
         }
         self.active
@@ -126,6 +179,7 @@ impl Tray {
                     PostMessageW(host, WM_NULL, 0, 0);
                     match cmd as usize {
                         OPEN => Some(SHOW),
+                        PAUSE => self.sharing.map(|(command, _)| command),
                         EXIT => Some(QUIT),
                         _ => {
                             Shell_NotifyIconW(NIM_SETFOCUS, &self.data);

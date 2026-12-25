@@ -1,7 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! GPUI only owns the visible surface. The Windows resident owns live samples.
 mod chart;
+mod conflict;
+mod connection;
 mod design;
+mod desktop_guard;
+mod device;
 mod lab_view;
 #[path = "../../src/monitor.rs"]
 mod monitor;
@@ -11,6 +15,9 @@ mod pairing;
 mod palette;
 mod placement;
 mod preferences;
+mod privacy;
+mod privacy_view;
+mod protocol;
 #[cfg(windows)]
 mod resident;
 #[cfg(windows)]
@@ -19,7 +26,9 @@ mod sensors;
 #[cfg(windows)]
 mod session;
 mod settings;
+mod sharing;
 mod system_accent;
+mod vault;
 
 use design::*;
 use gpui_kit::base::A11yDisabledExt;
@@ -83,6 +92,27 @@ enum Intent {
     WindowsAccent,
     Apply,
     Reset,
+    ReviewShare,
+    AllowBase,
+    StartShare,
+    Pause,
+    Timed15,
+    Timed30,
+    Timed60,
+    UntilStop,
+    KeyMethod,
+    LoginMethod,
+    Continue,
+    Verify,
+    AcceptDevice,
+    CancelDevice,
+    ForgetDevice,
+    RemoveDevice,
+    EditSite,
+    Editor,
+    Notes,
+    Untitled,
+    UnknownApp,
     Forget,
 }
 use Intent::*;
@@ -106,6 +136,9 @@ struct Desktop {
     bell: motion::Bell,
     art: [Arc<Image>; 4],
     keys: [FocusHandle; Forget as usize + 1],
+    host: device::Host,
+    connect: connection::Form,
+    trial: privacy_view::Trial,
     lab: pairing::Lab,
     rehearse: bool,
     wait: Option<Task<()>>,
@@ -120,6 +153,7 @@ fn flag(name: &str) -> bool {
 impl Desktop {
     fn new(
         demo: bool,
+        host: device::Host,
         mut history: History,
         tray: bool,
         window: &mut Window,
@@ -196,7 +230,22 @@ impl Desktop {
             }
         })
         .detach();
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            if let Some(view) = weak.upgrade() {
+                view.update(cx, |s, cx| {
+                    s.leave_lab(cx);
+                    if !s.tray {
+                        s.host.borrow_mut().exit(false);
+                    }
+                });
+            }
+            true
+        });
         let app = Self {
+            host,
+            connect: Default::default(),
+            trial: Default::default(),
             rehearse: flag("--pair-lab"),
             lab: Default::default(),
             wait: None,
@@ -222,7 +271,37 @@ impl Desktop {
             return_focus: Home,
         };
         app.apply(window, cx);
+        if app.host.borrow().snapshot().active {
+            Self::observe_reports(cx);
+        }
         app
+    }
+
+    // Refresh only a visible, authorized view. Scheduling does not depend on this task.
+    fn observe_reports(cx: &mut Context<Self>) {
+        cx.spawn(async move |weak, cx| {
+            let mut previous = None;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                if !weak
+                    .update(cx, |s, cx| {
+                        let snapshot = s.host.borrow().snapshot();
+                        let active = snapshot.active;
+                        if previous.as_ref() != Some(&snapshot) {
+                            previous = Some(snapshot);
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn now(&self) -> u64 {
@@ -273,6 +352,21 @@ impl Desktop {
             self.leave_lab(cx);
         }
         match id {
+            Pause => {
+                self.host.borrow_mut().pause();
+                self.connect = Default::default();
+                focus = if self.page == Page::Overview {
+                    Details
+                } else {
+                    Privacy
+                };
+            }
+            ReviewShare | AllowBase | StartShare | Timed15 | Timed30 | Timed60 | UntilStop
+            | KeyMethod | LoginMethod | Continue | Verify | AcceptDevice | CancelDevice
+            | ForgetDevice | RemoveDevice | EditSite => return self.connection_action(id, w, cx),
+            Editor | Notes | Untitled | UnknownApp => {
+                self.trial.scene = id as usize - Editor as usize
+            }
             Start | Cancel | Confirm | Forget => return self.pair_action(id, w, cx),
             Home => self.page = Page::Overview,
             Back => {
@@ -324,7 +418,10 @@ impl Desktop {
         }
         let key = &e.keystroke;
         let action = match (key.modifiers.control, key.key.as_str()) {
+            (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
+                self.leave_lab(cx);
+                self.host.borrow_mut().exit(false);
                 cx.quit();
                 return;
             }
@@ -342,6 +439,7 @@ impl Desktop {
             (true, "1") => Home,
             (true, "2") => Privacy,
             (true, "t") => ToggleTheme,
+            (false, "escape") if self.page == Page::Privacy && self.connect.busy() => CancelDevice,
             (false, "escape") if self.page != Page::Overview => Back,
             _ => return,
         };
@@ -357,7 +455,19 @@ impl Desktop {
     ) -> Stateful<Div> {
         let p = self.ink;
         let handle = self.keys[id as usize].clone();
-        let primary = matches!(id, Details | Start | Confirm | Apply);
+        let primary = matches!(
+            id,
+            Details
+                | Start
+                | Confirm
+                | Apply
+                | Continue
+                | Verify
+                | AcceptDevice
+                | ReviewShare
+                | StartShare
+                | Pause
+        );
         let foreground = if primary {
             p.on_accent
         } else if selected {
@@ -512,12 +622,13 @@ impl Desktop {
             )
     }
 
-    fn secondary(&self, narrow: bool, cx: &Context<Self>) -> Div {
+    fn secondary(&self, area: f32, w: &mut Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
+        let narrow = area < 580.;
         let now = self.now();
         let current = self.history.current(now);
         let title = match self.page {
-            Page::Privacy => "隐私范围",
+            Page::Privacy => "配对与隐私",
             Page::Notices => "本机提醒",
             _ => "设置",
         };
@@ -556,6 +667,7 @@ impl Desktop {
         match self.page {
             Page::Settings => return self.settings(body, narrow, cx),
             Page::Notices => {
+                let report = self.host.borrow().snapshot();
                 let (heading, reason) = match current {
                     None => ("读数已过期", "已隐藏旧值。下一次采样成功后恢复显示。"),
                     Some(_) if self.history.warming_up() => {
@@ -567,7 +679,7 @@ impl Desktop {
                     Some(s) if s.cpu.is_none() || s.memory.is_none() || s.power.is_none() => {
                         ("部分读数不可用", "缺少的读数不会按零显示。")
                     }
-                    Some(_) => ("本次采样正常", "设备状态只在本机显示。"),
+                    Some(_) => ("本次采样正常", "CPU 和内存趋势只在本机显示。"),
                 };
                 body = body
                     .child(
@@ -575,7 +687,7 @@ impl Desktop {
                             .gap(px(10.))
                             .child(bold(heading, 18., p.text))
                             .child(text(reason, 14., p.quiet))
-                            .child(line("分享状态", "未分享")),
+                            .child(line("分享状态", report.status)),
                     )
                     .child(text(
                         "此处仅显示本机采样提醒，不会发送系统通知。",
@@ -583,23 +695,7 @@ impl Desktop {
                         p.quiet,
                     ));
             }
-            _ => {
-                body = body
-                    .when(self.rehearse, |e| e.child(self.pairing_panel(cx)))
-                    .child(
-                        box_area
-                            .child(line("设备配对", self.pairing_text()))
-                            .child(line("允许分享", "无"))
-                            .child(line("CPU、内存与电源", "仅本机"))
-                            .child(line("窗口标题与截图", "不采集"))
-                            .child(line("服务端确认", "无发送记录")),
-                    )
-                    .child(text(
-                        "最近 5 分钟的趋势仅保存在内存中，退出时清空。",
-                        14.,
-                        p.quiet,
-                    ));
-            }
+            _ => return self.privacy_body(body, area, w, cx),
         }
         body
     }
@@ -622,10 +718,16 @@ impl Render for Desktop {
             } else {
                 68.
             };
+        let report = self.host.borrow().snapshot();
+        let tall = if report.active && self.page != Page::Overview {
+            tall - 52.
+        } else {
+            tall
+        };
         let body = if self.page == Page::Overview {
             self.overview(area, tall, w, cx)
         } else {
-            self.secondary(small, cx)
+            self.secondary(area, w, cx)
         };
         div()
             .flex()
@@ -638,15 +740,54 @@ impl Render for Desktop {
             .child(nav)
             .child(
                 col()
-                    .flex_1()
                     .min_h_0()
-                    .items_center()
-                    .when(self.page != Page::Overview, |e| {
-                        e.p(px(if small { 14. } else { 36. }))
+                    .flex_1()
+                    .when(report.active && self.page != Page::Overview, |e| {
+                        e.child(
+                            row()
+                                .flex_none()
+                                .w_full()
+                                .h(px(52.))
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(p.banner))
+                                .child(
+                                    row()
+                                        .w_full()
+                                        .max_w(px(1048.))
+                                        .px(px(if small { 14. } else { 24. }))
+                                        .gap(px(10.))
+                                        .child(bold(report.status, 14., p.text))
+                                        .when(!small, |e| {
+                                            e.child(text(report.detail, 13., p.quiet))
+                                        })
+                                        .child(div().flex_1())
+                                        .child(
+                                            self.button(Pause, "暂停分享", false, cx)
+                                                .child("暂停分享")
+                                                .a11y_disabled(false),
+                                        ),
+                                ),
+                        )
                     })
-                    .child(body.flex_none())
-                    .overflow_y_scrollbar()
-                    .id(("body", self.page as usize)),
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_h_0()
+                            .items_center()
+                            .when(self.page != Page::Overview, |e| {
+                                e.p(px(if small {
+                                    14.
+                                } else if self.page == Page::Privacy {
+                                    24.
+                                } else {
+                                    36.
+                                }))
+                            })
+                            .child(body.flex_none())
+                            .overflow_y_scrollbar()
+                            .id(("body", self.page as usize)),
+                    ),
             )
     }
 }
@@ -677,6 +818,7 @@ fn startup_failure(cx: &mut App) {
 fn open_desktop(
     cx: &mut App,
     demo: bool,
+    host: device::Host,
     history: History,
     tray: bool,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Desktop>)>> {
@@ -692,13 +834,19 @@ fn open_desktop(
         );
     }
     gpui_kit::open_window(options, cx, move |w, cx| {
-        cx.new(|cx| Desktop::new(demo, history, tray, w, cx))
+        cx.new(|cx| Desktop::new(demo, host, history, tray, w, cx))
     })
 }
 
 fn standalone(cx: &mut App) {
     gpui_kit::init(cx);
-    let task = open_desktop(cx, true, History::default(), false);
+    let task = open_desktop(
+        cx,
+        true,
+        device::Device::host(true),
+        History::default(),
+        false,
+    );
     cx.spawn(async move |cx| {
         if task.await.is_err() {
             cx.update(startup_failure);

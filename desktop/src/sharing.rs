@@ -1,0 +1,349 @@
+//! One resident grant, never persisted. The worker owns slow calls. The small
+//! ledger lock covers only state transitions, so pause does not wait for I/O.
+mod ledger;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    conflict::{self, Conflict},
+    desktop_guard as guard,
+    protocol::{self, Basic, Error},
+    vault::Vault,
+};
+use ledger::{Ledger, Stage};
+use std::{
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+use zeroize::Zeroizing;
+
+const EXIT_WAIT: Duration = Duration::from_millis(1200);
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub active: bool,
+    pub status: &'static str,
+    pub detail: String,
+    pub receipt: String,
+}
+
+#[derive(Default)]
+pub struct Sharing {
+    state: Arc<Mutex<Ledger>>,
+}
+
+#[cfg(windows)]
+static TRAY: Mutex<std::sync::Weak<Grant>> = Mutex::new(std::sync::Weak::new());
+
+#[cfg(windows)]
+pub fn is_live() -> bool {
+    TRAY.lock()
+        .ok()
+        .and_then(|g| g.upgrade())
+        .is_some_and(|g| g.live(&g.stop))
+}
+
+struct Grant {
+    origin: String,
+    key: Zeroizing<String>,
+    vault: Arc<Mutex<Vault>>,
+    epoch: u64,
+    stop: Arc<AtomicBool>,
+    start: Instant,
+    wall: SystemTime,
+    limit: Option<Duration>,
+    interval: u32,
+    desktop: fn() -> Result<(), Stage>,
+}
+
+impl Grant {
+    // A backwards wall-clock jump cannot extend the monotonic limit.
+    fn remaining(&self) -> Option<Duration> {
+        self.limit.map(|span| {
+            let wall = self.wall.elapsed().unwrap_or(span);
+            span.saturating_sub(wall.max(self.start.elapsed()))
+        })
+    }
+
+    fn live(&self, stop: &AtomicBool) -> bool {
+        !stop.load(Ordering::Acquire)
+            && self.epoch == guard::generation()
+            && self.remaining() != Some(Duration::ZERO)
+    }
+
+    fn check(&self, stop: &AtomicBool) -> Result<(), Stage> {
+        if !self.live(stop) {
+            return Err(Stage::Paused);
+        }
+        if !self.vault.lock().is_ok_and(|v| v.unchanged()) {
+            return Err(Stage::Storage);
+        }
+        (self.desktop)()?;
+        if !self.live(stop) {
+            return Err(Stage::Paused);
+        }
+        Ok(())
+    }
+}
+
+fn desktop() -> Result<(), Stage> {
+    match conflict::check() {
+        Conflict::Running => Err(Stage::Blocked("先退出旧版或活动代理")),
+        Conflict::Configured => Err(Stage::Blocked("先关闭旧版启动项")),
+        Conflict::Unknown => Err(Stage::Blocked("无法排除旧版冲突")),
+        Conflict::Clear if !guard::available() => Err(Stage::Paused),
+        Conflict::Clear => Ok(()),
+    }
+}
+
+// Recovery from a poisoned state always revokes the grant.
+fn lock(state: &Mutex<Ledger>) -> MutexGuard<'_, Ledger> {
+    state.lock().unwrap_or_else(|error| {
+        let mut data = error.into_inner();
+        data.halt(Stage::Paused);
+        data
+    })
+}
+
+impl Sharing {
+    pub fn start(
+        &mut self,
+        origin: &str,
+        key: &str,
+        vault: Arc<Mutex<Vault>>,
+        minutes: u32,
+        epoch: u64,
+        interval: u32,
+    ) -> bool {
+        if self.active()
+            || epoch != guard::generation()
+            || !matches!(interval, 5 | 10 | 15 | 30 | 60 | 120 | 300)
+            || !matches!(minutes, 0 | 15 | 30 | 60)
+            || protocol::origin(origin).as_deref() != Some(origin)
+            || !protocol::valid_key(key)
+            || !guard::available()
+        {
+            return false;
+        }
+        let grant = Arc::new(Grant {
+            origin: origin.to_owned(),
+            key: Zeroizing::new(key.to_owned()),
+            vault,
+            epoch,
+            stop: Arc::new(AtomicBool::new(false)),
+            start: Instant::now(),
+            wall: SystemTime::now(),
+            interval,
+            desktop,
+            limit: (minutes > 0).then(|| Duration::from_secs(u64::from(minutes) * 60)),
+        });
+        if !guard::watch(&grant.stop, epoch) || !lock(&self.state).begin(grant.clone()) {
+            return false;
+        }
+        #[cfg(windows)]
+        if let Ok(mut slot) = TRAY.lock() {
+            *slot = Arc::downgrade(&grant);
+        } else {
+            self.pause();
+            return false;
+        }
+        let state = self.state.clone();
+        if thread::Builder::new()
+            .name("status-scheduler".into())
+            .spawn(move || schedule(state, grant))
+            .is_err()
+        {
+            self.pause();
+            return false;
+        }
+        true
+    }
+
+    pub fn active(&self) -> bool {
+        lock(&self.state).active()
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        lock(&self.state).snapshot()
+    }
+
+    pub fn pause(&mut self) {
+        lock(&self.state).pause();
+    }
+
+    pub fn clear(&mut self) {
+        lock(&self.state).clear();
+    }
+
+    /// User-requested exit only. Keep the original clocks and epoch, cancel the
+    /// report first, then bound both preflight and the event to one total budget.
+    pub fn exit(&mut self, tray: bool) {
+        let started = Instant::now();
+        let Some(grant) = lock(&self.state).pause() else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        if !guard::watch(&stop, grant.epoch) {
+            return;
+        }
+        let budget = grant.remaining().unwrap_or(EXIT_WAIT).min(EXIT_WAIT);
+        let (done, wait) = mpsc::sync_channel(1);
+        let signal = stop.clone();
+        let _ = thread::Builder::new()
+            .name("status-exit".into())
+            .spawn(move || {
+                if grant.live(&signal) && started.elapsed() < EXIT_WAIT {
+                    let _ = protocol::exit(&grant.origin, &grant.key, tray, &signal, || {
+                        grant.check(&signal).is_ok() && started.elapsed() < EXIT_WAIT
+                    });
+                }
+                let _ = done.send(());
+            });
+        let left = budget.saturating_sub(started.elapsed());
+        let _ = wait.recv_timeout(left);
+        stop.store(true, Ordering::Release);
+    }
+}
+
+impl Drop for Sharing {
+    fn drop(&mut self) {
+        self.pause();
+    }
+}
+
+// A new attempt is launched only once its predecessor has finished. During a
+// slow request the scheduler still enforces expiry without a window or redraw.
+fn schedule(state: Arc<Mutex<Ledger>>, grant: Arc<Grant>) {
+    if !allowed(&state, &grant, false) {
+        return;
+    }
+    loop {
+        let wait = {
+            let mut data = lock(&state);
+            if !data.current(&grant) {
+                return;
+            }
+            data.wait()
+        };
+        let tick = || {
+            grant
+                .remaining()
+                .unwrap_or(Duration::MAX)
+                .min(Duration::from_secs(1))
+        };
+        if !wait.is_zero() {
+            thread::sleep(wait.min(tick()));
+            continue;
+        }
+        let (send, receive) = mpsc::sync_channel(1);
+        let (shared, task) = (state.clone(), grant.clone());
+        let _ = thread::Builder::new()
+            .name("status-attempt".into())
+            .spawn(move || {
+                let result = attempt(&shared, &task);
+                let _ = send.send(result);
+            });
+        loop {
+            let response = receive.recv_timeout(tick());
+            let mut data = lock(&state);
+            if !data.current(&grant) {
+                return;
+            }
+            match response {
+                Ok(result) => {
+                    data.finish(result);
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    data.halt(Stage::Paused);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn allowed(state: &Mutex<Ledger>, grant: &Arc<Grant>, report: bool) -> bool {
+    let check = grant.check(&grant.stop);
+    let mut data = lock(state);
+    if !data.current(grant) {
+        return false;
+    }
+    if let Err(reason) = check {
+        data.halt(reason);
+        return false;
+    }
+    if report {
+        data.dispatch();
+    }
+    true
+}
+
+fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<(), Error> {
+    let checked = || allowed(state, g, false);
+    if !checked() {
+        return Err(Error::Cancelled);
+    }
+    let result = protocol::validate(&g.origin, &g.key, &g.stop, checked).and_then(|()| {
+        if !checked() {
+            return Err(Error::Cancelled);
+        }
+        protocol::report(&g.origin, &g.key, basic(), &g.stop, || {
+            allowed(state, g, true)
+        })
+    });
+    if checked() {
+        result
+    } else {
+        Err(Error::Cancelled)
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+fn basic() -> Basic {
+    use windows_sys::Win32::{
+        System::{
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+            SystemInformation::GetTickCount,
+        },
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    };
+    let mut input = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: both APIs write only their respective live, sized output structs.
+    // Both input tick counts use the same wrapping 32-bit millisecond clock.
+    let (away, valid) = unsafe {
+        (
+            GetLastInputInfo(&mut input) == 0
+                || GetTickCount().wrapping_sub(input.dwTime) >= 300_000,
+            GetSystemPowerStatus(&mut power) != 0,
+        )
+    };
+    Basic {
+        away,
+        battery: if valid && power.BatteryLifePercent <= 100 {
+            power.BatteryLifePercent
+        } else {
+            0
+        },
+        charging: valid && power.ACLineStatus == 1,
+    }
+}
+
+#[cfg(any(test, not(windows)))]
+fn basic() -> Basic {
+    Basic {
+        away: false,
+        battery: 73,
+        charging: true,
+    }
+}

@@ -15,7 +15,7 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{LibraryLoader::GetModuleHandleW, RemoteDesktop::*, Threading::CreateMutexW},
         UI::WindowsAndMessaging::*,
     },
     core::w,
@@ -27,6 +27,18 @@ mod tray;
 const SHOW: u32 = WM_APP + 1;
 const QUIT: u32 = WM_APP + 4;
 const CLOCK: usize = 1;
+const PAUSE: u32 = WM_APP + 5;
+const REFRESH: u32 = WM_APP + 6;
+
+pub fn refresh() {
+    // SAFETY: only a notification, with no borrowed memory or privileges.
+    unsafe {
+        let sink = FindWindowW(w!("NekoDesktop.Resident.v1"), null());
+        if !sink.is_null() {
+            PostMessageW(sink, REFRESH, 0, 0);
+        }
+    }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -35,6 +47,8 @@ fn wide(s: &str) -> Vec<u16> {
 pub enum Event {
     Open,
     Exit,
+    TrayExit,
+    Paused,
     Sample(History),
     Tray(bool),
 }
@@ -93,7 +107,12 @@ pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), Star
                     return;
                 }
             };
-            let mut tray = tray::Tray::new(owner.sink, owner.icon, no_tray);
+            let mut tray = tray::Tray::new(
+                owner.sink,
+                owner.icon,
+                no_tray,
+                (!demo).then_some((PAUSE, crate::sharing::is_live)),
+            );
             sample(&tx);
             report_tray(owner.sink, &tx, tray.active);
             if ready.send(Ok(owner.sink as usize)).is_ok() {
@@ -126,6 +145,7 @@ struct Owner {
     class: *const u16,
     sink: HWND,
     icon: HICON,
+    registered: bool,
 }
 
 impl Owner {
@@ -170,7 +190,8 @@ impl Owner {
             }
             TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
             // Explorer broadcasts reach hidden top-level windows, not HWND_MESSAGE.
-            let owner = Self {
+            let mut owner = Self {
+                registered: false,
                 mutex,
                 instance,
                 class,
@@ -197,6 +218,11 @@ impl Owner {
             if owner.sink.is_null() || SetTimer(owner.sink, CLOCK, INTERVAL as u32, None) == 0 {
                 return Err(StartError::Unavailable);
             }
+            if !demo {
+                owner.registered =
+                    WTSRegisterSessionNotification(owner.sink, NOTIFY_FOR_THIS_SESSION) != 0;
+                crate::desktop_guard::registered(owner.registered);
+            }
             Ok(owner)
         }
     }
@@ -207,6 +233,10 @@ impl Drop for Owner {
         // SAFETY: created here, used after the dispatch loop or during startup rollback.
         unsafe {
             if !self.sink.is_null() {
+                if self.registered {
+                    crate::desktop_guard::registered(false);
+                    WTSUnRegisterSessionNotification(self.sink);
+                }
                 KillTimer(self.sink, CLOCK);
                 DestroyWindow(self.sink);
             }
@@ -256,8 +286,14 @@ fn sample(tx: &Sender<Event>) {
 unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     let mut pending = PENDING.get();
     match msg {
+        REFRESH => pending.tick = true,
         WM_TIMER if wp == CLOCK => pending.tick = true,
-        WM_POWERBROADCAST if wp == PBT_APMRESUMEAUTOMATIC as usize => pending.tick = true,
+        WM_WTSSESSION_CHANGE => crate::desktop_guard::interrupt(),
+        WM_POWERBROADCAST if wp == PBT_APMSUSPEND as usize => crate::desktop_guard::interrupt(),
+        WM_POWERBROADCAST if wp == PBT_APMRESUMEAUTOMATIC as usize => {
+            crate::desktop_guard::interrupt();
+            pending.tick = true;
+        }
         WM_CLOSE => pending.exit = true,
         WM_ENDSESSION if wp != 0 => pending.exit = true,
         SHOW => pending.open = true,
@@ -266,6 +302,9 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         tray::NOTIFY if tray::is_action(lp) && !MENU.get() => pending.menu = Some((wp, lp)),
         // SAFETY: forward the unchanged message on its owning thread.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    if pending.exit {
+        crate::desktop_guard::interrupt();
     }
     PENDING.set(pending);
     let closed = CHANNEL.with(|slot| {
@@ -327,11 +366,14 @@ fn dispatch(sink: HWND, tray: &mut tray::Tray, tx: &Sender<Event>) {
             }
             if pending.restore {
                 tray.add();
-            } else if pending.tick {
+            } else if pending.tick || pending.menu.is_some() {
                 tray.check();
             }
             if active != tray.active {
                 active = tray.active;
+                if !active && !DEMO.get() {
+                    crate::desktop_guard::interrupt();
+                }
                 report_tray(sink, tx, active);
             }
             open |= pending.open;
@@ -341,8 +383,16 @@ fn dispatch(sink: HWND, tray: &mut tray::Tray, tx: &Sender<Event>) {
                 MENU.set(false);
                 match action {
                     Some(QUIT) => {
-                        let _ = tx.force_send(Event::Exit);
-                        return;
+                        // Keep the session observer registered while the UI
+                        // attempts its bounded, user-requested exit event.
+                        let _ = tx.force_send(Event::TrayExit);
+                    }
+                    Some(PAUSE) => {
+                        crate::desktop_guard::interrupt();
+                        let _ = tx.force_send(Event::Paused);
+                        let mut pending = PENDING.get();
+                        pending.tick = true;
+                        PENDING.set(pending);
                     }
                     Some(SHOW) => open = true,
                     _ => {}

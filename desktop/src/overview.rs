@@ -11,6 +11,68 @@ impl Desktop {
     ) -> Div {
         let p = self.ink;
         let compact = !split && (width < 560. || height < 150.);
+        let report = self.host.borrow().snapshot();
+        if report.active {
+            let target = self.host.borrow().origin().unwrap_or_default().to_owned();
+            let pause = self
+                .button(Pause, "暂停分享", false, cx)
+                .child("暂停分享")
+                .a11y_disabled(false);
+            let heading = if self.fixed.is_some() {
+                "模拟分享"
+            } else {
+                "正在分享"
+            };
+            let label = col()
+                .gap(px(3.))
+                .child(bold(heading, if compact { 17. } else { 22. }, p.text))
+                .child(text(report.status, 13., p.quiet));
+            let mut surface = col()
+                .w(px(width))
+                .h(px(height))
+                .px(px(if compact { 14. } else { 22. }))
+                .gap(px(10.))
+                .bg(rgb(p.banner))
+                .rounded(px(14.))
+                .flex_none()
+                .justify_center();
+            let address = text(target, 14., p.text).w_full().truncate();
+            if split {
+                surface = surface
+                    .child(label)
+                    .child(text("仅设备状态", 14., p.accent))
+                    .child(address)
+                    .child(text(report.detail, 14., p.text))
+                    .child(div().h(px(1.)).bg(rgb(p.line)))
+                    .child(text(report.receipt, 13., p.quiet))
+                    .child(
+                        row().gap(px(8.)).child(pause).child(
+                            self.button(Privacy, "查看范围", false, cx)
+                                .child("范围")
+                                .a11y_disabled(false),
+                        ),
+                    );
+            } else {
+                surface = surface.child(
+                    row()
+                        .gap(px(10.))
+                        .child(label)
+                        .when(!compact, |e| {
+                            e.child(
+                                col()
+                                    .mx(px(10.))
+                                    .gap(px(5.))
+                                    .flex_1()
+                                    .child(address)
+                                    .child(text(report.receipt, 13., p.quiet)),
+                            )
+                        })
+                        .when(compact, |e| e.child(div().flex_1()))
+                        .child(pause),
+                );
+            }
+            return surface;
+        }
         let show_art = self.scheme != Scheme::Contrast
             && (split && height >= width * 0.45 + 346. || !split && width >= 640. && !compact);
         let mut hero = col()
@@ -65,8 +127,18 @@ impl Desktop {
                     .child(bold(title, if compact { 17. } else { 26. }, p.text)),
             )
             .child(text(
-                if self.lab.status() == pairing::Status::Paired {
+                if report.status != "未授权" {
+                    report.status
+                } else if self.lab.status() == pairing::Status::Paired {
                     "已模拟配对，未分享"
+                } else if matches!(self.host.borrow().state(), device::State::Paired { .. }) {
+                    if self.fixed.is_some() {
+                        "已模拟配对，未分享"
+                    } else {
+                        "已配对，未分享"
+                    }
+                } else if self.host.borrow().state() != device::State::Local {
+                    "请核对凭据，未分享"
                 } else if compact {
                     "未配对，未分享"
                 } else {
@@ -115,7 +187,7 @@ impl Desktop {
                 .child(div().h(px(1.)).bg(rgb(p.line)))
                 .child(extra("设备配对", self.pairing_text()))
                 .child(extra("允许分享", "无"))
-                .child(extra("最近确认", "暂无"))
+                .child(extra("本轮分享", report.status))
         })
         .child(
             row()

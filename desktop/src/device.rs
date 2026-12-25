@@ -1,0 +1,429 @@
+//! The session retains only the confirmed identity. Dropping an in-progress
+//! form drops its single-use receipt channel, never an established pairing.
+use crate::{
+    desktop_guard as guard,
+    protocol::{self, Credentials, Error},
+    vault::{Load, Vault},
+};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use zeroize::Zeroizing;
+
+const LIMIT: Duration = Duration::from_secs(20);
+
+pub type Host = Rc<RefCell<Device>>;
+
+struct Identity {
+    origin: String,
+    key: Zeroizing<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Local,
+    Locked,
+    RemovalFailed,
+    Paired { remembered: bool },
+}
+
+pub struct Device {
+    vault: Option<Arc<Mutex<Vault>>>,
+    sharing: crate::sharing::Sharing,
+    rehearsal: Option<(Instant, u32)>,
+    identity: Option<Identity>,
+    state: State,
+}
+
+pub struct Attempt {
+    stop: Arc<AtomicBool>,
+    epoch: u64,
+    receiver: Receiver<Result<Candidate, Error>>,
+    candidate: Option<Candidate>,
+    origin: String,
+    remember: bool,
+}
+
+struct Candidate {
+    key: Zeroizing<String>,
+    wall: SystemTime,
+    started: Instant,
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+impl Candidate {
+    fn current(&self) -> bool {
+        self.started.elapsed() < LIMIT && self.wall.elapsed().is_ok_and(|age| age < LIMIT)
+    }
+}
+
+impl Attempt {
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+    pub fn remember(&self) -> bool {
+        self.remember
+    }
+    pub fn ready(&self) -> bool {
+        self.candidate.is_some()
+    }
+
+    /// Returns true only on transition to a verified source. Expiry is independent
+    /// of how often the view polls and is checked again upon consumption.
+    pub fn poll(&mut self) -> Result<bool, Error> {
+        if self.stop.load(Ordering::Acquire) || self.epoch != guard::generation() {
+            return Err(Error::Cancelled);
+        }
+        let changed = self.candidate.is_none();
+        if changed {
+            self.candidate = match self.receiver.try_recv() {
+                Ok(reply) => Some(reply?),
+                Err(TryRecvError::Empty) => return Ok(false),
+                Err(TryRecvError::Disconnected) => return Err(Error::Network),
+            };
+        }
+        if self.candidate.as_ref().is_some_and(Candidate::current) {
+            Ok(changed)
+        } else {
+            Err(Error::Cancelled)
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Interrupted,
+    Storage,
+    Changed,
+}
+
+impl Device {
+    pub fn host(preview: bool) -> Host {
+        let device = if preview {
+            Self::new(None, Load::Empty)
+        } else {
+            let (vault, load) = Vault::open();
+            Self::new(Some(vault), load)
+        };
+        Rc::new(RefCell::new(device))
+    }
+
+    fn new(vault: Option<Vault>, load: Load) -> Self {
+        let (identity, state) = match load {
+            Load::Empty => (None, State::Local),
+            Load::Locked => (None, State::Locked),
+            Load::Remembered { origin, key } => (
+                Some(Identity {
+                    origin,
+                    key: Zeroizing::new(key),
+                }),
+                State::Paired { remembered: true },
+            ),
+        };
+        Self {
+            vault: vault.map(|v| Arc::new(Mutex::new(v))),
+            identity,
+            state,
+            sharing: Default::default(),
+            rehearsal: None,
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    pub fn origin(&self) -> Option<&str> {
+        self.identity.as_ref().map(|i| i.origin.as_str())
+    }
+
+    pub fn preview(&self) -> bool {
+        self.vault.is_none()
+    }
+
+    pub fn recheck(&mut self) -> bool {
+        if matches!(self.state, State::Locked | State::RemovalFailed) {
+            return false;
+        }
+        if self
+            .vault
+            .as_ref()
+            .is_some_and(|v| !v.lock().is_ok_and(|v| v.unchanged()))
+        {
+            self.sharing.pause();
+            self.identity = None;
+            self.state = State::Locked;
+            return false;
+        }
+        true
+    }
+
+    pub fn begin(
+        &mut self,
+        site: &str,
+        credentials: Credentials,
+        remember: bool,
+        epoch: u64,
+    ) -> Result<Attempt, Failure> {
+        if self.state != State::Local || !self.recheck() {
+            return Err(Failure::Changed);
+        }
+        let preview = self.preview();
+        if !preview && !guard::available() || protocol::origin(site).as_deref() != Some(site) {
+            return Err(Failure::Interrupted);
+        }
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        if !guard::watch(&stop, epoch) {
+            return Err(Failure::Interrupted);
+        }
+        let cancel = stop.clone();
+        let target = site.to_owned();
+        std::thread::Builder::new()
+            .name("device-check".into())
+            .spawn(move || {
+                let reply = if preview {
+                    // No platform identity, WinCred or network access in the UI fixture.
+                    drop(credentials);
+                    Ok(uuid::Uuid::new_v4().to_string())
+                } else if !guard::available() || guard::generation() != epoch {
+                    Err(Error::Cancelled)
+                } else {
+                    protocol::pair(&target, credentials, &cancel)
+                };
+                let _ = sender.send(reply.map(|key| Candidate {
+                    key: Zeroizing::new(key),
+                    wall: SystemTime::now(),
+                    started: Instant::now(),
+                }));
+            })
+            .map_err(|_| Failure::Interrupted)?;
+        Ok(Attempt {
+            stop,
+            receiver,
+            epoch,
+            candidate: None,
+            origin: site.to_owned(),
+            remember: remember && !preview,
+        })
+    }
+
+    pub fn accept(&mut self, mut op: Attempt, active: impl Fn() -> bool) -> Result<(), Failure> {
+        let candidate = op.candidate.take().ok_or(Failure::Interrupted)?;
+        let valid = || {
+            candidate.current()
+                && op.epoch == guard::generation()
+                && !op.stop.load(Ordering::Acquire)
+                && active()
+        };
+        if self.state != State::Local || !self.recheck() {
+            return Err(Failure::Changed);
+        }
+        if !valid() {
+            return Err(Failure::Interrupted);
+        }
+        if let Some(vault) = &mut self.vault
+            && op.remember
+        {
+            let saved = {
+                let mut v = vault.lock().map_err(|_| Failure::Changed)?;
+                if !valid() {
+                    return Err(Failure::Interrupted);
+                }
+                v.save(&op.origin, &candidate.key)
+            };
+            if saved.is_err() {
+                return Err(if self.recheck() {
+                    Failure::Storage
+                } else {
+                    Failure::Changed
+                });
+            }
+            // A sleep or lock can interrupt WinCred's synchronous write. Revoke
+            // this exact slot only. Never roll back over a replacement.
+            if !valid() {
+                self.forget();
+                return Err(Failure::Interrupted);
+            }
+        }
+        self.identity = Some(Identity {
+            origin: op.origin.clone(),
+            key: candidate.key,
+        });
+        self.state = State::Paired {
+            remembered: op.remember,
+        };
+        Ok(())
+    }
+
+    pub fn start(&mut self, minutes: u32, epoch: u64) -> bool {
+        if self.snapshot().active
+            || !self.recheck()
+            || epoch != guard::generation()
+            || !matches!(minutes, 0 | 15 | 30 | 60)
+        {
+            return false;
+        }
+        let Some(identity) = &self.identity else {
+            return false;
+        };
+        if let Some(vault) = &self.vault {
+            let started = self.sharing.start(
+                &identity.origin,
+                &identity.key,
+                vault.clone(),
+                minutes,
+                epoch,
+                10,
+            );
+            #[cfg(windows)]
+            crate::resident::refresh();
+            started
+        } else {
+            self.rehearsal = Some((Instant::now(), minutes));
+            true
+        }
+    }
+
+    pub fn snapshot(&self) -> crate::sharing::Snapshot {
+        if let Some((start, minutes)) = self.rehearsal {
+            let active =
+                minutes == 0 || start.elapsed() < Duration::from_secs(u64::from(minutes) * 60);
+            return crate::sharing::Snapshot {
+                active,
+                status: if active {
+                    "模拟分享中"
+                } else {
+                    "演示已结束"
+                },
+                detail: "离线示例 · 无网络请求".into(),
+                receipt: "未发送".into(),
+            };
+        }
+        self.sharing.snapshot()
+    }
+
+    pub fn pause(&mut self) {
+        self.rehearsal = None;
+        self.sharing.pause();
+        #[cfg(windows)]
+        if !self.preview() {
+            crate::resident::refresh();
+        }
+    }
+
+    pub fn exit(&mut self, tray: bool) {
+        self.sharing.exit(tray);
+    }
+
+    pub fn forget(&mut self) {
+        self.pause();
+        self.sharing.clear();
+        // Never depend on a working credential manager to stop using the key.
+        self.identity = None;
+        self.state = if let Some(vault) = &mut self.vault
+            && !vault.lock().is_ok_and(|mut v| v.forget().is_ok())
+        {
+            State::RemovalFailed
+        } else {
+            State::Local
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(remember: bool) -> Attempt {
+        let (send, receiver) = mpsc::channel();
+        let mut op = Attempt {
+            receiver,
+            candidate: None,
+            remember,
+            origin: "https://fixture.invalid".into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            epoch: guard::generation(),
+        };
+        send.send(Ok(Candidate {
+            key: Zeroizing::new("fixture-device".into()),
+            wall: SystemTime::now(),
+            started: Instant::now(),
+        }))
+        .unwrap();
+        assert_eq!(op.poll(), Ok(true));
+        op
+    }
+
+    #[test]
+    fn remember_is_opt_in_and_removal_survives_reopen() {
+        for remember in [false, true] {
+            let mut host = Device::new(Some(Vault::fixture()), Load::Empty);
+            host.accept(checked(remember), || true).unwrap();
+            assert_eq!(
+                host.state(),
+                State::Paired {
+                    remembered: remember
+                }
+            );
+            assert_eq!(host.origin(), Some("https://fixture.invalid"));
+            let (_, loaded) = host
+                .vault
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .reopen_for_test();
+            assert_eq!(matches!(loaded, Load::Remembered { .. }), remember);
+            host.forget();
+            assert_eq!(host.origin(), None);
+            assert!(matches!(
+                host.vault.unwrap().lock().unwrap().reopen_for_test().1,
+                Load::Empty
+            ));
+        }
+    }
+
+    #[test]
+    fn stale_or_interrupted_accept_cannot_leave_a_credential() {
+        let mut host = Device::new(Some(Vault::fixture()), Load::Empty);
+        for i in 0..6 {
+            let mut op = checked(true);
+            match i {
+                0 => op.candidate.as_mut().unwrap().started -= LIMIT,
+                1 => op.candidate.as_mut().unwrap().wall += LIMIT,
+                2 => op.stop.store(true, Ordering::Release),
+                3 => op.epoch += 1,
+                _ => (),
+            }
+            let first = std::cell::Cell::new(if i == 5 { 2 } else { 1 });
+            assert_eq!(
+                host.accept(op, || first.replace(first.get() - 1) > 0),
+                Err(Failure::Interrupted)
+            );
+            assert_eq!(host.state(), State::Local);
+            assert!(matches!(
+                host.vault
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .reopen_for_test()
+                    .1,
+                Load::Empty
+            ));
+        }
+    }
+}

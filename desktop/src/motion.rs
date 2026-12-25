@@ -216,3 +216,51 @@ mod tests {
         assert!(!bell.frame(at(750), false).2);
     }
 }
+
+// Original two-layer lock. One short lift on verification and a damped
+// closure on acceptance. Never animate the text or the hit target.
+pub fn lock(
+    start: Option<Instant>,
+    closed: bool,
+    color: u32,
+    w: &mut gpui::Window,
+    cx: &gpui::App,
+) -> Div {
+    let ms = start
+        .map(|t| t.elapsed().as_secs_f32() * 1000.)
+        .unwrap_or(600.);
+    let motion = ms < 440. && !cx.reduce_motion() && w.is_visible();
+    let dy = if motion {
+        w.request_animation_frame();
+        keyframes(
+            ms,
+            110.,
+            if closed {
+                &[-3., -1., 0.6, -0.2, 0.]
+            } else {
+                &[0., -2., -3.4, -2.8, -3.]
+            },
+        )
+    } else if closed {
+        0.
+    } else {
+        -3.
+    };
+    let layer = |data: &[u8]| {
+        svg()
+            .data(data)
+            .absolute()
+            .inset_0()
+            .size(px(24.))
+            .text_color(rgb(color))
+    };
+    div()
+        .size(px(24.))
+        .relative()
+        .flex_none()
+        .child(
+            layer(include_bytes!("../assets/icons/lock-shackle.svg"))
+                .with_transformation(Transformation::translate(point(px(0.), px(dy)))),
+        )
+        .child(layer(include_bytes!("../assets/icons/lock-body.svg")))
+}
