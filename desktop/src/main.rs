@@ -1446,7 +1446,9 @@ impl Render for Desktop {
             };
         let report = self.host.borrow().snapshot();
         let banner = report.active && self.page != Page::Overview && !self.picture.sending();
+        let unsaved = self.save_failed && self.page != Page::Settings && !self.automatic.busy();
         let tall = if banner { tall - 52. } else { tall };
+        let tall = if unsaved { tall - 36. } else { tall };
         let body = if self.page == Page::Overview {
             self.overview(area, tall, w, cx)
         } else {
@@ -1481,6 +1483,25 @@ impl Render for Desktop {
                     .id(("startup-stage", self.automatic.scroll_step()))
                     .min_h_0()
                     .flex_1()
+                    .when(unsaved, |e| {
+                        e.child(
+                            row()
+                                .flex_none()
+                                .w_full()
+                                .h(dp(36.))
+                                .justify_center()
+                                .bg(rgb(p.surface))
+                                .child(
+                                    gpui_kit::component::live_region::LiveRegion::new(
+                                        "unsaved-settings",
+                                        "更改未保存。请打开「设置」核对。",
+                                    )
+                                    .text_size(dp(13.))
+                                    .line_height(dp(19.))
+                                    .text_color(rgb(p.warning)),
+                                ),
+                        )
+                    })
                     .when(banner, |e| {
                         e.child(
                             row()

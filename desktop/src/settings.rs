@@ -342,7 +342,7 @@ impl Desktop {
             });
         let body = body.when(self.save_failed && !self.storage_unavailable(), |e| {
             e.child(text(
-                "设置未保存。请检查文件权限，重新打开窗口后再试。",
+                "设置未保存。请检查文件权限或其他窗口的更改，再重新打开窗口。",
                 14.,
                 p.warning,
             ))
