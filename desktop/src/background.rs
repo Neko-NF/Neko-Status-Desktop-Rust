@@ -58,7 +58,7 @@ impl Desktop {
                     Page::Notices => Notices,
                     Page::Health => Back,
                     Page::Account => AccountPage,
-                    Page::System => Back,
+                    Page::System | Page::Updates => Back,
                 };
                 self.keys[focus as usize].focus(w, cx);
                 cx.notify();
