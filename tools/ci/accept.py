@@ -5,11 +5,13 @@ reports. Never import, extract or execute anything from the Windows bundle.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import struct
 import tempfile
 import zipfile
 
@@ -84,17 +86,40 @@ def fetch(folder, run, sha, branch):
     return item
 
 
-def reports(sha, issuer):
-    # Refuse ambiguous old/new results rather than selecting a convenient pass.
-    result = pub.api(f"commits/{sha}/check-runs?app_id={issuer}&filter=all&per_page=100")
-    rows = result["check_runs"]
-    require(len(rows) == result["total_count"] <= 100, "incomplete list of reviews")
-    selected = {}
-    for role in ROLES:
-        matches = [r for r in rows if r["name"] == f"Neko review / {role}"]
-        require(len(matches) == 1, f"missing or conflicting {role} review")
-        selected[role] = matches[0]
-    return selected
+def view_hashes(archive, exe_digest):
+    # Verify exact unmodified outputs from the same Windows job. The review
+    # must identify each actual view, not just a generic UI approval.
+    with zipfile.ZipFile(archive) as z:
+        names = z.namelist()
+        require(len(names) == len(set(names)) and
+                sum(i.file_size for i in z.infolist()) < 256 * 1024**2, "ambiguous evaluation archive")
+        soak = json.loads(z.read("desktop-soak/desktop-soak.json"), object_pairs_hook=unique)
+        require(soak["executableSha256"] == exe_digest, "views and candidate binaries differ")
+        result = {}
+        for w, h in ((960, 640), (1120, 720), (1280, 800)):
+            for mode in ("light", "dark"):
+                name = f"{w}x{h}-{mode}.png"
+                data = z.read("evaluation-views/" + name)
+                require(data[:16] == bytes.fromhex("89504e470d0a1a0a0000000d49484452") and
+                        data[16:24] == struct.pack(">II", w, h), "unexpected evidence size")
+                result[name] = hashlib.sha256(data).hexdigest()
+        return result
+
+
+def views(folder, run, sha):
+    name = f"neko-desktop-evaluation-{sha}"
+    response = pub.api(f"actions/runs/{run}/artifacts?name={name}&per_page=100")
+    require(response["total_count"] == 1 and len(response["artifacts"]) == 1, "missing UI artifact")
+    item = response["artifacts"][0]
+    require(item["name"] == name and item["expired"] is False and type(item["id"]) is int and
+            str(item["workflow_run"]["id"]) == run and item["workflow_run"]["head_sha"] == sha and
+            0 < item["size_in_bytes"] < 128 * 1024**2, "wrong evaluation source")
+    archive = folder.parent / "evaluation.zip"
+    archive.write_bytes(pub.gh("api", f"repos/{pub.REPO}/actions/artifacts/{item['id']}/zip"))
+    require(item["digest"] == "sha256:" + pub.digest(archive), "evaluation bytes changed")
+    with zipfile.ZipFile(folder / pub.BUNDLE) as product:
+        exe = hashlib.sha256(product.read("neko-desktop.exe")).hexdigest()
+    return dict(view_sha256=view_hashes(archive, exe), evaluation_digest=item["digest"])
 
 
 def evaluate(rows, issuer, item, binding, now):
@@ -136,7 +161,8 @@ def evaluate(rows, issuer, item, binding, now):
             require(result["passed"] is True and all(isinstance(result[k], str) and result[k].strip()
                     for k in ("conditions", "observations", "retest")), "unsupported finding")
             checks[gate] = True
-    return dict(binding, reviews=reviews, checks=checks, decision="pass", blocking_findings=0)
+    return dict(binding, reviews=reviews, checks=checks, decision="pass", blocking_findings=0,
+                review_app_id=issuer, report_digest=pub.report_digest(rows))
 
 
 def main():
@@ -160,7 +186,8 @@ def main():
         binding = dict(sha=sha, candidate_run=args.run, channel=args.channel,
                        tag=(folder / "VERSION").read_text(encoding="ascii").strip(),
                        sha256={name: pub.digest(folder / name) for name in FILES})
-        record = evaluate(reports(sha, int(issuer)), int(issuer), item, binding, datetime.now(timezone.utc))
+        binding.update(views(folder, args.run, sha))
+        record = evaluate(pub.reports(sha, int(issuer)), int(issuer), item, binding, datetime.now(timezone.utc))
         pub.validate(record, sha, args.run, args.channel, folder)
         pub.check_head(branch, sha)
         with Path(args.out).open("x", encoding="utf-8") as out:

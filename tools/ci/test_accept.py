@@ -82,10 +82,37 @@ class Evidence(unittest.TestCase):
         items = list(self.rows.values())
         with patch.object(a.pub, "api", return_value=dict(total_count=5, check_runs=items)):
             with self.assertRaises(SystemExit):
-                a.reports(self.binding["sha"], 31)
+                a.pub.reports(self.binding["sha"], 31)
             items.append(items[0])
             with self.assertRaises(SystemExit):
-                a.reports(self.binding["sha"], 31)
+                a.pub.reports(self.binding["sha"], 31)
+
+    def test_withdrawal_after_acceptance(self):
+        import os
+        self.now = datetime.now(timezone.utc)
+        self.item.update(created_at=(self.now-timedelta(hours=1)).isoformat(),
+                         expires_at=(self.now+timedelta(hours=1)).isoformat())
+        for row in self.rows.values():
+            row.update(started_at=self.now.isoformat(), completed_at=self.now.isoformat())
+        verdict = self.check()
+        with patch.dict(os.environ, {"NEKO_REVIEW_APP_ID": "31"}), patch.object(a.pub, "reports", return_value=self.rows):
+            a.pub.recheck_reviews(verdict)
+            self.rows["privacy"]["conclusion"] = "failure"
+            with self.assertRaises(SystemExit):
+                a.pub.recheck_reviews(verdict)
+
+    def test_view_binding(self):
+        import struct
+        files = {f"evaluation-views/{w}x{h}-{mode}.png":
+                 bytes.fromhex("89504e470d0a1a0a0000000d49484452") + struct.pack(">II", w, h)
+                 for w, h in ((960, 640), (1120, 720), (1280, 800)) for mode in ("light", "dark")}
+        files["desktop-soak/desktop-soak.json"] = b'{"executableSha256":"example"}'
+        self.assertEqual(len(a.view_hashes(io.BytesIO(archive(files)), "example")), 6)
+        with self.assertRaises(SystemExit):
+            a.view_hashes(io.BytesIO(archive(files)), "different")
+        files["evaluation-views/960x640-dark.png"] = b"wrong image"
+        with self.assertRaises(SystemExit):
+            a.view_hashes(io.BytesIO(archive(files)), "example")
 
     def test_download_and_member_binding(self):
         import hashlib

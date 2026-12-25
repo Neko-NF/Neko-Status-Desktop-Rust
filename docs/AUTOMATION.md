@@ -40,7 +40,7 @@
 
 对同一默认分支 SHA 和候选运行，独立来源提交四个完成且成功的 Check Run，名称为 `Neko review / <role>`，每个角色只接受唯一结果。重复、未结束、不同源、过期、失败或被重用的评审都不能通过。创建报告应在候选工件上传后，七日内使用，仍需工件有效。不要提交凭据、桌面内容或实际服务身份。
 
-报告的 `output.summary` 是 UTF-8 JSON 对象，沿用下表的 sha、candidate_run、channel、tag、sha256、decision 和 blocking_findings。另含 role、由受信方核验且各不重复的正整数 reviewer_id、GitHub 返回的完整 artifact_digest，以及 evidence 对象。每个 evidence 键对应下列一项，值包含布尔 passed 和非空文本 conditions、observations、retest，分别说明测试条件、实际观察与修复复验。UI 观察须指向对应合成图。适配器从检查 ID 生成本仓库审阅链接，拒绝接收报告自带链接作为来源。实际交互、独立性和报告内容仍需受信方核实。
+报告的 `output.summary` 是 UTF-8 JSON 对象，沿用下表的 sha、candidate_run、channel、tag、sha256、decision 和 blocking_findings。另含六张默认概览图文件名到 SHA-256 的映射 view_sha256、同次运行评估工件的 evaluation_digest、role、由受信方核验且各不重复的正整数 reviewer_id、GitHub 返回的完整 artifact_digest，以及 evidence 对象。每个 evidence 键对应下列一项，值包含布尔 passed 和非空文本 conditions、observations、retest，分别说明测试条件、实际观察与修复复验。UI 观察须指向对应合成图。所有角色共用视图和评估工件摘要，适配器验证尺寸和受测 EXE。发布预检及公开草稿之前还会重新读取检查状态、来源、报告摘要与七天时限，无法读取即停止。适配器从检查 ID 生成本仓库审阅链接，拒绝接收报告自带链接作为来源。实际交互、独立性和报告内容仍需受信方核实。
 
 | 角色 | 所有版本 | 正式版另需 |
 | --- | --- | --- |
