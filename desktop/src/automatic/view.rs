@@ -38,6 +38,9 @@ impl Desktop {
             .child(bold("启动后上报", 17., p.text));
         panel = panel.child(title);
         match &self.automatic.stored {
+            Stored::Reading(_) => {
+                panel = panel.child(text("正在核对启动上报状态…", 13., p.quiet));
+            }
             Stored::Off => {
                 let note = if active {
                     "暂停后，可单独设置下次启动时的上报内容。"
@@ -88,9 +91,21 @@ impl Desktop {
                     )));
             }
             Stored::Unknown(reason) => {
-                panel = panel
-                    .child(text(*reason, 14., p.warning))
-                    .child(row().child(self.auto_button(ForgetStartup, "清除本机启动授权", cx)));
+                panel = panel.child(text(*reason, 14., p.warning)).child(
+                    row()
+                        .flex_wrap()
+                        .gap(dp(8.))
+                        .child(self.auto_button(ReloadAutomatic, "重新读取", cx))
+                        .child(self.auto_button(
+                            ForgetStartup,
+                            if active {
+                                "停发并清除启动授权"
+                            } else {
+                                "清除本机启动授权"
+                            },
+                            cx,
+                        )),
+                );
             }
         }
         if let Some((message, warning)) = self.automatic.note

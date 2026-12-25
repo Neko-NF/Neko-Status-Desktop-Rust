@@ -446,6 +446,13 @@ impl Desktop {
         if id == ServerList || matches!(self.connect.stage, Step::Servers(_)) {
             return self.server_action(id, w, cx);
         }
+        if matches!(id, StartShare | SubmitRegistration | Verify | AcceptDevice)
+            && self.host.borrow().credentials_busy()
+        {
+            self.connect.error = Some("正在核对本机凭据，请稍后重试。");
+            cx.notify();
+            return;
+        }
         let mut focus = Back;
         match id {
             ReviewShare | ReviewStartup
@@ -878,7 +885,7 @@ impl Desktop {
             _ => return,
         }
         if matches!(id, AcceptDevice | RemoveDevice) {
-            self.refresh_automatic();
+            self.read_automatic(cx);
         }
         self.keys[focus as usize].focus(w, cx);
         cx.notify();

@@ -5,7 +5,7 @@ use crate::{
     desktop_guard as guard,
     device::{
         State,
-        automatic::{CHANGED, Check, ColdStart},
+        automatic::{CHANGED, Check, ColdStart, Status},
     },
     privacy::Scope,
     vault::startup::{Countdown, Edit, Plan, Ticket},
@@ -18,8 +18,19 @@ mod view;
 enum Stored {
     #[default]
     Off,
+    Reading(Status),
     On(Ticket, Plan),
     Unknown(&'static str),
+}
+
+impl Stored {
+    fn resolve(result: Result<Option<(Ticket, Plan)>, &'static str>) -> Self {
+        match result {
+            Ok(Some((ticket, plan))) => Self::On(ticket, plan),
+            Ok(None) => Self::Off,
+            Err(reason) => Self::Unknown(reason),
+        }
+    }
 }
 
 struct Pending {
@@ -75,18 +86,58 @@ impl Desktop {
             self.automatic.stored = Stored::Off;
             return;
         }
-        self.automatic.stored = match self.host.borrow().automatic(&self.profile) {
-            Ok(Some((ticket, plan))) => Stored::On(ticket, plan),
-            Ok(None) => Stored::Off,
-            Err(reason) => Stored::Unknown(reason),
-        };
+        self.automatic.stored = Stored::resolve(self.host.borrow().automatic(&self.profile));
     }
 
-    pub(super) fn after_withdrawal(&mut self, narrowed: bool) {
-        self.refresh_automatic();
-        if !narrowed && self.automatic.configured() {
-            self.automatic
-                .end("未确认下次启动的上报范围。请核对选择或关闭启动上报。", true);
+    // This status is advisory. Never enter a modal phase, take focus,
+    // replace an active form, or consume pause/exit while waiting for it.
+    pub(super) fn read_automatic(&mut self, cx: &mut Context<Self>) {
+        self.read_status(false, cx);
+    }
+
+    pub(super) fn after_withdrawal(&mut self, narrowed: bool, cx: &mut Context<Self>) {
+        self.read_status(!narrowed, cx);
+    }
+
+    fn read_status(&mut self, warn_scope: bool, cx: &mut Context<Self>) {
+        self.automatic.note = None;
+        if !self.persist || self.rehearse || self.host.borrow().preview() {
+            self.automatic.stored = Stored::Off;
+            return;
+        }
+        self.automatic.stored = match Status::read(&self.host.borrow()) {
+            Ok(status) => Stored::Reading(status),
+            Err(reason) => Stored::Unknown(reason),
+        };
+        if warn_scope {
+            self.automatic.note =
+                Some(("未确认下次启动的上报范围。请核对选择或关闭启动上报。", true));
+        }
+        if matches!(self.automatic.stored, Stored::Reading(_)) {
+            self.automatic.task = Some(cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(75))
+                        .await;
+                    let keep = weak.update(cx, |s, cx| {
+                        let Stored::Reading(read) = &s.automatic.stored else {
+                            return false;
+                        };
+                        let Some(result) = read.poll(&s.host.borrow(), &s.profile) else {
+                            return true;
+                        };
+                        s.automatic.stored = Stored::resolve(result);
+                        if warn_scope && !s.automatic.configured() {
+                            s.automatic.note = None;
+                        }
+                        cx.notify();
+                        false
+                    });
+                    if !keep.unwrap_or(false) {
+                        break;
+                    }
+                }
+            }));
         }
     }
 
@@ -128,10 +179,10 @@ impl Desktop {
     }
 
     pub(super) fn prepare_automatic(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_automatic();
         let Some(cold) = self.host.borrow_mut().cold_start.take() else {
             return;
         };
+        self.refresh_automatic();
         self.page = Page::Privacy;
         let Stored::On(ticket, plan) = &self.automatic.stored else {
             self.automatic.end(CHANGED, true);
@@ -177,7 +228,7 @@ impl Desktop {
                 self.watch_automatic(w, cx);
             }
             Err(reason) => {
-                self.refresh_automatic();
+                self.read_automatic(cx);
                 self.automatic.end(reason, true);
             }
         }
@@ -201,7 +252,12 @@ impl Desktop {
         }
         match id {
             CancelStartup if self.automatic.busy() => self.cancel_automatic(),
-            ForgetStartup if self.automatic.configured() => {
+            ReloadAutomatic if matches!(self.automatic.stored, Stored::Unknown(_)) => {
+                self.read_automatic(cx);
+            }
+            ForgetStartup
+                if matches!(self.automatic.stored, Stored::On(..) | Stored::Unknown(_)) =>
+            {
                 self.automatic.phase = Phase::Idle;
                 let ticket = match &self.automatic.stored {
                     Stored::On(t, _) => Some(t),

@@ -94,6 +94,7 @@ impl Version {
     }
 }
 
+#[derive(Clone, Copy)]
 enum State {
     Empty,
     Ready(Version),
@@ -117,6 +118,10 @@ pub struct Vault {
 }
 
 trait Slot: Send + Sync {
+    // A second handle to the same target, never a copy of the credential.
+    fn read_handle(&self) -> Option<Box<dyn Slot>> {
+        None
+    }
     fn read(&self) -> Result<Option<Blob>, ()>;
     fn versioned(&self) -> Result<Option<(Blob, u64)>, ()> {
         self.read().map(|result| result.map(|blob| (blob, 1)))

@@ -174,6 +174,10 @@ struct Storage {
 }
 
 impl Slot for Shared {
+    fn read_handle(&self) -> Option<Box<dyn Slot>> {
+        Some(Box::new(self.clone()))
+    }
+
     fn read(&self) -> Result<Option<Blob>, ()> {
         self.versioned().map(|row| row.map(|(b, _)| b))
     }
@@ -200,6 +204,23 @@ impl Slot for Shared {
         }
         s.blob.delete()
     }
+}
+
+#[test]
+fn menu_observes_live_revocation_and_never_adopts_another_device() {
+    let mut device = Shared::default();
+    let mut original = Vault::with_slots(device.clone(), Shared::default(), Shared::default()).0;
+    original.save(SITE, KEY, || true).unwrap();
+    let observe = original.startup_reader().unwrap();
+    let ticket = original.create_startup(choice(&original), || true).unwrap();
+    assert!(observe().unwrap().as_ref() == Some(&ticket));
+    let observe = original.startup_reader().unwrap();
+    original.forget_startup(&ticket).unwrap();
+    assert!(observe().unwrap().is_none());
+    original.create_startup(choice(&original), || true).unwrap();
+    let observe = original.startup_reader().unwrap();
+    device.write(&mut device.read().unwrap().unwrap()).unwrap();
+    assert!(matches!(observe(), Err(Error::Changed)));
 }
 
 #[test]

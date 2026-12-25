@@ -118,6 +118,10 @@ impl Approval {
 }
 
 impl Slot for Approval {
+    fn read_handle(&self) -> Option<Box<dyn Slot>> {
+        Some(Box::new(Self(self.0.clone())))
+    }
+
     fn read(&self) -> Result<Option<Blob>, ()> {
         let Some(key) = self.open(false, false)? else {
             return Ok(None);

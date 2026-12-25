@@ -7,6 +7,9 @@ use crate::{
     vault::startup::{Edit, Error as Storage, Plan, Ticket},
 };
 
+mod status;
+pub(crate) use status::Status;
+
 pub(crate) const UNKNOWN: &str = "无法确认启动上报是否已关闭。请重试清除，或移除本机配对后再退出。";
 pub(crate) const CHANGED: &str = "设备或本机设置已改变。请重新核对启动上报。";
 const STOPPED: &str = "未记住授权。请保持窗口在前台，重新操作。";
@@ -88,7 +91,15 @@ impl Device {
             return Ok(None);
         };
         let vault = vault.try_lock().map_err(|_| UNKNOWN)?;
-        let Some(ticket) = vault.startup().map_err(|err| match err {
+        self.resolve_startup(vault.startup(), profile)
+    }
+
+    fn resolve_startup(
+        &self,
+        observed: Result<Option<Ticket>, Storage>,
+        profile: &Profile,
+    ) -> Result<Option<(Ticket, Plan)>, &'static str> {
+        let Some(ticket) = observed.map_err(|err| match err {
             Storage::Changed => "程序、安装位置或设备已改变。请清除旧选择后重新设置启动上报。",
             _ => UNKNOWN,
         })?
@@ -112,7 +123,6 @@ impl Device {
         if self.state != (State::Paired { remembered: true })
             || self.sharing.active()
             || !window.valid()
-            || self.automatic(profile)?.is_some()
             || !profile.current()
             || profile.rules_pending()
             || epoch != guard::generation()

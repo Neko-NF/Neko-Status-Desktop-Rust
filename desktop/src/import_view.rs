@@ -172,7 +172,7 @@ impl Desktop {
         );
         let panel = panel.when(self.automatic.configured(), |e| {
             e.child(text(
-                "更改间隔会关闭「启动后上报」。可在「隐私」中重新开启。",
+                "若已开启「启动后上报」，更改间隔时会先关闭。可在「隐私」中重新开启。",
                 13.,
                 p.warning,
             ))
@@ -556,7 +556,7 @@ impl Desktop {
             ));
         let mut panel = panel.when(self.automatic.configured(), |e| {
             e.child(text(
-                "确认后会先关闭「启动后上报」。即使操作失败，也需要重新授权。",
+                "若已开启「启动后上报」，确认后会先关闭。即使操作失败，也需要重新授权。",
                 13.,
                 p.warning,
             ))

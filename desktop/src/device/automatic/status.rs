@@ -1,0 +1,116 @@
+//! Read-only menu status. A result cannot arm a countdown or change a grant.
+use super::*;
+
+const DELAYED: &str = "暂时无法确认启动上报状态，请稍后重试。";
+const TIMEOUT: Duration = Duration::from_secs(8);
+static READING: AtomicBool = AtomicBool::new(false);
+
+struct Reader;
+impl Drop for Reader {
+    fn drop(&mut self) {
+        READING.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) struct Status {
+    receiver: Receiver<Result<Option<Ticket>, Storage>>,
+    epoch: u64,
+    identity: Option<uuid::Uuid>,
+    state: State,
+    started: Instant,
+    wall: SystemTime,
+}
+
+impl Status {
+    pub fn read(host: &Device) -> Result<Self, &'static str> {
+        let vault = host.vault.clone().ok_or(DELAYED)?;
+        if READING.swap(true, Ordering::AcqRel) {
+            return Err(DELAYED);
+        }
+        let reader = Reader;
+        let (send, receiver) = mpsc::sync_channel(1);
+        let request = Self {
+            receiver,
+            identity: host.identity.as_ref().map(|id| id.id),
+            state: host.state,
+            started: Instant::now(),
+            wall: SystemTime::now(),
+            epoch: guard::generation(),
+        };
+        std::thread::Builder::new()
+            .name("startup-status".into())
+            .spawn(move || {
+                let read = vault
+                    .lock()
+                    .map_err(|_| Storage::Busy)
+                    .and_then(|v| v.startup_reader());
+                let result = read.and_then(|run| run());
+                drop(reader);
+                let _ = send.send(result);
+            })
+            .map_err(|_| DELAYED)?;
+        Ok(request)
+    }
+
+    pub fn poll(
+        &self,
+        host: &Device,
+        profile: &Profile,
+    ) -> Option<Result<Option<(Ticket, Plan)>, &'static str>> {
+        if self.epoch != guard::generation()
+            || self.state != host.state
+            || self.identity != host.identity.as_ref().map(|id| id.id)
+            || self.started.elapsed() >= TIMEOUT
+            || !self.wall.elapsed().is_ok_and(|elapsed| elapsed < TIMEOUT)
+        {
+            return Some(Err(DELAYED));
+        }
+        match self.receiver.try_recv() {
+            Ok(observed) => Some(host.resolve_startup(observed, profile)),
+            Err(TryRecvError::Disconnected) => Some(Err(DELAYED)),
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_menu_opens_do_not_queue_lookups_or_restore_a_previous_result() {
+        let host = Device::new(Some(Vault::fixture()), Load::Empty);
+        let held = host.vault.as_ref().unwrap().lock().unwrap();
+        let profile = Profile::default();
+        let mut status = Status::read(&host).unwrap();
+        assert!(status.poll(&host, &profile).is_none());
+        status.started -= TIMEOUT;
+        assert!(matches!(status.poll(&host, &profile), Some(Err(DELAYED))));
+        drop(status);
+        assert!(matches!(Status::read(&host), Err(DELAYED)));
+        drop(held);
+    }
+
+    #[test]
+    fn stale_absence_is_not_evidence_of_disabled_startup() {
+        let host = Device::new(None, Load::Empty);
+        let profile = Profile::default();
+        let (send, receiver) = mpsc::sync_channel(1);
+        assert!(send.send(Ok(None)).is_ok());
+        let mut status = Status {
+            receiver,
+            epoch: guard::generation(),
+            identity: Some(uuid::Uuid::new_v4()),
+            state: host.state,
+            started: Instant::now(),
+            wall: SystemTime::now(),
+        };
+        assert!(matches!(status.poll(&host, &profile), Some(Err(DELAYED))));
+        status.identity = None;
+        status.epoch = status.epoch.wrapping_add(1);
+        assert!(matches!(status.poll(&host, &profile), Some(Err(DELAYED))));
+        status.epoch = guard::generation();
+        status.wall -= TIMEOUT;
+        assert!(matches!(status.poll(&host, &profile), Some(Err(DELAYED))));
+    }
+}

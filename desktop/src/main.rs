@@ -135,6 +135,7 @@ enum Intent {
     SaveStartup,
     CancelStartup,
     ForgetStartup,
+    ReloadAutomatic,
     AllowBase,
     AllowApp,
     AllowTitle,
@@ -765,7 +766,9 @@ impl Desktop {
             ServiceHealth | RefreshHealth | CopyHealth | HealthSettings | HealthPrivacy => {
                 return self.health_action(id, w, cx);
             }
-            CancelStartup | SaveStartup | ForgetStartup => return self.automatic_action(id, w, cx),
+            CancelStartup | SaveStartup | ForgetStartup | ReloadAutomatic => {
+                return self.automatic_action(id, w, cx);
+            }
             OpenPicture | CancelPicture | SendPicture | ConfirmPicture | BackToPicture
             | ZoomPicture | PictureLater | PictureKey => return self.picture_action(id, w, cx),
             AccountPage | ResumeAccount => return self.open_account(w, cx),
@@ -850,7 +853,7 @@ impl Desktop {
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
                 if id != Notices {
-                    self.refresh_automatic();
+                    self.read_automatic(cx);
                 }
                 if self.page == Page::Overview {
                     self.return_focus = if matches!(id, Details | RecoverSettings) {
@@ -1179,6 +1182,7 @@ impl Desktop {
                         | CancelStartup
                         | SaveStartup
                         | ForgetStartup
+                        | ReloadAutomatic
                         | ReviewStartup
                         | PictureLater
                         | PictureKey
@@ -1215,7 +1219,7 @@ impl Desktop {
                                 _ => return,
                             },
                         );
-                        s.after_withdrawal(narrowed);
+                        s.after_withdrawal(narrowed, cx);
                     }
                     let next = if s.host.borrow().snapshot().active {
                         Pause
