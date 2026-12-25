@@ -13,6 +13,7 @@ pub(super) enum Mode {
 
 pub(super) struct Editor {
     pub mode: Mode,
+    pub readiness: Option<connection::Readiness>,
     pub baseline: Option<protocol::account::Profile>,
     pub conflicts: [bool; 2],
     pub inputs: Vec<(&'static str, Entity<InputState>)>,
@@ -28,6 +29,7 @@ impl Editor {
         w: &mut Window,
         cx: &mut Context<Desktop>,
     ) -> Self {
+        let readiness = (mode == Mode::Address).then(|| connection::Readiness::for_address(&first));
         let mut inputs = vec![];
         let mut entry = |label, hint, secret, value| {
             let index = inputs.len();
@@ -48,6 +50,10 @@ impl Editor {
                 }
                 match event {
                     InputEvent::Change => {
+                        if mode == Mode::Address {
+                            editor.readiness =
+                                Some(connection::Readiness::for_address(&field.read(cx).value()));
+                        }
                         editor.error = None;
                         s.user.warning = None;
                     }
@@ -114,6 +120,7 @@ impl Editor {
         inputs[0].1.update(cx, |v, cx| v.focus(w, cx));
         Self {
             mode,
+            readiness,
             baseline: baseline.cloned(),
             conflicts: [false; 2],
             inputs,
@@ -141,6 +148,7 @@ impl Editor {
     fn validate(&mut self, through: usize, w: &mut Window, cx: &mut Context<Desktop>) -> bool {
         let first = self.get(0, cx);
         let message = match self.mode {
+            Mode::Address if first.trim().is_empty() => Some("请输入服务器地址。"),
             Mode::Address if protocol::origin(&first).is_none() => Some(connection::INVALID_SERVER),
             Mode::Register if !protocol::valid_registration_name(&first) => {
                 Some("用户名需 2–32 个字符，可用中文、英文、数字和下划线。")

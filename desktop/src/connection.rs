@@ -1,6 +1,7 @@
 //! A new input entity per step prevents undo or autofill from carrying a
 //! password across destinations. The destination is frozen before secret entry.
 mod probe;
+pub(super) use probe::Check as Readiness;
 mod registration;
 mod rules;
 mod servers;
@@ -105,6 +106,13 @@ impl Form {
 
     pub(super) fn has_paired_test(&self) -> bool {
         self.paired.is_some()
+    }
+
+    pub(crate) fn paired_test(&self, host: &device::Device) -> Option<&probe::Check> {
+        self.paired
+            .as_ref()
+            .filter(|probe| probe.matches(host.recipient(), guard::generation()))
+            .map(|probe| &probe.check)
     }
 
     pub(super) fn clear_test(&mut self) {
@@ -265,7 +273,16 @@ pub(super) const INVALID_SERVER: &str =
     "请输入完整的服务器地址，例如 https://status.example.com，不含页面路径。";
 
 impl Desktop {
+    fn test_fallback(&self) -> Intent {
+        if self.page == Page::Health {
+            HealthPrivacy
+        } else {
+            Privacy
+        }
+    }
+
     fn poll_test(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let fallback = self.test_fallback();
         let Some(probe) = self.connect.paired.as_mut() else {
             return false;
         };
@@ -277,14 +294,14 @@ impl Desktop {
         {
             self.connect.clear_test();
             if self.keys[TestServer as usize].is_focused(w) {
-                self.keys[Privacy as usize].focus(w, cx);
+                self.keys[fallback as usize].focus(w, cx);
             }
             cx.notify();
             return false;
         }
         if probe.check.poll() {
             if probe.check.waiting() && self.keys[TestServer as usize].is_focused(w) {
-                self.keys[Privacy as usize].focus(w, cx);
+                self.keys[fallback as usize].focus(w, cx);
             }
             cx.notify();
         }
@@ -301,6 +318,10 @@ impl Desktop {
                     .update_in(cx, |s, w, cx| {
                         if s.connect.paired.is_some() {
                             return s.poll_test(w, cx);
+                        }
+                        if matches!(&s.connect.stage, Step::Servers(list) if list.waiting()) {
+                            s.poll_servers(w, cx);
+                            return s.connect.servers_open();
                         }
                         if s.connect.poll() {
                             let focus = match s.connect.stage {
@@ -398,8 +419,13 @@ impl Desktop {
             self.server_action(id, w, cx);
             return;
         }
+        let health_test = self.page == Page::Health
+            && matches!(id, TestServer | StopTest)
+            && !self.connect.busy()
+            && self.persist
+            && !self.host.borrow().preview();
         if self.connect.editing()
-            || self.page != Page::Privacy
+            || (self.page != Page::Privacy && !health_test)
             || self.rehearse
             || !w.is_visible()
             || !w.is_window_active()
@@ -419,6 +445,13 @@ impl Desktop {
         let ready = preview || guard::monitor_ready();
         if id == ServerList || matches!(self.connect.stage, Step::Servers(_)) {
             return self.server_action(id, w, cx);
+        }
+        if matches!(id, StartShare | SubmitRegistration | Verify | AcceptDevice)
+            && self.host.borrow().credentials_busy()
+        {
+            self.connect.error = Some("正在核对本机凭据，请稍后重试。");
+            cx.notify();
+            return;
         }
         let mut focus = Back;
         match id {
@@ -579,7 +612,7 @@ impl Desktop {
                 probe.check.begin(recipient.1.to_owned(), epoch, window);
                 drop(host);
                 focus = if probe.check.waiting() {
-                    Privacy
+                    self.test_fallback()
                 } else {
                     TestServer
                 };
@@ -852,7 +885,7 @@ impl Desktop {
             _ => return,
         }
         if matches!(id, AcceptDevice | RemoveDevice) {
-            self.refresh_automatic();
+            self.read_automatic(cx);
         }
         self.keys[focus as usize].focus(w, cx);
         cx.notify();

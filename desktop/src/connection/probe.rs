@@ -52,7 +52,7 @@ impl Drop for Pending {
 }
 
 #[derive(Default)]
-pub(super) struct Check {
+pub(crate) struct Check {
     pending: Option<Pending>,
     result: Option<Result<Duration, Error>>,
     retry: Option<Instant>,
@@ -60,7 +60,7 @@ pub(super) struct Check {
 }
 
 impl Check {
-    pub(super) fn for_address(address: &str) -> Self {
+    pub(crate) fn for_address(address: &str) -> Self {
         let mut check = Self::default();
         if let Some(origin) = protocol::origin(address) {
             check.restore(&origin);
@@ -79,21 +79,21 @@ impl Check {
         true
     }
 
-    pub(super) fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         self.pending.is_some()
     }
 
-    pub(super) fn waiting(&self) -> bool {
+    pub(crate) fn waiting(&self) -> bool {
         self.countdown > 0
     }
 
-    pub(super) fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         if self.pending.take().is_some() {
             self.result = Some(Err(Error::Cancelled));
         }
     }
 
-    pub(super) fn begin(&mut self, origin: String, epoch: u64, window: desktop_guard::Foreground) {
+    pub(crate) fn begin(&mut self, origin: String, epoch: u64, window: desktop_guard::Foreground) {
         if self.active() || self.waiting() || self.restore(&origin) {
             return;
         }
@@ -122,7 +122,7 @@ impl Check {
         }
     }
 
-    pub(super) fn poll(&mut self) -> bool {
+    pub(crate) fn poll(&mut self) -> bool {
         self.advance(Instant::now())
     }
 
@@ -160,7 +160,28 @@ impl Check {
         true
     }
 
-    pub(super) fn message(&self) -> Option<(String, bool)> {
+    pub(crate) fn diagnostic(&self) -> (&'static str, Option<String>, bool) {
+        let status = match self.result {
+            _ if self.active() => return ("正在测试", None, false),
+            Some(Ok(elapsed)) => {
+                return (
+                    "上次已就绪",
+                    Some(format!("上次测试耗时 {} 毫秒", elapsed.as_millis().max(1))),
+                    false,
+                );
+            }
+            Some(Err(Error::Cancelled)) => return ("已取消", None, false),
+            Some(Err(Error::Limited(_))) => "测试受限",
+            Some(Err(Error::Unavailable(_))) => "暂不可用",
+            Some(Err(Error::Network)) => "连接失败",
+            Some(Err(Error::Rejected)) => "检查被拒绝",
+            Some(Err(_)) => "无法确认",
+            None => return ("未测试", None, false),
+        };
+        (status, self.message().map(|(detail, _)| detail), true)
+    }
+
+    pub(crate) fn message(&self) -> Option<(String, bool)> {
         if self.active() {
             return Some(("正在测试连接…".into(), false));
         }
@@ -203,6 +224,24 @@ mod tests {
             ..Default::default()
         };
         (check, stop, tx)
+    }
+
+    #[test]
+    fn diagnostics_distinguish_anonymous_readiness_from_unchecked_or_cancelled() {
+        assert_eq!(Check::default().diagnostic(), ("未测试", None, false));
+        let (mut check, _, tx) = flight();
+        assert_eq!(check.diagnostic(), ("正在测试", None, false));
+        tx.send(Ok(Duration::from_millis(9))).unwrap();
+        assert!(check.poll());
+        assert_eq!(check.diagnostic().0, "上次已就绪");
+        let (mut check, _, _) = flight();
+        check.cancel();
+        assert_eq!(check.diagnostic(), ("已取消", None, false));
+        let (mut check, _, tx) = flight();
+        tx.send(Err(Error::Unconfirmed)).unwrap();
+        assert!(check.poll());
+        assert_eq!(check.diagnostic().0, "无法确认");
+        assert!(check.diagnostic().2);
     }
 
     #[test]

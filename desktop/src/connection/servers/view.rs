@@ -44,15 +44,34 @@ impl Desktop {
             .gap(dp(6.))
             .child(bold(title, 18., p.text));
         if matches!(list.page, PageState::List) {
-            let mut controls = actions().child(button(CancelDevice, "完成"));
-            match &list.book {
-                Err(issue) => {
+            let done = if matches!(list.storage, Storage::Failed(_)) {
+                "返回"
+            } else {
+                "完成"
+            };
+            let mut controls = actions().child(button(CancelDevice, done));
+            match &list.storage {
+                Storage::Waiting(request) => {
+                    let cancel = if request.operation.editing() {
+                        "停止等待"
+                    } else {
+                        "取消"
+                    };
+                    return panel
+                        .child(heading)
+                        .child(text(request.operation.title(), 14., p.text))
+                        .when(request.operation.editing(), |e| {
+                            e.child(note("停止等待不会撤回已提交的更改。"))
+                        })
+                        .child(actions().child(button(CancelDevice, cancel)));
+                }
+                Storage::Failed(issue) => {
                     return panel
                         .child(heading)
                         .child(text(message(issue), 14., p.warning))
                         .child(controls.child(button(ServerList, "重新读取")));
                 }
-                Ok(book) if book.sites().is_none() => {
+                Storage::Ready(book) if book.sites().is_none() => {
                     return panel
                         .child(heading)
                         .child(text(
@@ -133,7 +152,12 @@ impl Desktop {
                             e.child(button(RemoveServer, "移除地址"))
                         }),
                 ),
-            PageState::Review(change, _) => {
+            PageState::Review(change, draft) => {
+                let back = if draft.is_some() {
+                    "返回编辑"
+                } else {
+                    "返回列表"
+                };
                 let (id, action) = match change {
                     Change::Save(index, site) => {
                         if let Some(i) = index {
@@ -161,7 +185,7 @@ impl Desktop {
                 };
                 panel.child(
                     actions()
-                        .child(button(CancelDevice, "返回"))
+                        .child(button(CancelDevice, back))
                         .child(button(id, action)),
                 )
             }

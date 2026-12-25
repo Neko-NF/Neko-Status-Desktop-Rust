@@ -21,6 +21,7 @@ pub(super) enum Stage {
     Denied,
     Storage,
     Profile,
+    Legacy(super::Conflict),
     Blocked(&'static str),
 }
 
@@ -391,10 +392,23 @@ impl Ledger {
             Stage::Denied => ("设备绑定异常", "请核对设备并重新配对".into()),
             Stage::Storage => ("凭据已变化", "请检查凭据并重启".into()),
             Stage::Profile => ("配置已变化", "请重新打开窗口核对设置后再授权".into()),
+            Stage::Legacy(reason) => (
+                "已暂停",
+                match reason {
+                    super::Conflict::Running => "先退出旧版或活动代理",
+                    super::Conflict::Configured => "先关闭旧版启动项",
+                    _ => "无法排除旧版冲突",
+                }
+                .into(),
+            ),
             Stage::Blocked(reason) => ("已暂停", reason.into()),
         };
         let history: Vec<_> = self.history.iter().map(Receipt::display).collect();
         Snapshot {
+            legacy_block: match self.stage {
+                Stage::Legacy(reason) => Some(reason),
+                _ => None,
+            },
             has_session: !matches!(self.stage, Stage::Idle),
             active,
             start_issue: self.start_issue(),

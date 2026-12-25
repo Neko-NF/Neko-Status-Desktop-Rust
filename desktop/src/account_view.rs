@@ -44,6 +44,13 @@ impl Panel {
         self.avatar.is_some()
     }
 
+    pub fn testing(&self) -> bool {
+        self.editor
+            .as_ref()
+            .and_then(|e| e.readiness.as_ref())
+            .is_some_and(connection::Readiness::active)
+    }
+
     pub fn editing(&self) -> bool {
         self.avatar.is_some()
             || self.confirm.is_some()
@@ -113,10 +120,30 @@ impl Desktop {
             && matches!(self.host.borrow().account.status(), Status::Empty)
     }
 
-    pub(crate) fn account_site(&self, cx: &App) -> Option<String> {
-        let editor = self.user.editor.as_ref()?;
-        self.account_choosing_site()
-            .then(|| editor.get(0, cx).to_string())
+    pub(crate) fn take_account_site(&mut self, cx: &App) -> Option<String> {
+        if !self.account_choosing_site() {
+            return None;
+        }
+        let editor = self.user.editor.as_mut()?;
+        // Cancel before opening the address book, even if its read is slow.
+        editor.readiness = None;
+        Some(editor.get(0, cx).to_string())
+    }
+
+    fn poll_account_test(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(check) = self.user.editor.as_mut().and_then(|e| e.readiness.as_mut()) else {
+            return false;
+        };
+        if check.active() && !guard::Foreground::read(w).valid() {
+            check.cancel();
+            cx.notify();
+        } else if check.poll() {
+            if check.waiting() && self.keys[TestServer as usize].is_focused(w) {
+                self.keys[AccountPage as usize].focus(w, cx);
+            }
+            cx.notify();
+        }
+        check.active()
     }
 
     pub(crate) fn fill_account_site(
@@ -283,7 +310,9 @@ impl Desktop {
                             s.after_account(w, cx);
                         }
                         let updating_avatar = s.poll_avatar(w, cx);
+                        let testing = s.poll_account_test(w, cx);
                         delay = if updating_avatar
+                            || testing
                             || s.user.waiting
                             || s.user.confirm.is_some_and(|(_, when)| {
                                 when.elapsed() < Duration::from_millis(700)
@@ -427,6 +456,31 @@ impl Desktop {
         }
         if !preview && (self.user.edits_profile() || id == EditProfile) {
             self.profile_action(id, w, cx);
+            cx.notify();
+            return;
+        }
+        if matches!(id, TestServer | StopTest) {
+            if !self.account_choosing_site() || !guard::monitor_ready() {
+                return;
+            }
+            let Some(editor) = self.user.editor.as_mut() else {
+                return;
+            };
+            if id == StopTest {
+                if let Some(check) = &mut editor.readiness {
+                    check.cancel();
+                }
+            } else if let Some(target) = editor.target(w, cx) {
+                let check = editor.readiness.get_or_insert_default();
+                check.begin(target, self.user.epoch, guard::Foreground::read(w));
+            }
+            if editor.error.is_none() {
+                let waiting = editor
+                    .readiness
+                    .as_ref()
+                    .is_some_and(connection::Readiness::waiting);
+                self.keys[if waiting { AccountPage } else { TestServer } as usize].focus(w, cx);
+            }
             cx.notify();
             return;
         }

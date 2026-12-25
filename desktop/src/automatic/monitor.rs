@@ -126,7 +126,7 @@ impl Desktop {
                     self.history_open = false;
                     Self::observe_reports(cx);
                 } else {
-                    self.refresh_automatic();
+                    self.read_automatic(cx);
                     self.automatic
                         .end("未能启动上报。请核对配对和本机设置。", true);
                 }
@@ -147,6 +147,7 @@ impl Desktop {
                         minutes: *minutes,
                     },
                     Err(reason) => {
+                        self.read_automatic(cx);
                         self.automatic.end(reason, true);
                         return true;
                     }

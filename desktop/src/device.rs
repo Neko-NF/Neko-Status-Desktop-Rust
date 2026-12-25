@@ -211,15 +211,27 @@ impl Device {
             .send_screenshot(request, &id.origin, &id.key, vault, profile)
     }
 
+    pub fn credentials_busy(&self) -> bool {
+        self.vault.as_ref().is_some_and(|vault| {
+            matches!(vault.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+        })
+    }
+
     pub fn recheck(&mut self) -> bool {
         if matches!(self.state, State::Locked | State::RemovalFailed) {
             return false;
         }
-        if self
-            .vault
-            .as_ref()
-            .is_some_and(|v| !v.lock().is_ok_and(|v| v.unchanged()))
-        {
+        let Some(vault) = &self.vault else {
+            return true;
+        };
+        let current = match vault.try_lock() {
+            Ok(vault) => vault.unchanged(),
+            // A worker is still checking. Refuse a new action without
+            // mistaking transient contention for a replaced identity.
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+            Err(std::sync::TryLockError::Poisoned(_)) => false,
+        };
+        if !current {
             self.sharing.pause();
             self.identity = None;
             self.state = State::Locked;
@@ -299,11 +311,11 @@ impl Device {
             && op.remember
         {
             use crate::vault::SaveError;
-            let saved =
-                vault
-                    .lock()
-                    .map_err(|_| Failure::Changed)?
-                    .save(&op.origin, &candidate.key, valid);
+            let saved = vault.try_lock().map_err(|_| Failure::Changed)?.save(
+                &op.origin,
+                &candidate.key,
+                valid,
+            );
             match saved {
                 Err(SaveError::Interrupted) => return Err(Failure::Interrupted),
                 Err(SaveError::Storage) => {
@@ -438,6 +450,7 @@ impl Device {
                 }
             }
             return crate::sharing::Snapshot {
+                legacy_block: None,
                 has_session: true,
                 active,
                 start_issue: None,
@@ -530,7 +543,7 @@ impl Device {
         // Never depend on a working credential manager to stop using the key.
         self.identity = None;
         self.state = if let Some(vault) = &mut self.vault
-            && !vault.lock().is_ok_and(|mut v| v.forget().is_ok())
+            && !vault.try_lock().is_ok_and(|mut v| v.forget().is_ok())
         {
             State::RemovalFailed
         } else {
@@ -561,6 +574,27 @@ mod tests {
         .unwrap();
         assert_eq!(op.poll(), Ok(true));
         op
+    }
+
+    #[test]
+    fn busy_device_is_not_replaced_and_does_not_prevent_local_withdrawal() {
+        let mut host = Device::new(Some(Vault::fixture()), Load::Empty);
+        host.accept(checked(true), || true).unwrap();
+        let vault = Arc::clone(host.vault.as_ref().unwrap());
+        let original = host.identity.as_ref().unwrap().id;
+        let held = vault.lock().unwrap();
+        assert!(host.credentials_busy());
+        assert!(!host.recheck());
+        assert_eq!(host.identity.as_ref().unwrap().id, original);
+        drop(held);
+        assert!(host.recheck());
+        let held = vault.lock().unwrap();
+        host.forget();
+        assert!(host.identity.is_none());
+        assert_eq!(host.state(), State::RemovalFailed);
+        drop(held);
+        host.forget();
+        assert_eq!(host.state(), State::Local);
     }
 
     #[test]

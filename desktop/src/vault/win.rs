@@ -75,6 +75,10 @@ impl Drop for Buffer {
 }
 
 impl Slot for Target {
+    fn read_handle(&self) -> Option<Box<dyn Slot>> {
+        Some(Box::new(Self(self.0.clone())))
+    }
+
     fn read(&self) -> Result<Option<Blob>, ()> {
         self.versioned().map(|row| row.map(|(blob, _)| blob))
     }

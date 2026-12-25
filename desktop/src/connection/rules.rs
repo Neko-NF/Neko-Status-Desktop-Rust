@@ -364,11 +364,11 @@ impl Desktop {
                 if self.host.borrow().preview() {
                     "演示仅在当前窗口生效，请使用示例文件名。"
                 } else if consent && self.automatic.configured() {
-                    "开始上报时才保存名单。修改名单后，需要重新授权启动上报。"
+                    "开始上报时才保存名单。若已开启「启动后上报」，修改名单后需重新授权。"
                 } else if consent {
                     "确认名单只更新草稿，开始上报可选内容时才保存。"
                 } else if self.automatic.configured() {
-                    "保存更改后，启动上报将关闭。核对名单后可重新授权。"
+                    "若已开启「启动后上报」，保存更改时会先关闭。核对名单后可重新授权。"
                 } else {
                     "保存在本机，设置不会开启上报。"
                 },

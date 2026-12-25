@@ -44,6 +44,7 @@ pub struct HistoryItem {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub(crate) legacy_block: Option<Conflict>,
     pub has_session: bool,
     pub active: bool,
     pub start_issue: Option<&'static str>,
@@ -195,11 +196,9 @@ impl Grant {
 
 fn desktop() -> Result<(), Stage> {
     match conflict::check() {
-        Conflict::Running => Err(Stage::Blocked("先退出旧版或活动代理")),
-        Conflict::Configured => Err(Stage::Blocked("先关闭旧版启动项")),
-        Conflict::Unknown => Err(Stage::Blocked("无法排除旧版冲突")),
         Conflict::Clear if !guard::available() => Err(Stage::Paused),
         Conflict::Clear => Ok(()),
+        block => Err(Stage::Legacy(block)),
     }
 }
 

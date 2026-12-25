@@ -230,6 +230,20 @@ impl Vault {
         }))
     }
 
+    // Menu refresh must not hold the device mutex during CredReadW. Keep
+    // the expected version but read all three live targets on the worker.
+    pub(crate) fn startup_reader(
+        &self,
+    ) -> Result<impl FnOnce() -> Result<Option<Ticket>, Error> + Send + use<>, Error> {
+        let reader = Self {
+            slot: self.slot.read_handle().ok_or(Error::Busy)?,
+            startup_slot: self.startup_slot.read_handle().ok_or(Error::Busy)?,
+            approval: self.approval.read_handle().ok_or(Error::Busy)?,
+            state: self.state,
+        };
+        Ok(move || reader.startup())
+    }
+
     pub fn startup(&self) -> Result<Option<Ticket>, Error> {
         // Absence of either half is sufficient to establish that no choice
         // is enabled. A stale or interrupted proposal cannot start a grant.

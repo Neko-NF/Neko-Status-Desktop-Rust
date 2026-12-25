@@ -56,6 +56,7 @@ impl Desktop {
                     Page::Privacy => Privacy,
                     Page::Settings => Settings,
                     Page::Notices => Notices,
+                    Page::Health => Back,
                     Page::Account => AccountPage,
                     Page::System => Back,
                 };
