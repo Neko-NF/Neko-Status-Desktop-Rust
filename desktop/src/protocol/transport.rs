@@ -1,7 +1,7 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
 use super::{
-    Attachment, Basic, Error, Identity, ImageStatus, account::Operation, active,
+    Attachment, Basic, Error, Identity, ImageStatus, ReportContent, account::Operation, active,
     identity::instance, origin,
 };
 use bytes::Bytes;
@@ -87,7 +87,7 @@ pub(super) enum Request<'a> {
     Report {
         key: &'a str,
         basic: Basic,
-        extra: Attachment,
+        extra: ReportContent,
     },
     Exit {
         key: &'a str,
@@ -119,7 +119,7 @@ fn post<const N: usize>(
         .body(Bytes::from_owner(body)))
 }
 
-fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error> {
+fn report_form(key: &str, basic: Basic, extra: ReportContent) -> Result<Form, Error> {
     // Borrow the credentials and authorized app fields directly. No intermediate Value tree
     // or raw pixel/path input, and the two body buffers keep their wiping owners.
     #[derive(Serialize)]
@@ -141,7 +141,14 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
         screen_status: Option<&'a str>,
     }
 
-    let (app_name, package_name) = extra.app_fields();
+    let (fields, png) = match extra {
+        ReportContent::Scheduled(mut fields) => {
+            let image = fields.screen.take().map(Bytes::from_owner);
+            (fields, image)
+        }
+        ReportContent::Manual(image) => (Attachment::default(), Some(Bytes::from_owner(image))),
+    };
+    let (app_name, package_name) = fields.app_fields();
     // V2 resolves the key from data. Never echo the validation fingerprint:
     // a concurrent binding change could otherwise trigger a destructive rebind.
     let data = Data {
@@ -161,8 +168,8 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
     let mut json = Zeroizing::new(Vec::with_capacity(8 * 1024));
     serde_json::to_writer(&mut *json, &data).map_err(|_| Error::Invalid)?;
     let mut form = Form::new().part("data", Part::stream(Bytes::from_owner(json)));
-    if let Some(image) = extra.screen {
-        let png = Part::stream(Bytes::from_owner(image))
+    if let Some(image) = png {
+        let png = Part::stream(image)
             .file_name("screenshot.png")
             .mime_str("image/png")
             .map_err(|_| Error::Invalid)?;
@@ -305,6 +312,9 @@ impl Request<'_> {
         let cooldown = match self {
             Self::Login { .. } | Self::DeviceKey { .. } => Some(super::pairing_delay(true)),
             Self::Register { .. } => Some(&super::REGISTRATION),
+            // A response may reach this layer after the UI revoked the
+            // grant. Retain server limits independently of its receipts.
+            Self::Validate { .. } | Self::Report { .. } => Some(super::pairing_delay(false)),
             _ => operation.map(Operation::cooldown),
         };
         if let Some(reason) = cooldown.and_then(|c| c.limited(target)) {
@@ -509,7 +519,8 @@ async fn read(
     } else {
         MAX_REPLY
     };
-    let reply = read_json(response, limit).await?;
+    let mut reply = read_json(response, limit).await?;
+    reply.http_status = Some(status);
     // This route has no machine-readable name conflict code. Only its
     // specific negative envelope establishes an existing account.
     if duplicate
@@ -546,10 +557,13 @@ impl Drop for User {
 }
 
 pub(super) struct Reply {
+    // Only the transport assigns this. A JSON field is not an HTTP status.
+    pub(super) http_status: Option<u16>,
     pub(super) user: Option<User>,
     pub(super) refusal: Option<super::account::Refusal>,
     fields: Value,
     pub(super) image: ImageStatus,
+    pub(super) stored_image: Option<(i32, u64)>,
     pub(super) ready: bool,
 }
 
@@ -590,27 +604,49 @@ fn field(raw: &RawValue) -> serde_json::Result<Value> {
 
 // Parse the optional sub-receipt separately. A malformed field or duplicate
 // key cannot imply storage or invalidate an independent status confirmation.
-fn image_result(raw: &RawValue) -> ImageStatus {
+// Match S's stored path without retaining it, the owner or any URL.
+fn image_device(path: &str) -> Option<i32> {
+    let path = path.strip_prefix("/uploads/screenshots/")?;
+    let (owner, path) = path.split_once('/')?;
+    let (device, file) = path.split_once('/')?;
+    let stamp = file.strip_prefix("screenshot_")?.strip_suffix(".png")?;
+    if ![owner, device, stamp]
+        .iter()
+        .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    device.parse::<i32>().ok().filter(|d| *d > 0)
+}
+
+fn image_result(raw: &RawValue) -> (ImageStatus, Option<(i32, u64)>) {
     #[derive(Deserialize)]
     struct Receipt {
         uploaded: Option<bool>,
         error: Option<String>,
+        size: Option<u64>,
+        path: Option<String>,
     }
 
     // Serde can also deserialize a struct from a positional array.
     if !raw.get().starts_with('{') {
-        return ImageStatus::Unknown;
+        return (ImageStatus::Unknown, None);
     }
     let Ok(receipt) = serde_json::from_str::<Receipt>(raw.get()) else {
-        return ImageStatus::Unknown;
+        return (ImageStatus::Unknown, None);
     };
     // V2 can write the file before a database error, and report both at once.
     if receipt.uploaded == Some(false) || receipt.error.is_some_and(|s| !s.is_empty()) {
-        ImageStatus::Failed
+        (ImageStatus::Failed, None)
     } else if receipt.uploaded == Some(true) {
-        ImageStatus::Stored
+        let stored = receipt
+            .path
+            .as_deref()
+            .and_then(image_device)
+            .zip(receipt.size);
+        (ImageStatus::Stored, stored)
     } else {
-        ImageStatus::Unknown
+        (ImageStatus::Unknown, None)
     }
 }
 
@@ -655,8 +691,10 @@ impl<'de> Deserialize<'de> for Reply {
 
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Reply, A::Error> {
                 let mut reply = Reply {
+                    http_status: None,
                     fields: Value::Object(Map::new()),
                     image: ImageStatus::Unknown,
+                    stored_image: None,
                     ready: false,
                     user: None,
                     refusal: None,
@@ -682,7 +720,8 @@ impl<'de> Deserialize<'de> for Reply {
                         // Keep the key, never expose other service metadata.
                         Value::Null
                     } else if key == "screenshot" {
-                        reply.image = image_result(map.next_value::<&RawValue>()?);
+                        (reply.image, reply.stored_image) =
+                            image_result(map.next_value::<&RawValue>()?);
                         // Retain the key for duplicate detection, not the path or error.
                         Value::Null
                     } else {

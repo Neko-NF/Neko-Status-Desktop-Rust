@@ -686,6 +686,13 @@ fn basic() -> Basic {
     }
 }
 
+fn approved_image() -> ApprovedPng {
+    let frame = crate::privacy::manual::fixture();
+    assert_eq!(frame.size(), (320, 180));
+    assert_eq!(frame.preview_bgra().unwrap().len(), 320 * 180 * 4);
+    frame.confirm().unwrap()
+}
+
 #[test]
 fn late_revocation_blocks_every_route_before_dispatch() {
     let fixture = Fixture::new();
@@ -710,7 +717,175 @@ fn late_revocation_blocks_every_route_before_dispatch() {
         exit(&target, "fixture", true, &stop, || false),
         Err(Error::Cancelled)
     );
+    assert_eq!(
+        report_once(
+            &target,
+            "fixture",
+            7,
+            basic(),
+            approved_image(),
+            &stop,
+            || { false }
+        ),
+        Err(Error::Cancelled)
+    );
     assert!(fixture.0.accept().is_err());
+}
+
+#[test]
+fn manual_report_consumes_the_reviewed_png_once_without_app_data() {
+    let len = approved_image().as_ref().len();
+    let success = json!({"success": true, "deviceId": 7, "screenshot": {
+        "uploaded": true, "error": null, "size": len, "path": "/uploads/screenshots/1/7/screenshot_123.png"
+    }});
+    let replace = |field: &str, value: Value| {
+        let mut body = success.clone();
+        *body.pointer_mut(field).unwrap() = value;
+        body
+    };
+    for (status, reply, expected) in [
+        (200, Some(success.clone()), Ok(ImageStatus::Stored)),
+        (202, Some(success.clone()), Err(Error::Unconfirmed)),
+        (
+            200,
+            Some(replace("/deviceId", json!(8))),
+            Err(Error::Conflict),
+        ),
+        (200, Some(json!({"success":true})), Err(Error::Unconfirmed)),
+        (
+            200,
+            Some(json!({"success":true,"deviceId":7,"error":"failed"})),
+            Err(Error::Unconfirmed),
+        ),
+        (
+            200,
+            Some(replace(
+                "/screenshot/error",
+                json!("Database update failed"),
+            )),
+            Ok(ImageStatus::Failed),
+        ),
+        (
+            200,
+            Some(replace("/screenshot/size", json!(len + 1))),
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            200,
+            Some(replace(
+                "/screenshot/path",
+                json!("/uploads/screenshots/1/8/screenshot_123.png"),
+            )),
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            200,
+            Some(json!({"success":true,"deviceId":7,"screenshot":{"uploaded":true}})),
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            200,
+            Some(json!({"success":true,"deviceId":7})),
+            Ok(ImageStatus::Unknown),
+        ),
+        (200, None, Err(Error::Network)),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let image = approved_image();
+        let expected_png = image.as_ref().to_vec();
+        let worker = thread::spawn(move || {
+            report_once(
+                &target,
+                "fixture-key",
+                7,
+                basic(),
+                image,
+                &AtomicBool::new(false),
+                || true,
+            )
+        });
+        let (stream, data, bytes) =
+            fixture.receive_with_image("POST /api/v2/status/report", Some("Bearer fixture-key"));
+        assert!(bytes.as_deref() == Some(expected_png.as_slice()));
+        assert_eq!(
+            data,
+            json!({
+                "deviceKey":"fixture-key","deviceFingerprint":"","clientVersion":env!("CARGO_PKG_VERSION"),
+                "appVersion":env!("CARGO_PKG_VERSION"),"runtimeSessionId":identity::instance(),
+                "appName":"隐身模式","packageName":"","status":"away","batteryLevel":27,"isCharging":false,"screenStatus":"on",
+            })
+        );
+        if let Some(body) = reply {
+            answer(stream, status, "", &body.to_string());
+        } else {
+            drop(stream);
+        }
+        assert_eq!(worker.join().unwrap(), expected);
+        assert!(fixture.idle());
+    }
+}
+
+#[test]
+fn a_known_limit_outlives_the_grant_and_covers_manual_and_periodic_reports() {
+    for on_validation in [false, true] {
+        let server = Fixture::new();
+        let site = server.target();
+        thread::scope(|scope| {
+            let _peer = scope.spawn(|| {
+                let route = format!("GET /api/device/validate?fingerprint={FP}");
+                let (stream, _) = server.receive(
+                    if on_validation {
+                        &route
+                    } else {
+                        "POST /api/v2/status/report"
+                    },
+                    Some("Bearer fixture"),
+                );
+                answer(
+                    stream,
+                    if on_validation { 503 } else { 429 },
+                    "Retry-After: 120\r\n",
+                    "",
+                );
+            });
+            let stop = AtomicBool::new(false);
+            let reason = if on_validation {
+                bound::validate(&site, "fixture", &stop, || true).unwrap_err()
+            } else {
+                report(
+                    &site,
+                    "fixture",
+                    basic(),
+                    Attachment::default(),
+                    &stop,
+                    || true,
+                )
+                .unwrap_err()
+            };
+            assert!(matches!(
+                reason,
+                Error::Limited(120) | Error::Unavailable(120)
+            ));
+        });
+        // No delivery ledger or active worker survives in this test.
+        let stop = AtomicBool::new(false);
+        assert!(pairing_delay(false).seconds(&site) >= 115);
+        assert!(validate(&site, "fixture", &stop, || panic!("sent")).is_err());
+        assert!(
+            report_once(
+                &site,
+                "fixture",
+                7,
+                basic(),
+                approved_image(),
+                &stop,
+                || panic!("sent")
+            )
+            .is_err()
+        );
+        assert!(server.idle());
+    }
 }
 
 #[test]
@@ -1030,4 +1205,49 @@ fn isolated_server_import_round_trip() {
         );
     }
     exit(target, &key, false, &stop, || true).expect("exit receipt");
+}
+
+/// Use a fresh isolated server and database, never an existing listener.
+/// The harness separately checks that a subsequent status without an image
+/// can retain the original upload on the server.
+#[test]
+#[ignore = "requires a fresh offline server-import fixture"]
+fn isolated_server_import_manual() {
+    let target = "http://127.0.0.1:36172";
+    let stop = AtomicBool::new(false);
+    let password = std::env::var("NEKO_COMPAT_FIXTURE").expect("missing isolated fixture");
+    assert!(password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit()));
+    let key = zeroize::Zeroizing::new(
+        pair(
+            target,
+            Credentials::Account {
+                username: "NekoCompatLocal".into(),
+                password,
+            },
+            &stop,
+        )
+        .expect("exchange"),
+    );
+    let device_id = bound::validate(target, &key, &stop, || true).expect("binding");
+    assert_eq!(
+        report_once(
+            target,
+            &key,
+            device_id,
+            basic(),
+            approved_image(),
+            &stop,
+            || true
+        ),
+        Ok(ImageStatus::Stored)
+    );
+    validate(target, &key, &stop, || true).expect("binding");
+    let later = Basic {
+        away: false,
+        ..basic()
+    };
+    assert_eq!(
+        report(target, &key, later, Attachment::default(), &stop, || true),
+        Ok(ImageStatus::None)
+    );
 }

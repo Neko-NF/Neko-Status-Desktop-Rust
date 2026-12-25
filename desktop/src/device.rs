@@ -22,6 +22,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 pub type Host = Rc<RefCell<Device>>;
 
 struct Identity {
+    id: uuid::Uuid,
     origin: String,
     key: Zeroizing<String>,
 }
@@ -143,6 +144,7 @@ impl Device {
             Load::Locked => (None, State::Locked),
             Load::Remembered { origin, key } => (
                 Some(Identity {
+                    id: uuid::Uuid::new_v4(),
                     origin,
                     key: Zeroizing::new(key),
                 }),
@@ -175,6 +177,29 @@ impl Device {
 
     pub fn preview(&self) -> bool {
         self.vault.is_none()
+    }
+
+    pub(crate) fn recipient(&self) -> Option<(uuid::Uuid, &str)> {
+        self.identity.as_ref().map(|id| (id.id, id.origin.as_str()))
+    }
+
+    pub(crate) fn send_screenshot(
+        &mut self,
+        request: crate::sharing::single::Request,
+        profile: &crate::preferences::Profile,
+    ) -> Result<crate::sharing::single::Transfer, &'static str> {
+        const CHANGED: &str = "设备配对已变化。请核对后重新截图。";
+        if request.epoch != guard::generation() || !self.recheck() {
+            return Err(CHANGED);
+        }
+        let id = self
+            .identity
+            .as_ref()
+            .filter(|id| id.id == request.recipient)
+            .ok_or(CHANGED)?;
+        let vault = self.vault.clone().ok_or(CHANGED)?;
+        self.sharing
+            .send_screenshot(request, &id.origin, &id.key, vault, profile)
     }
 
     pub fn recheck(&mut self) -> bool {
@@ -299,6 +324,7 @@ impl Device {
             }
         }
         self.identity = Some(Identity {
+            id: uuid::Uuid::new_v4(),
             origin: op.origin.clone(),
             key: candidate.key,
         });

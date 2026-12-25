@@ -44,6 +44,9 @@ impl Desktop {
                 .border_color(rgb(p.line))
                 .rounded(px(14.))
         };
+        if self.picture.open() {
+            return self.picture_view(body, panel(), w, cx);
+        }
         if self.connect.editing() {
             return body.max_w(px(760.)).child(self.rule_panel(panel(), cx));
         }
@@ -194,6 +197,9 @@ impl Desktop {
                             .a11y_disabled(false),
                     ),
             );
+        }
+        if !self.connect.busy() && !self.rehearse && !self.host.borrow().preview() {
+            info = self.picture_entry(info, report.active, cx);
         }
         let left = col().gap(px(16.)).child(left);
         let mut history = None;

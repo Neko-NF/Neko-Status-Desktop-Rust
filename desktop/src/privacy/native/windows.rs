@@ -3,6 +3,7 @@
 #[cfg(not(test))]
 use super::{Attempt, Focus, Source, mosaic::Protected, seal};
 use super::{HEIGHT, WIDTH};
+use crate::privacy::manual;
 use std::ptr::null_mut;
 use windows_sys::Win32::{Foundation::HANDLE, Graphics::Gdi::*};
 #[cfg(not(test))]
@@ -117,6 +118,36 @@ const W: i32 = WIDTH as i32;
 const H: i32 = HEIGHT as i32;
 
 #[cfg(not(test))]
+pub(super) fn clear(
+    check: &dyn Fn() -> Attempt<[i32; 2]>,
+    epoch: u64,
+    current: &dyn Fn() -> bool,
+) -> Attempt<Option<manual::Frame>> {
+    let source = check()?;
+    let Some(size) = manual::fit(source) else {
+        return Ok(None);
+    };
+    // SAFETY: the DC is released on this thread before encoding. Only the
+    // primary rectangle just checked by the screen guard may be copied.
+    let primary = Primary(unsafe { GetDC(null_mut()) });
+    let Some(target) = Thumbnail::new_sized(primary.0, size) else {
+        return Ok(None);
+    };
+    check()?;
+    let copied = primary.copy_checked(&target, source);
+    drop(primary);
+    check()?;
+    if !copied {
+        return Ok(None);
+    }
+    let pixels = target.read();
+    check()?;
+    let frame = pixels.and_then(|bgra| manual::encode(size, bgra, epoch, current));
+    check()?;
+    Ok(frame)
+}
+
+#[cfg(not(test))]
 struct Primary(HDC);
 
 #[cfg(not(test))]
@@ -132,20 +163,22 @@ impl Drop for Primary {
 #[cfg(not(test))]
 impl Primary {
     fn copy_to(&self, target: &Thumbnail) -> bool {
-        // SAFETY: the primary display starts at (0,0), even on a virtual
-        // desktop with monitors at negative coordinates. Both DCs are live.
-        unsafe {
-            let w = GetSystemMetrics(SM_CXSCREEN);
-            let h = GetSystemMetrics(SM_CYSCREEN);
-            target.copy_from(self.0, w, h)
-                && GetSystemMetrics(SM_CXSCREEN) == w
-                && GetSystemMetrics(SM_CYSCREEN) == h
-        }
+        self.copy_checked(target, Self::size())
+    }
+
+    fn size() -> [i32; 2] {
+        // SAFETY: query-only calls for the primary display.
+        unsafe { [GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)] }
+    }
+
+    fn copy_checked(&self, target: &Thumbnail, [w, h]: [i32; 2]) -> bool {
+        Self::size() == [w, h] && target.copy_from(self.0, w, h) && Self::size() == [w, h]
     }
 }
 
 #[derive(Default)]
 struct Thumbnail {
+    size: [i32; 2],
     dc: HDC,
     bitmap: HBITMAP,
     original: HGDIOBJ,
@@ -153,20 +186,25 @@ struct Thumbnail {
 
 impl Thumbnail {
     fn new(source: HDC) -> Option<Self> {
-        if !valid(source) {
+        Self::new_sized(source, [W, H])
+    }
+
+    fn new_sized(source: HDC, size: [i32; 2]) -> Option<Self> {
+        if !valid(source) || manual::fit(size)? != size {
             return None;
         }
         // SAFETY: borrow a live source DC. Each acquired handle is owned by
         // the guard before the next fallible step. Only a small bitmap is allocated.
         unsafe {
             let mut t = Self {
+                size,
                 dc: CreateCompatibleDC(source),
                 ..Self::default()
             };
             if !valid(t.dc) {
                 return None;
             }
-            t.bitmap = CreateCompatibleBitmap(source, W, H);
+            t.bitmap = CreateCompatibleBitmap(source, size[0], size[1]);
             if !valid(t.bitmap) {
                 return None;
             }
@@ -182,19 +220,21 @@ impl Thumbnail {
     }
 
     fn copy_from(&self, source: HDC, width: i32, height: i32) -> bool {
+        let [w, h] = self.size;
         // SAFETY: both DCs are live on this thread. The destination bitmap
-        // has exactly W by H pixels, regardless of the source dimensions.
-        width >= W
-            && height >= H
-            && unsafe { StretchBlt(self.dc, 0, 0, W, H, source, 0, 0, width, height, SRCCOPY) != 0 }
+        // has exactly w by h pixels, regardless of the source dimensions.
+        width >= w
+            && height >= h
+            && unsafe { StretchBlt(self.dc, 0, 0, w, h, source, 0, 0, width, height, SRCCOPY) != 0 }
     }
 
     fn read(mut self) -> Option<Zeroizing<Vec<u8>>> {
+        let [w, h] = self.size;
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: W,
-                biHeight: -H,
+                biWidth: w,
+                biHeight: -h,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
@@ -202,9 +242,9 @@ impl Thumbnail {
             },
             ..Default::default()
         };
-        let mut bgra = Zeroizing::new(vec![0u8; WIDTH * HEIGHT * 4]);
+        let mut bgra = Zeroizing::new(vec![0u8; (w * h * 4) as usize]);
         // SAFETY: GetDIBits requires a deselected bitmap. Top-down 32-bit
-        // BI_RGB has no color table and a DWORD-aligned stride of WIDTH * 4.
+        // BI_RGB has no color table and a DWORD-aligned stride of w * 4.
         unsafe {
             if SelectObject(self.dc, self.original) != self.bitmap {
                 return None;
@@ -214,12 +254,12 @@ impl Thumbnail {
                 self.dc,
                 self.bitmap,
                 0,
-                HEIGHT as u32,
+                h as u32,
                 bgra.as_mut_ptr().cast(),
                 &mut info,
                 DIB_RGB_COLORS,
             );
-            (lines == H).then_some(bgra)
+            (lines == h).then_some(bgra)
         }
     }
 }

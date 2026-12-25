@@ -18,6 +18,7 @@ mod motion;
 mod overview;
 mod pairing;
 mod palette;
+mod picture;
 mod placement;
 #[cfg(any(windows, test))]
 mod power_status;
@@ -173,6 +174,14 @@ enum Intent {
     ScreenshotMinutes,
     ScreenshotHours,
     ApplyScreenshot,
+    OpenPicture,
+    PictureLater,
+    PictureKey,
+    CancelPicture,
+    SendPicture,
+    ConfirmPicture,
+    BackToPicture,
+    ZoomPicture,
     AccountPage,
     ResumeAccount,
     CheckAccount,
@@ -242,6 +251,7 @@ impl ClickGuard {
 struct Desktop {
     clicks: ClickGuard,
     user: account_view::Panel,
+    picture: picture::Panel,
     scheme: Scheme,
     prefs: Preferences,
     ink: Ink,
@@ -423,6 +433,7 @@ impl Desktop {
         cx.observe_window_visibility(window, |s, v, w, cx| {
             if !v.is_visible() {
                 s.restore_account_focus(w, cx);
+                s.picture_blur(w, cx);
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             }
@@ -441,6 +452,7 @@ impl Desktop {
                 s.shortcut_down = false;
                 s.shortcut_release = None;
                 s.restore_account_focus(w, cx);
+                s.picture_blur(w, cx);
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled) {
@@ -458,6 +470,7 @@ impl Desktop {
         let app = Self {
             clicks: ClickGuard::default(),
             user: Default::default(),
+            picture: Default::default(),
             host,
             connect: Default::default(),
             trial: Default::default(),
@@ -583,6 +596,38 @@ impl Desktop {
         });
     }
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.picture.open() {
+            if !matches!(
+                id,
+                Back | Home
+                    | Privacy
+                    | Settings
+                    | Notices
+                    | AccountPage
+                    | Pause
+                    | ToggleTheme
+                    | CancelPicture
+                    | SendPicture
+                    | ConfirmPicture
+                    | BackToPicture
+                    | ZoomPicture
+                    | PictureLater
+                    | PictureKey
+            ) {
+                return;
+            }
+            if matches!(
+                id,
+                Back | Home | Privacy | Settings | Notices | AccountPage | Pause
+            ) {
+                self.clear_picture(w);
+                if id == Back {
+                    self.keys[Privacy as usize].focus(w, cx);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let mut focus = id;
         if matches!(
             id,
@@ -604,6 +649,8 @@ impl Desktop {
             return;
         }
         match id {
+            OpenPicture | CancelPicture | SendPicture | ConfirmPicture | BackToPicture
+            | ZoomPicture | PictureLater | PictureKey => return self.picture_action(id, w, cx),
             AccountPage | ResumeAccount => return self.open_account(w, cx),
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
             | SubmitAccount | RefreshProfile | RenewLogin | ChangePassword | SignOut
@@ -770,8 +817,10 @@ impl Desktop {
             return;
         }
         let action = match (key.modifiers.control, key.key.as_str()) {
+            (true, ".") if self.picture.open() => CancelPicture,
             (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
+                self.clear_picture(w);
                 self.leave_lab(cx);
                 self.host.borrow_mut().exit(false);
                 cx.quit();
@@ -782,6 +831,7 @@ impl Desktop {
             (true, "w") => {
                 cx.stop_propagation();
                 if !self.tray && self.prefs.close == preferences::CloseAction::Tray {
+                    self.clear_picture(w);
                     self.leave_lab(cx);
                     w.minimize_window();
                 } else if self.should_close(w, cx) {
@@ -808,6 +858,7 @@ impl Desktop {
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
                 CancelImport
             }
+            (false, "escape") if self.picture.open() => CancelPicture,
             (false, "escape") if self.page == Page::Privacy && self.connect.picking() => {
                 CancelPicker
             }
@@ -833,6 +884,7 @@ impl Desktop {
         let primary = matches!(
             id,
             Details
+                | ConfirmPicture
                 | RecoverSettings
                 | Start
                 | Confirm
@@ -912,7 +964,19 @@ impl Desktop {
             .on_click(cx.listener(move |s, event, w, cx| {
                 if matches!(
                     id,
-                    PreviewSettings | ChooseSource | CancelImport | CommitImport | AccountPage
+                    OpenPicture
+                        | PictureLater
+                        | PictureKey
+                        | SendPicture
+                        | ConfirmPicture
+                        | CancelPicture
+                        | BackToPicture
+                        | ZoomPicture
+                        | PreviewSettings
+                        | ChooseSource
+                        | CancelImport
+                        | CommitImport
+                        | AccountPage
                 ) || s.page == Page::Account
                 {
                     s.clicks.protect(event);
@@ -1241,6 +1305,7 @@ impl Render for Desktop {
                                     // Reopen at the live controls on start, or the
                                     // stopped state even when reading older reports.
                                     + 32 * (self.connect.scroll_step() + self.transfer.scroll_step() + self.user.scroll_step())
+                                    + 512*self.picture.scroll_step()
                                     + 16 * usize::from(self.page == Page::Privacy && report.active)
                                     + 8 * usize::from(
                                         self.transfer.busy() || self.connect.editing(),

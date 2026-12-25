@@ -1,6 +1,9 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 
+#[path = "manual_tests.rs"]
+mod manual;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     Desktop,

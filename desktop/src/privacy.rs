@@ -1,6 +1,7 @@
 //! Keeping scope and observations separate lets an excluded
 //! process short-circuit even the title length query and image generation.
 mod attachment;
+pub(crate) mod manual;
 mod mosaic;
 #[cfg(any(windows, test))]
 mod native;

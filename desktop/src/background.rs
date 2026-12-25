@@ -25,6 +25,7 @@ impl Desktop {
     // Called by both the platform close request and Ctrl+W. Returning false
     // keeps the window alive until a focused choice has been made.
     pub(super) fn should_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.clear_picture(w);
         self.leave_lab(cx);
         match self.prefs.close {
             CloseAction::Ask => {
