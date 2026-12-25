@@ -21,6 +21,7 @@ pub struct Network {
 pub struct Snapshot {
     pub os_version: Option<String>,
     pub elevated: Option<bool>,
+    pub cpu_model: Option<String>,
     pub architecture: Option<&'static str>,
     pub logical_processors: Option<u32>,
     pub uptime: Duration,
@@ -35,6 +36,8 @@ pub struct Sampler {
     previous: Option<Observation>,
     #[cfg(windows)]
     key: std::hash::RandomState,
+    #[cfg(windows)]
+    model: std::cell::OnceCell<Option<String>>,
 }
 
 #[cfg(any(windows, test))]

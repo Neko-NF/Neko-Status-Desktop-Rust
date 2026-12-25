@@ -81,6 +81,7 @@ impl Panel {
             self.record(Some(Snapshot {
                 os_version: Some("Windows 11 · 26100".into()),
                 architecture: Some("x64"),
+                cpu_model: Some("AMD Ryzen 7 5700U with Radeon Graphics".into()),
                 elevated: Some(false),
                 logical_processors: Some(8),
                 uptime: Duration::from_secs(119_220) + PERIOD * i as u32,
@@ -113,6 +114,10 @@ fn reader() -> impl FnMut() -> Option<Snapshot> {
 #[cfg(not(windows))]
 fn reader() -> impl FnMut() -> Option<Snapshot> {
     || None
+}
+
+fn read_budget(age: Duration) -> Duration {
+    STALE.saturating_sub(age).min(STALE - PERIOD)
 }
 
 // A slow driver must not keep the previous speed on screen. Dropping
@@ -155,21 +160,27 @@ impl Desktop {
         }
         panel.task = Some(cx.spawn_in(w, async move |weak, cx| {
             let mut source = reader();
-            let mut previous = (Instant::now(), guard::generation());
+            let mut last_good: Option<(Instant, u64)> = None;
             loop {
                 let (start, epoch) = (Instant::now(), guard::generation());
-                if epoch != previous.1 || start.duration_since(previous.0) >= STALE {
-                    source = reader();
-                }
-                previous = (start, epoch);
-                let read = cx.background_executor().spawn(async move {
-                    let result = source();
-                    (source, result)
-                });
-                let timer = cx.background_executor().timer(STALE - PERIOD);
-                let result = match within(read, timer).await {
+                let budget = match last_good {
+                    Some((_, previous)) if epoch != previous => Duration::ZERO,
+                    Some((instant, _)) => read_budget(start.duration_since(instant)),
+                    None => read_budget(Duration::ZERO),
+                };
+                let reading = if budget.is_zero() {
+                    None
+                } else {
+                    let timer = cx.background_executor().timer(budget);
+                    let read = cx.background_executor().spawn(async move {
+                        let result = source();
+                        (source, result)
+                    });
+                    within(read, timer).await
+                };
+                let result = match reading {
                     Some((returned, Some(value)))
-                        if epoch == guard::generation() && start.elapsed() < STALE - PERIOD =>
+                        if epoch == guard::generation() && start.elapsed() < budget =>
                     {
                         source = returned;
                         Some(value)
@@ -179,6 +190,7 @@ impl Desktop {
                         None
                     }
                 };
+                last_good = result.as_ref().map(|_| (start, epoch));
                 if !weak
                     .update_in(cx, |s, w, cx| {
                         if s.page != Page::System || s.ask_close || !w.is_visible() {
@@ -232,20 +244,19 @@ impl Desktop {
                 )
         };
         if sample.is_none() && !waiting {
-            let status = if panel.task.is_some() {
-                "暂时无法读取本机数据，正在自动重试"
-            } else {
-                "暂时无法读取本机数据"
-            };
             return body.child(
-                group(status, Icon::Monitor).child(
-                    text(
-                        concat!("客户端版本 ", env!("CARGO_PKG_VERSION")),
-                        14.,
-                        p.quiet,
-                    )
-                    .mt(px(12.)),
-                ),
+                group("暂时无法读取本机数据", Icon::Monitor)
+                    .when(panel.task.is_some(), |e| {
+                        e.child(text("正在自动重试…", 14., p.quiet).mt(px(10.)))
+                    })
+                    .child(
+                        text(
+                            concat!("客户端版本 ", env!("CARGO_PKG_VERSION")),
+                            14.,
+                            p.quiet,
+                        )
+                        .mt(px(12.)),
+                    ),
             );
         }
         let status = match network {
@@ -295,9 +306,10 @@ impl Desktop {
                     .child(text(message, 14., p.quiet)),
             );
         }
-        let mut system = group("系统信息", Icon::Monitor).gap(px(12.));
+        let mut system = group("系统信息", Icon::Monitor).gap(px(10.));
         let fields = [
             ("操作系统", sample.and_then(|s| s.os_version.clone())),
+            ("CPU 型号", sample.and_then(|s| s.cpu_model.clone())),
             (
                 "处理器架构",
                 sample.and_then(|s| s.architecture.map(String::from)),
@@ -327,11 +339,13 @@ impl Desktop {
                     .justify_between()
                     .gap(px(8.))
                     .when(index > 0, |e| {
-                        e.border_t_1().border_color(rgb(p.line)).pt(px(12.))
+                        e.border_t_1().border_color(rgb(p.line)).pt(px(10.))
                     })
                     .child(text(name, 14., p.quiet).flex_none())
                     .child(
-                        bold(value.unwrap_or_else(|| unavailable.into()), 14., p.text).text_right(),
+                        bold(value.unwrap_or_else(|| unavailable.into()), 14., p.text)
+                            .min_w_0()
+                            .text_right(),
                     ),
             );
         }
@@ -467,6 +481,12 @@ mod tests {
     fn discard_slow_or_simultaneously_expired_readings() {
         use std::future::{pending, ready};
 
+        assert_eq!(super::read_budget(Duration::ZERO), Duration::from_secs(4));
+        assert_eq!(
+            super::read_budget(Duration::from_millis(5700)),
+            Duration::from_millis(300)
+        );
+        assert_eq!(super::read_budget(Duration::from_secs(7)), Duration::ZERO);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();

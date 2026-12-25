@@ -13,6 +13,7 @@ use windows_sys::{
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            Registry::{HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_SZ, RegGetValueW},
             SystemInformation::*,
             SystemServices::VER_NT_WORKSTATION,
             Threading::{
@@ -53,6 +54,7 @@ impl Sampler {
         Snapshot {
             os_version: os_version(),
             architecture: architecture(),
+            cpu_model: self.model.get_or_init(processor_name).clone(),
             elevated: elevated(),
             logical_processors: (cpus > 0).then_some(cpus),
             uptime,
@@ -61,6 +63,42 @@ impl Sampler {
             network,
         }
     }
+}
+
+// Use the first logical processor, as the original os.cpus()[0] did.
+// Only the model label is read, once per information page.
+fn processor_name() -> Option<String> {
+    let mut value = [0u16; 160];
+    let mut bytes = size_of_val(&value) as u32;
+    // SAFETY: both registry names are static, terminated strings and the
+    // byte count covers exactly the writable UTF-16 buffer on entry.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"),
+            w!("ProcessorNameString"),
+            RRF_RT_REG_SZ | RRF_NOEXPAND,
+            ptr::null_mut(),
+            value.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if result != ERROR_SUCCESS || !bytes.is_multiple_of(2) {
+        return None;
+    }
+    model_label(value.get(..bytes as usize / 2)?)
+}
+
+fn model_label(raw: &[u16]) -> Option<String> {
+    let label = String::from_utf16(raw.strip_suffix(&[0])?).ok()?;
+    if label
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return None;
+    }
+    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!label.is_empty()).then_some(label)
 }
 
 fn elevated() -> Option<bool> {
@@ -232,6 +270,24 @@ mod tests {
         assert!(sample.architecture.is_some());
         assert!(sample.memory_total.is_some() && sample.memory_available.is_some());
         assert!(sample.network.is_some_and(|n| n.rates.is_none()));
+    }
+
+    #[test]
+    fn processor_model_ignores_padding_and_rejects_invalid_values() {
+        let parse = |value: &str| model_label(&value.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(
+            parse("  Example(R)   Desktop CPU  \0").as_deref(),
+            Some("Example(R) Desktop CPU")
+        );
+        for value in [
+            "missing terminator",
+            "  \0",
+            "two\0names\0",
+            "text\u{202e}hidden\0",
+        ] {
+            assert!(parse(value).is_none());
+        }
+        assert!(model_label(&[0xd800, 0]).is_none());
     }
 
     #[test]
