@@ -140,6 +140,19 @@ impl Source {
         if !matches!(format, Png | Jpeg | Gif | Bmp | WebP) {
             return Err(Error::Format);
         }
+        // GlobalSize may include padding beyond the RIFF container. Keep
+        // the WebP decoder and the metadata reader on the same exact slice.
+        let bytes = if format == WebP {
+            let size = bytes.get(4..8).ok_or(Error::Decode)?;
+            let len = u32::from_le_bytes(size.try_into().map_err(|_| Error::Decode)?) as usize;
+            let end = len.checked_add(8).ok_or(Error::Decode)?;
+            bytes
+                .get(..end)
+                .filter(|b| b.len() > 12)
+                .ok_or(Error::Decode)?
+        } else {
+            bytes
+        };
         let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
         let mut limits = Limits::default();
         limits.max_image_width = Some(8192);

@@ -182,14 +182,23 @@ impl Desktop {
             .seconds(who.site)
             .max(Operation::Me.seconds(who.site));
         let primary = |id, label: &'static str| {
-            if edit.enabled && edit.ready() {
-                self.submit_when_ready(
-                    id,
-                    label,
-                    if id == ConfirmAccount { seconds } else { 0 },
-                    cx,
-                )
-                .into_any_element()
+            let wait = if id == ConfirmAccount { seconds } else { 0 };
+            let control = if edit.enabled && edit.ready() {
+                if wait == 0 {
+                    return row()
+                        .flex_none()
+                        .when(narrow, |e| e.py(px(4.)))
+                        .child(
+                            self.button(id, label, false, cx)
+                                .w(px(116.))
+                                .justify_center()
+                                .child(label),
+                        )
+                        .a11y_disabled(false)
+                        .into_any_element();
+                }
+                self.submit_when_ready(id, label, wait, cx)
+                    .into_any_element()
             } else {
                 row()
                     .h(px(36.))
@@ -203,7 +212,12 @@ impl Desktop {
                     .child(text(label, 14., p.quiet))
                     .a11y_disabled(true)
                     .into_any_element()
-            }
+            };
+            row()
+                .flex_none()
+                .when(narrow, |e| e.py(px(4.)))
+                .child(control)
+                .into_any_element()
         };
         #[cfg(windows)]
         let panel = panel.when(matches!(edit.phase, Phase::Choose), |panel| {

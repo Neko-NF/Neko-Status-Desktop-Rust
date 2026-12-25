@@ -101,6 +101,21 @@ mod tests {
     }
 
     #[test]
+    fn webp_uses_the_declared_container_not_clipboard_allocation_padding() {
+        let mut out = Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(8, 7)
+            .write_to(&mut out, ImageFormat::WebP)
+            .unwrap();
+        let mut data = out.into_inner();
+        data.extend_from_slice(&[1, 2]);
+        assert_eq!(Paste::decode(false, &data).unwrap().0.dimensions(), (8, 7));
+        for invalid in [u32::MAX, 0, 4, data.len() as u32] {
+            data[4..8].copy_from_slice(&invalid.to_le_bytes());
+            assert!(Paste::decode(false, &data).is_err());
+        }
+    }
+
+    #[test]
     fn dib_uses_the_same_raster_limits_and_rejects_ambiguous_transparency() {
         let mut raw = vec![0u8; 48];
         raw[0] = 40;
