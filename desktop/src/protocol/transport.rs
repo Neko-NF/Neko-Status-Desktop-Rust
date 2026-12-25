@@ -23,6 +23,9 @@ use tokio::{runtime::Builder, time::timeout};
 use zeroize::{Zeroize, Zeroizing};
 
 const MAX_REPLY: usize = 96 * 1024;
+// A desktop session includes the profile. The legacy 256×256 RGBA PNG
+// can take about 350 KiB as a data URL even without any extra metadata.
+const MAX_SESSION_REPLY: usize = 512 * 1024;
 const WAIT: Duration = Duration::from_secs(8);
 const CLOSE_WAIT: Duration = Duration::from_millis(1200);
 const CANCEL_CHECK: Duration = Duration::from_millis(25);
@@ -45,6 +48,10 @@ pub(super) fn check_origin(target: &str) -> Result<(), Error> {
 
 pub(super) enum Request<'a> {
     Health,
+    Register {
+        username: &'a str,
+        password: &'a str,
+    },
     Login {
         username: &'a str,
         password: &'a str,
@@ -70,12 +77,26 @@ pub(super) enum Request<'a> {
     },
 }
 
+#[derive(PartialEq, Eq)]
+enum ResponseKind {
+    Standard,
+    Health,
+    Login,
+    Register,
+    Logout,
+}
+
 fn post<const N: usize>(
     request: RequestBuilder,
     fields: [(&str, &str); N],
 ) -> Result<RequestBuilder, Error> {
-    let body = serde_json::to_vec(&BTreeMap::from(fields)).map_err(|_| Error::Invalid)?;
-    Ok(request.header(CONTENT_TYPE, "application/json").body(body))
+    // Reserve for escaping so credentials stay in the wiping allocation.
+    let capacity = fields.iter().map(|(k, v)| k.len() + 2 * v.len() + 8).sum();
+    let mut body = Zeroizing::new(Vec::with_capacity(capacity));
+    serde_json::to_writer(&mut *body, &BTreeMap::from(fields)).map_err(|_| Error::Invalid)?;
+    Ok(request
+        .header(CONTENT_TYPE, "application/json")
+        .body(Bytes::from_owner(body)))
 }
 
 fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error> {
@@ -134,15 +155,22 @@ impl Request<'_> {
     fn build(self, client: &Client, target: &str) -> Result<RequestBuilder, Error> {
         let request = match self {
             Self::Health => client.get(format!("{target}/api/health/ready")),
-            Self::Login { username, password } => post(
-                client.post(format!("{target}/api/auth/login")),
-                [
-                    ("username", username),
-                    ("password", password),
-                    ("clientInstanceId", instance()),
-                    ("clientVersion", env!("CARGO_PKG_VERSION")),
-                ],
-            )?,
+            Self::Login { username, password } | Self::Register { username, password } => {
+                let action = if matches!(self, Self::Register { .. }) {
+                    "register"
+                } else {
+                    "login"
+                };
+                post(
+                    client.post(format!("{target}/api/auth/{action}")),
+                    [
+                        ("username", username),
+                        ("password", password),
+                        ("clientInstanceId", instance()),
+                        ("clientVersion", env!("CARGO_PKG_VERSION")),
+                    ],
+                )?
+            }
             Self::DeviceKey { access, identity } => post(
                 client
                     .post(format!("{target}/api/auth/device-key"))
@@ -205,6 +233,14 @@ impl Request<'_> {
             .enable_all()
             .build()
             .map_err(|_| Error::Network)?;
+        // If cancellation interrupts a slow 429 body, retain the wait
+        // already known from headers. Never keep the account or request.
+        let cooldown = match self {
+            Self::Login { .. } | Self::DeviceKey { .. } => Some(super::pairing_delay(true)),
+            Self::Register { .. } => Some(&super::REGISTRATION),
+            _ => None,
+        };
+        let mut observed = None;
         let result = runtime.block_on(async {
             let wait = if matches!(self, Self::Logout(_) | Self::Exit { .. }) {
                 CLOSE_WAIT
@@ -225,7 +261,13 @@ impl Request<'_> {
                 .timeout(wait)
                 .build()
                 .map_err(|_| Error::Network)?;
-            let health = matches!(self, Self::Health);
+            let kind = match self {
+                Self::Health => ResponseKind::Health,
+                Self::Login { .. } => ResponseKind::Login,
+                Self::Register { .. } => ResponseKind::Register,
+                Self::Logout(_) => ResponseKind::Logout,
+                _ => ResponseKind::Standard,
+            };
             let request = self
                 .build(&client, target)?
                 .build()
@@ -238,7 +280,7 @@ impl Request<'_> {
                 }
                 active(stop)?;
                 let response = client.execute(request).await.map_err(|_| Error::Network)?;
-                read(response, &url, health).await
+                read(response, &url, kind, &mut observed).await
             });
             // Poll the SAME future across cancellation checks. Dropping it on
             // cancellation abandons the response, not any bytes already sent.
@@ -250,6 +292,12 @@ impl Request<'_> {
                 }
             }
         });
+        if matches!(result, Err(Error::Cancelled))
+            && let Some(delay) = observed
+            && let Some(cooldown) = cooldown
+        {
+            cooldown.update(target, Some(delay), std::time::Instant::now());
+        }
         // The OS may still be resolving a host. Don't wait for the DNS worker.
         runtime.shutdown_background();
         result
@@ -269,29 +317,8 @@ fn retry_after(value: &str, now: SystemTime) -> Option<u64> {
     (seconds > 0).then_some(seconds.min(86_400))
 }
 
-async fn read(mut response: reqwest::Response, url: &Url, health: bool) -> Result<Reply, Error> {
-    let status = response.status().as_u16();
-    if response.url() != url || (300..400).contains(&status) {
-        return Err(Error::Unconfirmed);
-    }
-    if matches!(status, 401 | 403) {
-        return Err(Error::Rejected);
-    }
+async fn read_json(mut response: reqwest::Response, limit: usize) -> Result<Reply, Error> {
     let headers = response.headers();
-    if status == 429 || (500..600).contains(&status) {
-        let wait = headers
-            .get(RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| retry_after(v, SystemTime::now()));
-        return Err(if status == 429 {
-            Error::Limited(wait.unwrap_or(60))
-        } else {
-            Error::Unavailable(wait.unwrap_or(0))
-        });
-    }
-    if health && status != 200 {
-        return Err(Error::Unconfirmed);
-    }
     let media = headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -311,12 +338,17 @@ async fn read(mut response: reqwest::Response, url: &Url, health: bool) -> Resul
                 .ok_or(Error::Unconfirmed)
         })
         .transpose()?;
-    if declared.is_some_and(|n| n > MAX_REPLY) {
+    if declared.is_some_and(|n| n > limit) {
         return Err(Error::Unconfirmed);
     }
-    let mut bytes = Zeroizing::new(Vec::new());
+    let reserve = if limit == MAX_SESSION_REPLY {
+        limit
+    } else {
+        4096
+    };
+    let mut bytes = Zeroizing::new(Vec::with_capacity(declared.unwrap_or(reserve)));
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unconfirmed)? {
-        if chunk.len() > MAX_REPLY - bytes.len() {
+        if chunk.len() > limit - bytes.len() {
             return Err(Error::Unconfirmed);
         }
         bytes.extend_from_slice(&chunk);
@@ -324,7 +356,84 @@ async fn read(mut response: reqwest::Response, url: &Url, health: bool) -> Resul
     if declared.is_some_and(|n| n != bytes.len()) {
         return Err(Error::Unconfirmed);
     }
-    let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| Error::Unconfirmed)?;
+    serde_json::from_slice(&bytes).map_err(|_| Error::Unconfirmed)
+}
+
+// The pinned login and signup routes return the remaining delay in a
+// specific localized envelope without a Retry-After header. Never display
+// remote text, and never infer a deadline from unrelated numbers.
+fn auth_delay(reply: &Reply) -> Option<u64> {
+    if reply["success"] != false || reply.as_object()?.len() != 2 {
+        return None;
+    }
+    let seconds = reply["message"]
+        .as_str()?
+        .strip_prefix("尝试次数过多，请")?
+        .strip_suffix("秒后再试")?;
+    if !seconds.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    seconds
+        .parse::<u64>()
+        .ok()
+        .filter(|n| (1..=900).contains(n))
+}
+
+async fn read(
+    response: reqwest::Response,
+    url: &Url,
+    kind: ResponseKind,
+    observed: &mut Option<Error>,
+) -> Result<Reply, Error> {
+    let status = response.status().as_u16();
+    if response.url() != url || (300..400).contains(&status) {
+        return Err(Error::Unconfirmed);
+    }
+    if matches!(status, 401 | 403) {
+        return Err(Error::Rejected);
+    }
+    let headers = response.headers();
+    if status == 429 || (500..600).contains(&status) {
+        let wait = headers
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| retry_after(v, SystemTime::now()));
+        if status != 429 {
+            let reason = Error::Unavailable(wait.unwrap_or(0));
+            *observed = Some(reason);
+            return Err(reason);
+        }
+        let mut reason = Error::Limited(wait.unwrap_or(60));
+        *observed = Some(reason);
+        if wait.is_none()
+            && matches!(kind, ResponseKind::Login | ResponseKind::Register)
+            && let Ok(reply) = read_json(response, 4096).await
+            && let Some(seconds) = auth_delay(&reply)
+        {
+            reason = Error::Limited(seconds);
+            *observed = Some(reason);
+        }
+        return Err(reason);
+    }
+    let duplicate = kind == ResponseKind::Register && status == 409;
+    if kind != ResponseKind::Standard && status != 200 && !duplicate {
+        return Err(Error::Unconfirmed);
+    }
+    let limit = if matches!(kind, ResponseKind::Login | ResponseKind::Register) && status == 200 {
+        MAX_SESSION_REPLY
+    } else {
+        MAX_REPLY
+    };
+    let reply = read_json(response, limit).await?;
+    // This route has no machine-readable name conflict code. Only its
+    // specific negative envelope establishes an existing account.
+    if duplicate
+        && reply["success"] == false
+        && reply["message"] == "该用户名已被注册"
+        && reply.as_object().is_some_and(|fields| fields.len() == 2)
+    {
+        return Err(Error::Conflict);
+    }
     if status == 404 && reply["code"] == "DEVICE_CREDENTIAL_INVALID" {
         return Err(Error::Rejected);
     }
@@ -334,7 +443,22 @@ async fn read(mut response: reqwest::Response, url: &Url, health: bool) -> Resul
     Ok(reply)
 }
 
+// Skip the avatar, email and role without constructing a Value tree.
+// Typed fields reject repeated id/username keys, including escaped aliases.
+#[derive(Deserialize)]
+pub(super) struct User {
+    id: i32,
+    pub(super) username: Option<String>,
+}
+
+impl Drop for User {
+    fn drop(&mut self) {
+        self.username.zeroize();
+    }
+}
+
 pub(super) struct Reply {
+    pub(super) user: Option<User>,
     fields: Value,
     pub(super) image: ImageStatus,
     pub(super) ready: bool,
@@ -441,34 +565,42 @@ impl<'de> Deserialize<'de> for Reply {
             }
 
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Reply, A::Error> {
-                let mut fields = Map::new();
-                let mut image = ImageStatus::Unknown;
-                let mut ready = false;
+                let mut reply = Reply {
+                    fields: Value::Object(Map::new()),
+                    image: ImageStatus::Unknown,
+                    ready: false,
+                    user: None,
+                };
+                let fields = reply.fields.as_object_mut().expect("initialized as object");
                 while let Some(key) = map.next_key::<String>()? {
+                    if fields.contains_key(&key) {
+                        return Err(de::Error::custom("duplicate response field"));
+                    }
                     // A repeated takeover.occurred must not mask a conflict.
                     let value = if key == "takeover" {
                         map.next_value::<Option<Reply>>()?
                             .map_or(Value::Null, |mut nested| nested.fields.take())
+                    } else if key == "user" {
+                        let raw = map.next_value::<&RawValue>()?.get();
+                        if raw.starts_with('{') {
+                            reply.user =
+                                serde_json::from_str::<User>(raw).ok().filter(|u| u.id > 0);
+                        }
+                        Value::Null
                     } else if key == "data" {
-                        ready = readiness(map.next_value::<&RawValue>()?);
+                        reply.ready = readiness(map.next_value::<&RawValue>()?);
                         // Keep the key, never expose other service metadata.
                         Value::Null
                     } else if key == "screenshot" {
-                        image = image_result(map.next_value::<&RawValue>()?);
+                        reply.image = image_result(map.next_value::<&RawValue>()?);
                         // Retain the key for duplicate detection, not the path or error.
                         Value::Null
                     } else {
                         field(map.next_value::<&RawValue>()?).map_err(de::Error::custom)?
                     };
-                    if fields.insert(key, value).is_some() {
-                        return Err(de::Error::custom("duplicate response field"));
-                    }
+                    fields.insert(key, value);
                 }
-                Ok(Reply {
-                    fields: Value::Object(fields),
-                    image,
-                    ready,
-                })
+                Ok(reply)
             }
         }
         deserializer.deserialize_map(Object)

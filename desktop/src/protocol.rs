@@ -1,5 +1,6 @@
 //! Worker-only protocol. Return device keys only to the host's short-lived
 //! candidate. No raw reply, URL, transport error or identity goes to the UI.
+mod cooldown;
 mod identity;
 mod transport;
 
@@ -10,6 +11,14 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use transport::{Reply, Request};
 use zeroize::Zeroize;
+
+pub(crate) use cooldown::Cooldown;
+pub(crate) static REGISTRATION: Cooldown = Cooldown::new();
+pub(crate) fn pairing_delay(account: bool) -> &'static Cooldown {
+    static KEY: Cooldown = Cooldown::new();
+    static ACCOUNT: Cooldown = Cooldown::new();
+    if account { &ACCOUNT } else { &KEY }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -131,6 +140,99 @@ fn binding(reply: &Reply) -> Result<(), Error> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Registration {
+    Created,
+    LogoutUnconfirmed,
+    NameTaken,
+}
+
+pub fn valid_registration_name(name: &str) -> bool {
+    (2..=32).contains(&name.encode_utf16().count())
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '\u{4e00}'..='\u{9fa5}'))
+}
+
+pub fn valid_registration_password(password: &str) -> bool {
+    // The service counts UTF-16 units but bcryptjs truncates after 72 UTF-8 bytes.
+    // Never trim or shorten a new password. Existing login rules are separate.
+    password.len() <= 72
+        && password.encode_utf16().count() >= 6
+        && !password.chars().any(char::is_control)
+}
+
+fn session_access(reply: &Reply) -> Option<&str> {
+    let token_field = &reply["token"];
+    let access = &reply["accessToken"];
+    let chosen = if access.is_null() {
+        token_field
+    } else {
+        access
+    };
+    if !reply.positive()
+        || !reply["error"].is_null()
+        || conflict(reply)
+        || reply.user.is_none()
+        || (!token_field.is_null() && token_field != chosen)
+    {
+        return None;
+    }
+    chosen.as_str().filter(|s| token(s, 8192))
+}
+
+fn logout(
+    reply: &Reply,
+    target: &str,
+    stop: &AtomicBool,
+    foreground: impl FnOnce() -> bool,
+) -> bool {
+    let Some(refresh) = reply["refreshToken"].as_str().filter(|s| token(s, 8192)) else {
+        return false;
+    };
+    Request::Logout(refresh)
+        .dispatch(target, stop, foreground)
+        .is_ok_and(|ack| ack.positive() && ack["error"].is_null() && !conflict(&ack))
+}
+
+/// Only after an explicit user confirmation. This creates an account without
+/// collecting a fingerprint, provisioning a device or retaining a session.
+/// A lost response cannot establish whether creation took place. Never replay.
+pub fn register(
+    target: &str,
+    username: &str,
+    password: &str,
+    stop: &AtomicBool,
+    on_dispatch: impl Fn() -> bool,
+) -> Result<Registration, Error> {
+    active(stop)?;
+    if !valid_registration_name(username) || !valid_registration_password(password) {
+        return Err(Error::Invalid);
+    }
+    transport::check_origin(target)?;
+    REGISTRATION.run(target, || {
+        let reply =
+            match (Request::Register { username, password }).dispatch(target, stop, &on_dispatch) {
+                Err(Error::Conflict) => return Ok(Registration::NameTaken),
+                result => result?,
+            };
+        let created = session_access(&reply).is_some()
+            && reply
+                .user
+                .as_ref()
+                .and_then(|user| user.username.as_deref())
+                == Some(username);
+        let revoked = logout(&reply, target, stop, on_dispatch);
+        if !created {
+            Err(Error::Unconfirmed)
+        } else if revoked {
+            Ok(Registration::Created)
+        } else {
+            Ok(Registration::LogoutUnconfirmed)
+        }
+    })
+}
+
 fn exchange(
     target: &str,
     username: &mut String,
@@ -140,21 +242,17 @@ fn exchange(
     foreground: impl Fn() -> bool,
 ) -> Result<String, Error> {
     let login = Request::Login { username, password }.dispatch(target, stop, &foreground)?;
-    username.zeroize();
     password.zeroize();
+    let consistent = login
+        .user
+        .as_ref()
+        .and_then(|v| v.username.as_deref())
+        .is_none_or(|returned| returned.eq_ignore_ascii_case(username));
+    username.zeroize();
     let mut result = (|| {
-        let access = if login["accessToken"].is_null() {
-            &login["token"]
-        } else {
-            &login["accessToken"]
-        };
-        let access = access
-            .as_str()
-            .filter(|s| token(s, 8192))
-            .ok_or(Error::Rejected)?;
-        if !login.positive() || login["user"]["id"].is_null() {
-            return Err(Error::Rejected);
-        }
+        let access = session_access(&login)
+            .filter(|_| consistent)
+            .ok_or(Error::Unconfirmed)?;
         let device = Request::DeviceKey { access, identity }.dispatch(target, stop, &foreground)?;
         if conflict(&device) {
             return Err(Error::Conflict);
@@ -166,13 +264,11 @@ fn exchange(
             .as_str()
             .filter(|s| valid_key(s))
             .map(str::to_owned)
-            .ok_or(Error::Rejected)
+            .ok_or(Error::Unconfirmed)
     })();
     // Even a failed exchange can leave a valid login. Never start another
     // request after cancellation. A failed logout can't confirm or undo a key.
-    if let Some(refresh) = login["refreshToken"].as_str().filter(|s| token(s, 8192)) {
-        let _ = Request::Logout(refresh).dispatch(target, stop, &foreground);
-    }
+    logout(&login, target, stop, foreground);
     if let Err(cancelled) = active(stop) {
         if let Ok(key) = &mut result {
             key.zeroize();
@@ -192,7 +288,8 @@ pub fn pair(
 ) -> Result<String, Error> {
     active(stop)?;
     transport::check_origin(target)?;
-    match &mut credentials {
+    let cooldown = pairing_delay(matches!(&credentials, Credentials::Account { .. }));
+    cooldown.run(target, || match &mut credentials {
         Credentials::Key(key) if valid_key(key) => {
             validate(target, key, stop, foreground)?;
             Ok(std::mem::take(key))
@@ -210,7 +307,7 @@ pub fn pair(
             )
         }
         _ => Err(Error::Invalid),
-    }
+    })
 }
 
 /// Run before every collection. Accept only an explicitly matched or unbound

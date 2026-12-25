@@ -2,16 +2,18 @@
 
 [回到手册](../README.md) · [上一章　迁移地图](01-map.md) · [下一章　隐私与撤回](03-privacy.md)
 
-本文对照 [Electron 客户端 4057b52](https://github.com/Neko-NF/Neko-Status-Desktop/tree/4057b5276e3133fbdc9a66c758db78b2bf1c9efd/client) 与 [server-import 1d1303e](https://git.koirin.com:39520/NF/nekostatus/src/commit/1d1303e3d6e12f9e059f58ad296c8f060de29916/)。示例全部使用虚构身份和占位凭据。下面的行为来自这两个版本，部署中的版本和代理配置未知。授权与撤回见 [03　分享范围、隐私试算与撤回](03-privacy.md)，密钥如何保存见 [04　数据、凭据与可逆迁移](04-data.md)。
+本文对照 [Electron 客户端 4057b52](https://github.com/Neko-NF/Neko-Status-Desktop/tree/4057b5276e3133fbdc9a66c758db78b2bf1c9efd/client) 与 [server-import 1d1303e](https://git.koirin.com:39520/NF/nekostatus/src/commit/1d1303e3d6e12f9e059f58ad296c8f060de29916/)。示例全部使用虚构身份和占位凭据。历史依据结合 [main 与实际发布物](../docs/PRODUCT-DECISIONS.md)。当前 Rust 实现见 [protocol](../desktop/src/protocol.rs)。部署中的版本和代理配置未知。授权与撤回见 [03　分享范围、隐私试算与撤回](03-privacy.md)，密钥如何保存见 [04　数据、凭据与可逆迁移](04-data.md)。
 
 **先分清三个动作。** 配对获得设备密钥，授权开始一轮分享，回执确认某一次上报。成功配对后仍停在本机。登录换钥可能已经在服务端创建设备，移除本机配对不会删除该设备。
 
-## 六条路由
+## 连接、注册、配对和上报
 
 路径都从用户选定的服务源站根目录开始。除报告使用 multipart 外，POST 请求体使用 JSON。表中 Bearer 表示 `Authorization: Bearer <相应凭据>`。
 
 | 方法与路径 | 身份 | 输入 | 用途 |
 | --- | --- | --- | --- |
+| `GET /api/health/ready` | 无 | 无 | 只读检查服务和数据库，不确认身份 |
+| `POST /api/auth/register` | 新账号、密码在请求体 | `username`、`password`、`clientInstanceId`、`clientVersion` | 用户确认后创建账号，不申请设备 |
 | `POST /api/auth/login` | 账号、密码在请求体 | `username`、`password`、`clientInstanceId`、`clientVersion` | 仅账号配对时申请临时桌面会话 |
 | `POST /api/auth/device-key` | Bearer 访问令牌 | `deviceName`、`platform`、`deviceFingerprint` | 取回或新建当前用户名下的状态设备密钥 |
 | `POST /api/auth/logout` | 请求体中的刷新令牌 | `refreshToken` | 尽力撤销刷新会话 |
@@ -19,13 +21,13 @@
 | `POST /api/v2/status/report` | Bearer 设备密钥，`data` 内也带密钥 | 字符串字段 `data`，可选文件 `screenshot` | 发送当次状态与可选保护图 |
 | `POST /api/v2/status/lifecycle` | Bearer 设备密钥 | 本次退出事件 | 分享中由用户明确退出客户端时调用一次 |
 
-这组路由不包含账号注册、列出全部密钥、刷新令牌、上传开关元数据或删除远端历史。服务端存在其他接口，移植基础状态上报无需拓展到那些接口。
+注册不采集设备指纹。用户名与原服务规则一致，新密码至少 6 个 UTF-16 单位，至多 72 个 UTF-8 字节，避免服务端 bcrypt 静默截断。限制不追溯旧账号。只认 200 成功、有效会话和回显的用户名。明确的原服务重名 409 可换名，其余不确定结果先尝试登录，不自动重发。注册成功与临时会话注销确认分开。注册、配对、测试连接的等待期按源站和操作分别保留。先看 Retry-After，登录和注册 429 无此头时，仅解析 S lib/rate-limit.ts 的精确 1–900 秒否定回复。各操作限时独立，不因关窗或改址清零。持续登录与刷新另验。
 
 ## 请求的边界
 
 - **地址**　接受规范的 HTTPS 源站，可含端口和一个结尾斜杠，最长 255 个 UTF-16 单元。HTTP 仅限 `127.0.0.1`、`[::1]` 或 `localhost`。隔离模式仅接受前两个数字环回地址。拒绝用户信息、子路径、查询、片段、端口 0 和会改写主机含义的非规范写法。每次请求重新核对源站，禁止重定向，不使用 Cookie，凭据不进入 URL。验证路径中的指纹可能进入访问日志，也应当作敏感标识处理。
 - **等待**　单次普通 HTTP 请求 8 秒，账号注销和客户端退出各 1.2 秒。验证和报告各有独立截止时间。调用方可撤销整轮请求。迁移时关闭 HTTP 库对报告的透明重试，重试时机由分享会话掌握。
-- **解析**　肯定应答要求原 URL、2xx 和 `application/json` 对象，允许媒体类型带参数。声明长度和实际读取都以 96 KiB 为上限，严格按 UTF-8 解码。HTML、无正文、数组、截断或无法解析的响应均不能确认。界面只接收内部结果分类，原始响应、请求体及异常文本都可能含隐私。
+- **解析**　就绪、登录、注册、注销要求原 URL、200 和 `application/json` 对象，允许媒体类型带参数。其他路由要求原 URL、2xx 与相同的 JSON 规则。登录及注册 200 允许旧版资料内的头像，声明长度和实际读取均限 512 KiB，其他均限 96 KiB，严格按 UTF-8 解码。HTML、无正文、数组、截断或无法解析的响应均不能确认。界面只接收内部结果分类，原始响应、请求体及异常文本都可能含隐私。
 - **肯定回执**　验证、登录、换钥、报告和退出都依赖布尔值 `success: true`。若响应提供 `ok` 或 `accepted`，也要是布尔真。字符串 `"true"`、数值 `1` 以及互相矛盾的字段不算成功。各路由还有下面的附加判断。
 
 ## 设备身份与配对
@@ -66,7 +68,7 @@
 }
 ```
 
-1. 客户端优先取 `accessToken`，缺失或空值 `null` 时回退到 `token`。令牌须为 1–8192 个可见 ASCII 字符且不含空格，`user.id` 须存在且非 `null`。换钥只使用访问令牌，服务端按用户、指纹和 `purpose=status` 查找已有设备，找不到才新建。
+1. 客户端优先取 `accessToken`，缺失或空值 `null` 时回退到 `token`。令牌须为 1–8192 个可见 ASCII 字符且不含空格，`user.id` 必须是正的 32 位有符号整数。两种访问令牌同时存在时必须相同。登录如有回显用户名，须与输入相符（英文字母忽略大小写）。换钥只使用访问令牌，服务端按用户、指纹和 `purpose=status` 查找已有设备，找不到才新建。
 2. 成功换钥的最小示意为 `{"success":true,"isExisting":true,"deviceKey":"<device-key>"}`。设备密钥最多 2048 个可见 ASCII 字符，有警告时不采纳。换钥后真正开始分享时还要验证绑定。
 3. 登录返回有效刷新令牌且操作未取消时，即便换钥失败，客户端仍尝试一次注销。该服务端撤销同族刷新会话，不能据此推断已签发的访问令牌立即失效。注销失败不阻塞后续收尾。客户端不留存账号密码、访问令牌或刷新令牌。
 
@@ -141,5 +143,5 @@
 ## 查证入口
 
 - 桌面端的 [请求与响应判断](https://github.com/Neko-NF/Neko-Status-Desktop/blob/4057b5276e3133fbdc9a66c758db78b2bf1c9efd/client/host/protocol.ts)、[设备身份](https://github.com/Neko-NF/Neko-Status-Desktop/blob/4057b5276e3133fbdc9a66c758db78b2bf1c9efd/client/host/platform.ts) 和 [源站校验](https://github.com/Neko-NF/Neko-Status-Desktop/blob/4057b5276e3133fbdc9a66c758db78b2bf1c9efd/client/shared/validate.ts)。
-- 服务端源码在页首的固定提交。六个端点均映射到 `app/api/<相对路径>/route.ts`。身份会话另看 `lib/desktop-auth.ts`，设备页和组件另看 `app/api/devices/route.ts` 与 `app/api/v2/widget/status/route.ts`。
+- 服务端源码在页首的固定提交。表内端点均映射到 `app/api/<相对路径>/route.ts`。身份会话另看 `lib/desktop-auth.ts`，设备页和组件另看 `app/api/devices/route.ts` 与 `app/api/v2/widget/status/route.ts`。
 - 原项目留有[合成账号与临时数据库的联调记录](https://github.com/Neko-NF/Neko-Status-Desktop/blob/4057b5276e3133fbdc9a66c758db78b2bf1c9efd/docs/rewrite/server.md)，记录了未绑定、绑定冲突、旧图保留和退出事件。这份记录只覆盖隔离环境。

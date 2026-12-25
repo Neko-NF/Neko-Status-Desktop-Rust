@@ -100,7 +100,6 @@ impl Fixture {
         format!("http://{}", self.0.local_addr().unwrap())
     }
 
-    #[cfg(windows)]
     pub(crate) fn idle(&self) -> bool {
         self.0
             .accept()
@@ -302,6 +301,226 @@ fn readiness_cancels_without_fallback_or_new_requests() {
 }
 
 #[test]
+fn registration_limits_are_checked_without_altering_input() {
+    assert!(valid_registration_name("中_09Az"));
+    assert!(valid_registration_name(&"汉".repeat(32)));
+    for bad in ["a", " x", "猫🐱", "a!", "a\n", &"汉".repeat(33)] {
+        assert!(!valid_registration_name(bad));
+    }
+    assert!(!valid_registration_password("12345"));
+    assert!(!valid_registration_password("123456\n"));
+    assert!(valid_registration_password("  猫🐱 "));
+    assert!(valid_registration_password(&"猫".repeat(24)));
+    assert!(!valid_registration_password(&"猫".repeat(25)));
+    assert!(!valid_registration_password(&"a".repeat(73)));
+    let stop = AtomicBool::new(false);
+    let target = "http://127.0.0.1";
+    assert_eq!(
+        register(target, "?", "synthetic", &stop, || panic!()),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        register(target, "Fixture", "synthetic", &stop, || false),
+        Err(Error::Cancelled)
+    );
+    stop.store(true, Ordering::Release);
+    assert_eq!(
+        register(target, "Fixture", "synthetic", &stop, || panic!()),
+        Err(Error::Cancelled)
+    );
+}
+
+#[test]
+fn session_must_have_a_positive_unambiguous_service_id() {
+    for user in [
+        "null",
+        "{}",
+        "[7]",
+        r#"{"id":0}"#,
+        r#"{"id":-1}"#,
+        r#"{"id":2147483648}"#,
+        r#"{"id":true}"#,
+        r#"{"id":"7"}"#,
+        r#"{"id":null,"i\u0064":7}"#,
+        r#"{"id":7,"username":"Other","username":"Fixture"}"#,
+    ] {
+        let wire = format!(r#"{{"success":true,"token":"token","user":{user}}}"#);
+        let reply: Reply = serde_json::from_str(&wire).unwrap();
+        assert!(session_access(&reply).is_none());
+    }
+    let reply: Reply = serde_json::from_str(
+        r#"{"success":true,"accessToken":"other","token":"token","user":{"id":1}}"#,
+    )
+    .unwrap();
+    assert!(session_access(&reply).is_none());
+}
+
+#[test]
+fn registration_uses_only_the_confirmed_account_and_revokes_the_session() {
+    let created = r#"{"success":true,"accessToken":"access","token":"access","refreshToken":"temporary","user":{"id":7,"username":"Fixture"}}"#;
+    for (body, logout_status, expected) in [
+        (created, 200, Ok(Registration::Created)),
+        (created, 503, Ok(Registration::LogoutUnconfirmed)),
+        (created, 202, Ok(Registration::LogoutUnconfirmed)),
+        (
+            r#"{"success":true,"token":"access","refreshToken":"temporary","user":{"id":7,"username":"Other"}}"#,
+            200,
+            Err(Error::Unconfirmed),
+        ),
+        (
+            r#"{"success":true,"token":"access","refreshToken":"temporary","user":{"id":0,"username":"Fixture"}}"#,
+            200,
+            Err(Error::Unconfirmed),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || {
+            register(
+                &target,
+                "Fixture",
+                " synthetic ",
+                &AtomicBool::new(false),
+                || true,
+            )
+        });
+        let (request, data) = fixture.receive("POST /api/auth/register", None);
+        assert_eq!(
+            data,
+            json!({
+                "username":"Fixture", "password":" synthetic ", "clientInstanceId":identity::instance(),
+                "clientVersion":env!("CARGO_PKG_VERSION")
+            })
+        );
+        answer(request, 200, "Set-Cookie: test=no\r\n", body);
+        let (logout, data) = fixture.receive("POST /api/auth/logout", None);
+        assert_eq!(data, json!({"refreshToken":"temporary"}));
+        answer(logout, logout_status, "", r#"{"success":true}"#);
+        assert_eq!(worker.join().unwrap(), expected);
+        assert!(fixture.0.accept().is_err());
+    }
+}
+
+#[test]
+fn ambiguous_registration_never_logs_in_or_retries() {
+    let duplicate = r#"{"success":false,"message":"该用户名已被注册"}"#;
+    let without_refresh =
+        r#"{"success":true,"token":"token","user":{"id":7,"username":"Fixture"}}"#;
+    for (status, body, expected) in [
+        (409, duplicate, Ok(Registration::NameTaken)),
+        (
+            409,
+            r#"{"success":false,"message":"该用户名已被注册","code":"OTHER"}"#,
+            Err(Error::Unconfirmed),
+        ),
+        (409, without_refresh, Err(Error::Unconfirmed)),
+        (
+            409,
+            r#"{"success":false,"message":"other"}"#,
+            Err(Error::Unconfirmed),
+        ),
+        (200, duplicate, Err(Error::Unconfirmed)),
+        (200, without_refresh, Ok(Registration::LogoutUnconfirmed)),
+        (202, without_refresh, Err(Error::Unconfirmed)),
+        (
+            200,
+            r#"{"success":false,"success":true}"#,
+            Err(Error::Unconfirmed),
+        ),
+        (429, "", Err(Error::Limited(60))),
+        (
+            429,
+            r#"{"success":false,"message":"尝试次数过多，请898秒后再试"}"#,
+            Err(Error::Limited(898)),
+        ),
+        (
+            429,
+            r#"{"success":true,"message":"尝试次数过多，请898秒后再试"}"#,
+            Err(Error::Limited(60)),
+        ),
+        (
+            429,
+            r#"{"success":false,"message":"请898秒后再试"}"#,
+            Err(Error::Limited(60)),
+        ),
+        (500, "", Err(Error::Unavailable(0))),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || {
+            register(
+                &target,
+                "Fixture",
+                "synthetic",
+                &AtomicBool::new(false),
+                || true,
+            )
+        });
+        let (request, _) = fixture.receive("POST /api/auth/register", None);
+        answer(request, status, "", body);
+        assert_eq!(worker.join().unwrap(), expected);
+        assert!(fixture.0.accept().is_err());
+    }
+}
+
+#[test]
+fn login_allows_old_avatars_and_preserves_both_size_checks() {
+    let profile = |size: usize| {
+        json!({
+        "success":true,"accessToken":"access","refreshToken":"refresh",
+        "user":{"id":7,"username":"Fixture","avatar":format!("data:image/png;base64,{}", "A".repeat(size))},
+    }).to_string()
+    };
+    let body = profile(351_000);
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let worker = thread::spawn(move || pair(&target, account(), &AtomicBool::new(false)));
+    let (login, _) = fixture.receive("POST /api/auth/login", None);
+    answer(
+        login,
+        200,
+        &format!("Content-Length: {}\r\n", body.len()),
+        &body,
+    );
+    let (key, _) = fixture.receive("POST /api/auth/device-key", Some("Bearer access"));
+    answer(key, 200, "", r#"{"success":true,"deviceKey":"verified"}"#);
+    let (logout, _) = fixture.receive("POST /api/auth/logout", None);
+    answer(logout, 200, "", r#"{"success":true}"#);
+    assert_eq!(worker.join().unwrap(), Ok("verified".into()));
+
+    for (headers, body) in [
+        ("Content-Length: 524289\r\n", String::new()),
+        ("", profile(512 * 1024)),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || pair(&target, account(), &AtomicBool::new(false)));
+        let (login, _) = fixture.receive("POST /api/auth/login", None);
+        answer(login, 200, headers, &body);
+        assert_eq!(worker.join().unwrap(), Err(Error::Unconfirmed));
+        assert!(fixture.0.accept().is_err());
+    }
+}
+
+#[test]
+fn login_never_provisions_a_different_account() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let worker = thread::spawn(move || pair(&target, account(), &AtomicBool::new(false)));
+    let (login, _) = fixture.receive("POST /api/auth/login", None);
+    answer(
+        login,
+        200,
+        "",
+        r#"{"success":true,"token":"access","refreshToken":"refresh","user":{"id":7,"username":"Other"}}"#,
+    );
+    let (logout, _) = fixture.receive("POST /api/auth/logout", None);
+    answer(logout, 200, "", r#"{"success":true}"#);
+    assert_eq!(worker.join().unwrap(), Err(Error::Unconfirmed));
+    assert!(fixture.idle());
+}
+
+#[test]
 fn temporary_login_revoked_on_success_and_failure() {
     for conflict in [false, true] {
         let fixture = Fixture::new();
@@ -383,6 +602,30 @@ fn key_validation_rejects_redirects_and_unbounded_bodies() {
         assert_eq!(worker.join().unwrap(), expected);
         assert!(fixture.0.accept().is_err());
     }
+}
+
+#[test]
+fn delayed_limit_body_never_causes_an_early_login_retry() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| pair(&target, account(), &stop));
+        let (mut request, _) = fixture.receive("POST /api/auth/login", None);
+        let body = r#"{"success":false,"message":"尝试次数过多，请812秒后再试"}"#;
+        write!(request,"HTTP/1.1 429 Limit\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+        thread::sleep(Duration::from_millis(600));
+        request.write_all(body.as_bytes()).unwrap();
+        assert_eq!(worker.join().unwrap(), Err(Error::Limited(812)));
+    });
+    assert!(pairing_delay(true).seconds(&target) > 800);
+    assert_eq!(pairing_delay(false).seconds(&target), 0);
+    assert_eq!(REGISTRATION.seconds(&target), 0);
+    assert!(matches!(
+        pair(&target, account(), &stop),
+        Err(Error::Limited(_))
+    ));
+    assert!(fixture.idle());
 }
 
 #[test]
@@ -692,6 +935,40 @@ fn exit_receipt_must_echo_the_exact_event() {
             }
         );
     }
+}
+
+/// Run only against a fresh offline namespace with an empty user table.
+/// The harness verifies both revocations, one bound device and zero reports.
+#[test]
+#[ignore = "requires a fresh empty offline server-import fixture"]
+fn isolated_server_import_register() {
+    let target = "http://127.0.0.1:36172";
+    let stop = AtomicBool::new(false);
+    let password = zeroize::Zeroizing::new(
+        std::env::var("NEKO_COMPAT_FIXTURE").expect("missing isolated fixture"),
+    );
+    assert!(password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit()));
+    let username = "NekoLocalNew";
+    assert_eq!(
+        register(target, username, &password, &stop, || true),
+        Ok(Registration::Created)
+    );
+    let key = zeroize::Zeroizing::new(
+        pair(
+            target,
+            Credentials::Account {
+                username: username.into(),
+                password: password.to_string(),
+            },
+            &stop,
+        )
+        .expect("exchange"),
+    );
+    validate(target, &key, &stop, || true).expect("binding");
+    assert_eq!(
+        register(target, username, &password, &stop, || true),
+        Ok(Registration::NameTaken)
+    );
 }
 
 /// For the pinned, isolated server only. The harness creates an ephemeral
