@@ -1,4 +1,6 @@
-use super::{Duration, Error, Grant, Instant, Ordering, Snapshot, SystemTime};
+use super::{
+    Duration, Error, Grant, ImageStatus, Inclusion, Instant, Ordering, Scope, Snapshot, SystemTime,
+};
 use std::{collections::VecDeque, sync::Arc};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -8,6 +10,7 @@ pub(super) enum Stage {
     Checking,
     Sending,
     Confirmed,
+    Reduced,
     Waiting(&'static str),
     Limited,
     Paused,
@@ -26,11 +29,13 @@ enum Outcome {
     Unknown,
 }
 
-// Basic-only receipts imply both optional fields off and no image result.
+// Only booleans, a static omission reason and an image outcome survive dispatch.
 struct Receipt {
     number: u64,
     sent: SystemTime,
     outcome: Outcome,
+    included: Inclusion,
+    image: ImageStatus,
 }
 
 #[derive(Default)]
@@ -72,7 +77,6 @@ impl Ledger {
         }
         self.prior = self.last_ack.is_some();
         self.before_report = true;
-        self.failures = 0;
         self.limits.retain(|(_, until)| *until > Instant::now());
         self.next = self
             .limits
@@ -129,7 +133,59 @@ impl Ledger {
         wait
     }
 
-    pub(super) fn dispatch(&mut self) {
+    pub(super) fn retrying(&self) -> bool {
+        self.failures > 0
+    }
+
+    /// Narrow in place from the user's perspective, but retire the entire old
+    /// worker. Only the reduced worker can own subsequent receipts. The original
+    /// lifetime, retry count, source limit and authorization id survive.
+    pub(super) fn narrow(&mut self, id: uuid::Uuid, remove: Scope) -> Option<Arc<Grant>> {
+        if !self.active() {
+            return None;
+        }
+        let old = self.grant.as_ref()?;
+        if old.id != id {
+            return None;
+        }
+        let scope = Scope {
+            title: old.scope.title && !remove.title,
+            screen: old.scope.screen && !remove.screen,
+        };
+        if scope == old.scope {
+            return None;
+        }
+        let next = Arc::new(Grant {
+            scope,
+            id,
+            origin: old.origin.clone(),
+            key: old.key.clone(),
+            vault: old.vault.clone(),
+            epoch: old.epoch,
+            stop: Default::default(),
+            scheduler: Default::default(),
+            start: old.start,
+            wall: old.wall,
+            limit: old.limit,
+            interval: old.interval,
+            rules: old.rules.clone(),
+            read_profile: old.read_profile.clone(),
+            desktop: old.desktop,
+        });
+        let due = self.next;
+        let limited = self.stage == Stage::Limited;
+        self.halt(Stage::Reduced);
+        if limited {
+            self.stage = Stage::Limited;
+        }
+        self.before_report = true;
+        let scheduled = Instant::now() + Duration::from_secs(u64::from(next.interval));
+        self.next = Some(due.map_or(scheduled, |t| scheduled.max(t)));
+        self.grant = Some(next.clone());
+        self.active().then_some(next)
+    }
+
+    pub(super) fn dispatch(&mut self, included: Inclusion) {
         self.stage = Stage::Sending;
         self.before_report = false;
         self.serial += 1;
@@ -137,18 +193,27 @@ impl Ledger {
             number: self.serial,
             sent: SystemTime::now(),
             outcome: Outcome::Pending,
+            included,
+            image: if included.screen {
+                ImageStatus::Unknown
+            } else {
+                ImageStatus::None
+            },
         });
         self.history.truncate(12);
     }
 
-    pub(super) fn finish(&mut self, result: Result<(), Error>) {
+    pub(super) fn finish(&mut self, result: Result<ImageStatus, Error>) {
         let Some(grant) = &self.grant else { return };
         let now = Instant::now();
         if !self.before_report
             && let Some(record) = self.history.front_mut()
         {
             record.outcome = match result {
-                Ok(()) => {
+                Ok(image) => {
+                    if record.included.screen && image != ImageStatus::None {
+                        record.image = image;
+                    }
                     let ack = SystemTime::now();
                     self.last_ack = Some(ack);
                     self.prior = false;
@@ -159,7 +224,7 @@ impl Ledger {
             };
         }
         match result {
-            Ok(()) if !self.before_report => {
+            Ok(_) if !self.before_report => {
                 self.failures = 0;
                 self.stage = Stage::Confirmed;
                 self.next = Some(now + Duration::from_secs(u64::from(grant.interval)));
@@ -170,7 +235,7 @@ impl Ledger {
             Err(Error::Identity) => {
                 self.halt(Stage::Blocked("设备信息不可用，请检查后重试"));
             }
-            Err(Error::Cancelled) | Ok(()) => {
+            Err(Error::Cancelled) | Ok(_) => {
                 self.halt(Stage::Paused);
             }
             Err(error) => {
@@ -224,7 +289,8 @@ impl Ledger {
             Stage::Idle => ("未授权", "仅本机".into()),
             Stage::Checking => ("正在验证", format!("本次状态未发出 · {period}")),
             Stage::Sending => ("等待确认", format!("已交给网络 · {period}")),
-            Stage::Confirmed => ("已确认", format!("每 {interval} 秒 · {period}")),
+            Stage::Reduced => ("范围已缩小", format!("下次按新范围发送 · {period}")),
+            Stage::Confirmed => ("状态已确认", format!("每 {interval} 秒 · {period}")),
             Stage::Waiting(reason) => (
                 reason,
                 format!(
@@ -250,7 +316,35 @@ impl Ledger {
             status,
             detail,
             receipt: self.receipt(active, interval),
+            grant_id: self.grant.as_ref().map_or(uuid::Uuid::nil(), |g| g.id),
+            scope: self.grant.as_ref().map_or(Scope::default(), |g| g.scope),
+            delivery: self.delivery(),
         }
+    }
+
+    fn delivery(&self) -> String {
+        let Some(last) = self.history.front() else {
+            return String::new();
+        };
+        let mut fields = vec!["状态"];
+        if last.included.title {
+            fields.push("标题和程序名");
+        }
+        if last.included.screen {
+            fields.push("保护图");
+        }
+        let mut details = format!("最近交付 · {}", fields.join("、"));
+        if let Some(reason) = last.included.reason {
+            details.push_str(" · ");
+            details.push_str(reason);
+        }
+        details.push_str(match last.image {
+            ImageStatus::None => "",
+            ImageStatus::Unknown => " · 图像结果未知",
+            ImageStatus::Failed => " · 图像处理失败",
+            ImageStatus::Stored => " · 图像已确认存储",
+        });
+        details
     }
 
     fn receipt(&self, active: bool, interval: u32) -> String {
@@ -258,7 +352,16 @@ impl Ledger {
             return "尚无发送记录".into();
         };
         let summary = match last.outcome {
-            Outcome::Confirmed(_) => format!("#{} 已确认", last.number),
+            Outcome::Confirmed(_) => format!(
+                "#{} 状态已确认{}",
+                last.number,
+                match last.image {
+                    ImageStatus::None => "",
+                    ImageStatus::Stored => " · 图已存",
+                    ImageStatus::Failed => " · 图失败",
+                    ImageStatus::Unknown => " · 图未知",
+                }
+            ),
             Outcome::Pending => format!("#{} 待确认", last.number),
             Outcome::Rejected => format!("#{} 已拒绝", last.number),
             Outcome::Unknown => format!("#{} 结果未知", last.number),

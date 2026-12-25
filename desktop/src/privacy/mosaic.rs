@@ -8,9 +8,14 @@ const HEIGHT: usize = 10;
 type Cells = [[u32; WIDTH]; HEIGHT];
 
 // Private construction keeps an arbitrary PNG out of the protected image path.
-struct Protected(Zeroizing<Vec<u8>>);
+pub(crate) struct Protected(Zeroizing<Vec<u8>>);
+impl AsRef<[u8]> for Protected {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
-fn protect(width: usize, height: usize, bgra: &mut [u8]) -> Option<Protected> {
+pub(super) fn protect(width: usize, height: usize, bgra: &mut [u8]) -> Option<Protected> {
     let rgb = quantize(width, height, bgra);
     bgra.zeroize();
     let rgb = rgb?;
@@ -80,7 +85,7 @@ pub(super) fn synthetic(scene: usize) -> Option<Cells> {
     })
 }
 
-fn sample_desktop(scene: usize) -> Vec<u8> {
+pub(super) fn sample_desktop(scene: usize) -> Vec<u8> {
     // Three overlapping, fictional windows. The selected window moves on top.
     let mut pixels = [204, 153, 127, 255].repeat(96 * 60);
     let mut fill = |x: usize, y: usize, w: usize, h: usize, [r, g, b]: [u8; 3]| {

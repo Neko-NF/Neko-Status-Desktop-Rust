@@ -58,7 +58,7 @@ impl Preview {
     }
 }
 
-fn merge(existing: &[String], incoming: &[String]) -> Result<Vec<String>> {
+pub(crate) fn merge(existing: &[String], incoming: &[String]) -> Result<Vec<String>> {
     let mut names: HashSet<_> = existing.iter().map(|s| s.to_lowercase()).collect();
     let mut result = existing.to_vec();
     for name in incoming {

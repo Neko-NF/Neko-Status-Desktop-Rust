@@ -8,7 +8,8 @@ use crate::{
     conflict::{self, Conflict},
     desktop_guard as guard,
     preferences::Profile,
-    protocol::{self, Basic, Error},
+    privacy::{self, Inclusion, Scope},
+    protocol::{self, Basic, Error, ImageStatus},
     vault::Vault,
 };
 use ledger::{Ledger, Stage};
@@ -31,6 +32,9 @@ pub struct Snapshot {
     pub status: &'static str,
     pub detail: String,
     pub receipt: String,
+    pub scope: Scope,
+    pub grant_id: uuid::Uuid,
+    pub delivery: String,
 }
 
 #[derive(Default)]
@@ -50,6 +54,8 @@ pub fn is_live() -> bool {
 }
 
 struct Grant {
+    id: uuid::Uuid,
+    scope: Scope,
     origin: String,
     key: Zeroizing<String>,
     vault: Arc<Mutex<Vault>>,
@@ -61,7 +67,7 @@ struct Grant {
     limit: Option<Duration>,
     interval: u32,
     rules: Vec<String>,
-    read_profile: Box<dyn Fn() -> Option<Profile> + Send + Sync>,
+    read_profile: Arc<dyn Fn() -> Option<Profile> + Send + Sync>,
     desktop: fn() -> Result<(), Stage>,
 }
 
@@ -125,6 +131,7 @@ fn lock(state: &Mutex<Ledger>) -> MutexGuard<'_, Ledger> {
 /// An authorization decision is tied to a foreground window. A running
 /// grant is independent of that window and retains only the session epoch.
 pub struct Consent {
+    pub scope: Scope,
     pub epoch: u64,
     pub window: guard::Foreground,
     pub minutes: u32,
@@ -140,6 +147,7 @@ impl Sharing {
         profile: &Profile,
     ) -> bool {
         let Consent {
+            scope,
             epoch,
             window,
             minutes,
@@ -158,6 +166,8 @@ impl Sharing {
             return false;
         };
         let grant = Arc::new(Grant {
+            id: uuid::Uuid::new_v4(),
+            scope,
             origin: origin.to_owned(),
             key: Zeroizing::new(key.to_owned()),
             vault,
@@ -168,7 +178,7 @@ impl Sharing {
             wall: SystemTime::now(),
             interval: profile.interval,
             rules: profile.rules.clone(),
-            read_profile: Box::new(read_profile),
+            read_profile: Arc::new(read_profile),
             desktop,
             limit: (minutes > 0).then(|| Duration::from_secs(u64::from(minutes) * 60)),
         });
@@ -179,6 +189,21 @@ impl Sharing {
         {
             return false;
         }
+        self.launch(grant)
+    }
+
+    pub fn revoke(&mut self, id: uuid::Uuid, remove: Scope) -> bool {
+        let Some(reduced) = lock(&self.state).narrow(id, remove) else {
+            return false;
+        };
+        if !guard::watch(&reduced.stop, reduced.epoch) {
+            self.pause();
+            return false;
+        }
+        self.launch(reduced)
+    }
+
+    fn launch(&mut self, grant: Arc<Grant>) -> bool {
         #[cfg(windows)]
         if let Ok(mut slot) = TRAY.lock() {
             *slot = Arc::downgrade(&grant);
@@ -254,7 +279,7 @@ impl Drop for Sharing {
 // slow request the scheduler still enforces expiry without a window or redraw.
 fn schedule(state: Arc<Mutex<Ledger>>, grant: Arc<Grant>) {
     let _ = grant.scheduler.set(thread::current());
-    if !allowed(&state, &grant, false) {
+    if !allowed(&state, &grant, None) {
         return;
     }
     loop {
@@ -304,7 +329,11 @@ fn schedule(state: Arc<Mutex<Ledger>>, grant: Arc<Grant>) {
     }
 }
 
-fn allowed(state: &Mutex<Ledger>, grant: &Arc<Grant>, report: bool) -> bool {
+fn allowed(
+    state: &Mutex<Ledger>,
+    grant: &Arc<Grant>,
+    report: Option<(Inclusion, Instant)>,
+) -> bool {
     let check = grant.check(&grant.stop);
     let mut data = lock(state);
     if !data.current(grant) {
@@ -314,14 +343,19 @@ fn allowed(state: &Mutex<Ledger>, grant: &Arc<Grant>, report: bool) -> bool {
         data.halt(reason);
         return false;
     }
-    if report {
-        data.dispatch();
+    if let Some((sent, sampled)) = report {
+        // Recheck freshness after potentially slow local and client setup.
+        if sampled.elapsed() >= Duration::from_secs(u64::from(grant.interval).min(10)) {
+            data.halt(Stage::Blocked("读数已过期，请重新授权"));
+            return false;
+        }
+        data.dispatch(sent);
     }
     true
 }
 
-fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<(), Error> {
-    let checked = || allowed(state, g, false);
+fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> {
+    let checked = || allowed(state, g, None);
     if !checked() {
         return Err(Error::Cancelled);
     }
@@ -329,8 +363,13 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<(), Error> {
         if !checked() {
             return Err(Error::Cancelled);
         }
-        protocol::report(&g.origin, &g.key, basic(), &g.stop, || {
-            allowed(state, g, true)
+        let retry = lock(state).retrying();
+        let base = basic();
+        let sampled = Instant::now();
+        let (extra, sent) = privacy::collect(g.scope, retry, &g.rules, || lock(state).current(g))
+            .ok_or(Error::Cancelled)?;
+        protocol::report(&g.origin, &g.key, base, extra, &g.stop, || {
+            allowed(state, g, Some((sent, sampled)))
         })
     });
     if checked() {

@@ -1,5 +1,6 @@
 //! A new input entity per step prevents undo or autofill from carrying a
 //! password across destinations. The destination is frozen before secret entry.
+mod rules;
 use super::*;
 use crate::{
     desktop_guard as guard,
@@ -11,6 +12,8 @@ use gpui_kit::component::input::InputEvent;
 #[derive(Default)]
 pub(super) struct Form {
     stage: Step,
+    editor: Option<rules::Editor>,
+    reviewed: Option<Vec<String>>,
     epoch: u64,
     task: Option<Task<()>>,
     error: Option<&'static str>,
@@ -39,6 +42,7 @@ enum Step {
     Removing(Option<Instant>),
     Consent {
         base: bool,
+        optional: privacy::Scope,
         minutes: u32,
         since: Option<Instant>,
     },
@@ -46,7 +50,7 @@ enum Step {
 
 impl Form {
     pub fn busy(&self) -> bool {
-        !matches!(self.stage, Step::Closed)
+        self.editing() || !matches!(self.stage, Step::Closed)
     }
     fn poll(&mut self) -> bool {
         if !self.busy() {
@@ -94,6 +98,8 @@ impl Form {
     }
 
     fn fail(&mut self, message: &'static str) {
+        self.editor = None;
+        self.reviewed = None;
         self.stage = Step::Closed;
         self.error = Some(message);
     }
@@ -183,7 +189,12 @@ impl Desktop {
     }
 
     pub(super) fn connection_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Privacy || self.rehearse || !w.is_visible() || !w.is_window_active() {
+        if self.connect.editing()
+            || self.page != Page::Privacy
+            || self.rehearse
+            || !w.is_visible()
+            || !w.is_window_active()
+        {
             return;
         }
         let preview = self.host.borrow().preview();
@@ -206,15 +217,17 @@ impl Desktop {
                 self.connect.epoch = epoch;
                 self.connect.stage = Step::Consent {
                     base: false,
+                    optional: Default::default(),
                     minutes: 30,
                     since: Some(Instant::now()),
                 };
                 self.watch_form(cx);
                 focus = AllowBase;
             }
-            AllowBase | Timed15 | Timed30 | Timed60 | UntilStop => {
+            AllowBase | AllowTitle | AllowScreen | Timed15 | Timed30 | Timed60 | UntilStop => {
                 let Step::Consent {
                     base,
+                    optional,
                     minutes,
                     since,
                 } = &mut self.connect.stage
@@ -222,7 +235,15 @@ impl Desktop {
                     return;
                 };
                 match id {
-                    AllowBase => *base = !*base,
+                    AllowBase => {
+                        *base = !*base;
+                        if !*base {
+                            *optional = Default::default();
+                        }
+                    }
+                    AllowTitle if *base => optional.title = !optional.title,
+                    AllowScreen if *base => optional.screen = !optional.screen,
+                    AllowTitle | AllowScreen => return,
                     Timed15 => *minutes = 15,
                     Timed30 => *minutes = 30,
                     Timed60 => *minutes = 60,
@@ -234,6 +255,7 @@ impl Desktop {
             StartShare => {
                 let Step::Consent {
                     base: true,
+                    optional,
                     minutes,
                     since,
                 } = self.connect.stage
@@ -241,6 +263,12 @@ impl Desktop {
                     return;
                 };
                 if since.is_some() {
+                    return;
+                }
+                if (optional.title || optional.screen) && !self.commit_reviewed_rules(w) {
+                    self.connect
+                        .fail("排除名单未保存。分享未开始，请重新核对。");
+                    cx.notify();
                     return;
                 }
                 self.connect = Default::default();
@@ -258,7 +286,7 @@ impl Desktop {
                 if self
                     .host
                     .borrow_mut()
-                    .start(minutes, epoch, window, &self.profile)
+                    .start(minutes, epoch, window, &self.profile, optional)
                 {
                     Self::observe_reports(cx);
                     focus = Pause;
@@ -432,7 +460,35 @@ impl Desktop {
         let option = |id, label: &'static str, selected| {
             self.button(id, label, selected, cx)
                 .when(
-                    !selected && matches!(id, KeyMethod | LoginMethod | AllowBase | ForgetDevice),
+                    matches!(
+                        id,
+                        AllowBase
+                            | AllowTitle
+                            | AllowScreen
+                            | Timed15
+                            | Timed30
+                            | Timed60
+                            | UntilStop
+                    ),
+                    |b| {
+                        b.gap(px(4.)).px(px(7.)).child(
+                            div()
+                                .size(px(14.))
+                                .when(selected, |e| e.child(Icon::Check.draw(p.accent, 14.))),
+                        )
+                    },
+                )
+                .when(
+                    !selected
+                        && matches!(
+                            id,
+                            KeyMethod
+                                | LoginMethod
+                                | AllowBase
+                                | AllowTitle
+                                | AllowScreen
+                                | ForgetDevice
+                        ),
                     |b| b.border_color(rgb(p.muted)),
                 )
                 .when(id == RemoveDevice, |b| {
@@ -503,6 +559,7 @@ impl Desktop {
         match &self.connect.stage {
             Step::Consent {
                 base,
+                optional,
                 minutes,
                 since,
             } => {
@@ -524,25 +581,85 @@ impl Desktop {
                     "每 {} 秒发送在线或离开状态、电量、供电、屏幕状态、版本和会话标识。每轮先用指纹核对绑定。",
                     self.interval
                 );
+                let needs_review = (optional.title || optional.screen)
+                    && self.profile.rules_pending()
+                    && self.connect.reviewed.is_none();
                 let scope = if *minutes == 0 {
-                    "仅设备状态 · 直到暂停或退出".into()
+                    format!("{} · 直到暂停或退出", optional.label())
                 } else {
-                    format!("仅设备状态 · {minutes} 分钟")
+                    format!("{} · {minutes} 分钟", optional.label())
                 };
+                let mut fields = actions().child(option(
+                    AllowBase,
+                    if *base {
+                        "已选设备状态"
+                    } else {
+                        "选择设备状态"
+                    },
+                    *base,
+                ));
+                for (id, name, enabled) in [
+                    (AllowTitle, "应用与标题", optional.title),
+                    (AllowScreen, "主屏保护图", optional.screen),
+                ] {
+                    fields = if *base {
+                        fields.child(option(id, name, enabled))
+                    } else {
+                        fields.child(
+                            row()
+                                .h(px(36.))
+                                .px(px(11.))
+                                .rounded(px(8.))
+                                .bg(rgb(p.base))
+                                .child(text(name, 14., p.quiet))
+                                .a11y_disabled(true),
+                        )
+                    };
+                }
                 panel
                     .child(text(notice, 13., p.quiet))
-                    .child(note(
-                        "不发送 CPU、内存、标题或图片。收起后继续，主动退出时会尝试通知服务。",
-                    ))
-                    .child(actions().child(option(
-                        AllowBase,
-                        if *base {
-                            "已选择设备状态"
-                        } else {
-                            "选择设备状态"
-                        },
-                        *base,
-                    )))
+                    .child(note("收起后继续，主动退出时通知服务。CPU、内存仅留本机。"))
+                    .child(fields)
+                    .when(optional.title, |e| {
+                        e.child(note(
+                            "将发送前台程序名和窗口标题，可能包含文档名称、聊天内容。",
+                        ))
+                    })
+                    .when(optional.screen, |e| {
+                        e.child(note(
+                            "仅读取主屏的缩小图，发送 16 × 10 色块。可能透露其他窗口的配色与布局。",
+                        ))
+                    })
+                    .when(optional.title || optional.screen, |e| {
+                        e.child(text(
+                            format!(
+                                "仅排除前台程序（{} {} 条）。服务可能保留历史数据。",
+                                if self.connect.reviewed.is_some() {
+                                    "待保存"
+                                } else {
+                                    "本机"
+                                },
+                                self.connect
+                                    .reviewed
+                                    .as_ref()
+                                    .unwrap_or(&self.profile.rules)
+                                    .len()
+                            ),
+                            13.,
+                            p.warning,
+                        ))
+                    })
+                    .when(needs_review, |e| {
+                        e.child(text(
+                            "名单上次保存失败，需重新核对才能附加内容。",
+                            14.,
+                            p.danger,
+                        ))
+                    })
+                    .when(
+                        !optional.title && !optional.screen && self.connect.reviewed.is_some(),
+                        |e| e.child(text("仅选设备状态时，名单草稿不会保存。", 13., p.warning)),
+                    )
                     .child(label("自动停止"))
                     .child(choices)
                     .child(note("分享至"))
@@ -553,7 +670,7 @@ impl Desktop {
                         note("请先选择设备状态，确认后才会开始。")
                     })
                     .child(actions().child(button(CancelDevice, "取消")).child(
-                        if *base && since.is_none() {
+                        if *base && since.is_none() && !needs_review {
                             button(StartShare, action).into_any_element()
                         } else {
                             pending(action).into_any_element()
@@ -561,9 +678,7 @@ impl Desktop {
                     ))
             }
             Step::Closed if state == State::Local => panel
-                .child(note(
-                    "选择配对方式。验证会发送设备指纹，配对后仍需单独授权才能分享。",
-                ))
+                .child(note("验证会发送设备指纹。配对后须另行授权分享。"))
                 .child(modes(None)),
             Step::Closed => {
                 let status = match state {

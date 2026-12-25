@@ -2,6 +2,8 @@ use super::*;
 
 fn synthetic() -> Grant {
     Grant {
+        id: uuid::Uuid::new_v4(),
+        scope: Scope::default(),
         origin: "http://127.0.0.1".into(),
         key: Zeroizing::new("fixture-key".into()),
         vault: Arc::new(Mutex::new(Vault::fixture())),
@@ -12,7 +14,7 @@ fn synthetic() -> Grant {
         wall: SystemTime::now(),
         interval: 10,
         rules: Vec::new(),
-        read_profile: Box::new(|| Some(Profile::default())),
+        read_profile: Arc::new(|| Some(Profile::default())),
         desktop: || Ok(()),
         limit: Some(Duration::from_secs(900)),
     }
@@ -26,7 +28,7 @@ fn changed_settings_before_dispatch_or_during_upload_stop_the_grant() {
         let changed = edited.clone();
         let grant = Arc::new(Grant {
             rules: vec!["Notes.exe".into()],
-            read_profile: Box::new(move || {
+            read_profile: Arc::new(move || {
                 // The appearance may change at any point, including while
                 // delivery is pending. Only the consent-relevant edits stop it.
                 let mut profile = Profile::default();
@@ -45,13 +47,21 @@ fn changed_settings_before_dispatch_or_during_upload_stop_the_grant() {
         });
         let sharing = Sharing::default();
         assert!(lock(&sharing.state).begin(grant.clone()));
-        assert!(allowed(&sharing.state, &grant, false));
+        assert!(allowed(&sharing.state, &grant, None));
         if after_dispatch {
-            assert!(allowed(&sharing.state, &grant, true));
+            assert!(allowed(
+                &sharing.state,
+                &grant,
+                Some((Inclusion::default(), Instant::now()))
+            ));
             assert_eq!(sharing.snapshot().status, "等待确认");
         }
         edited.store(true, Ordering::Release);
-        assert!(!allowed(&sharing.state, &grant, !after_dispatch));
+        assert!(!allowed(
+            &sharing.state,
+            &grant,
+            (!after_dispatch).then_some((Inclusion::default(), Instant::now()))
+        ));
         let snapshot = sharing.snapshot();
         assert!(!snapshot.active);
         assert_eq!(snapshot.status, "配置已变化");
@@ -73,7 +83,7 @@ fn unavailable_settings_block_exit_even_when_the_grant_used_defaults() {
     let checked = observed.clone();
     let grant = Arc::new(Grant {
         origin: format!("http://{}", listener.local_addr().unwrap()),
-        read_profile: Box::new(move || {
+        read_profile: Arc::new(move || {
             checked.store(true, Ordering::Release);
             None
         }),
@@ -91,7 +101,7 @@ fn withdrawal_after_dispatch_cannot_confirm_or_mutate_the_next_grant() {
     let mut sharing = Sharing::default();
     let old = Arc::new(synthetic());
     assert!(lock(&sharing.state).begin(old.clone()));
-    lock(&sharing.state).dispatch();
+    lock(&sharing.state).dispatch(Inclusion::default());
     assert_eq!(sharing.snapshot().status, "等待确认");
     sharing.pause();
     assert!(old.stop.load(Ordering::Acquire));
@@ -139,7 +149,7 @@ fn validation_has_no_receipt_and_origin_limits_survive_removal() {
     other.origin = "http://[::1]".into();
     assert!(state.begin(Arc::new(other)));
     assert!(state.wait().is_zero());
-    state.dispatch();
+    state.dispatch(Inclusion::default());
     state.finish(Err(Error::Unavailable(120)));
     assert!(state.snapshot().receipt.contains("结果未知"));
     assert!(state.wait() > Duration::from_secs(110));
@@ -149,13 +159,13 @@ fn validation_has_no_receipt_and_origin_limits_survive_removal() {
 fn confirmation_is_scoped_and_takeover_does_not_replace_it() {
     let mut state = Ledger::default();
     assert!(state.begin(Arc::new(synthetic())));
-    state.dispatch();
-    state.finish(Ok(()));
+    state.dispatch(Inclusion::default());
+    state.finish(Ok(ImageStatus::None));
     assert!(state.snapshot().receipt.contains("最近确认"));
     state.pause();
     assert!(state.begin(Arc::new(synthetic())));
     assert!(state.snapshot().receipt.contains("上轮确认"));
-    state.dispatch();
+    state.dispatch(Inclusion::default());
     state.finish(Err(Error::Conflict));
     let snapshot = state.snapshot();
     assert!(!snapshot.active);
@@ -236,7 +246,7 @@ fn confirmed_session_exits_once_under_the_same_runtime_identity() {
     let grant = Arc::new(Grant {
         origin: fixture.target(),
         interval: 120,
-        read_profile: Box::new(|| {
+        read_profile: Arc::new(|| {
             let mut profile = Profile::default();
             profile.interval = 120;
             Some(profile)
@@ -259,7 +269,7 @@ fn confirmed_session_exits_once_under_the_same_runtime_identity() {
     let (report, data) = fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
     answer(report, 200, "", r#"{"success":true}"#);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while sharing.snapshot().status != "已确认" {
+    while sharing.snapshot().status != "状态已确认" {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
     }
@@ -290,4 +300,119 @@ fn short_retry_after_cannot_shorten_the_effective_wait_on_reauthorization() {
     state.clear();
     assert!(state.begin(Arc::new(synthetic())));
     assert!(state.wait() > Duration::from_secs(4));
+}
+
+#[test]
+fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
+    let mut state = Ledger::default();
+    let both = Scope {
+        title: true,
+        screen: true,
+    };
+    let original = Arc::new(Grant {
+        scope: both,
+        ..synthetic()
+    });
+    let id = original.id;
+    assert!(state.begin(original.clone()));
+    state.dispatch(Inclusion {
+        title: true,
+        screen: true,
+        reason: None,
+    });
+    assert!(state.narrow(uuid::Uuid::new_v4(), both).is_none());
+    let remove_title = Scope {
+        title: true,
+        screen: false,
+    };
+    let first = state.narrow(id, remove_title).unwrap();
+    assert!(!state.current(&original));
+    assert!(original.stop.load(Ordering::Acquire));
+    assert_eq!(
+        state.snapshot().scope,
+        Scope {
+            title: false,
+            screen: true
+        }
+    );
+    assert!(state.snapshot().receipt.contains("结果未知"));
+    assert!(state.snapshot().delivery.contains("图像结果未知"));
+    assert!(state.narrow(id, remove_title).is_none());
+    let second = state
+        .narrow(
+            id,
+            Scope {
+                title: false,
+                screen: true,
+            },
+        )
+        .unwrap();
+    assert!(!state.current(&first));
+    assert_eq!(second.start, original.start);
+    assert_eq!(second.wall, original.wall);
+    assert_eq!(second.limit, original.limit);
+    assert_eq!(state.snapshot().scope, Scope::default());
+    assert!(state.snapshot().active);
+    assert!(!state.wait().is_zero());
+    state.pause();
+    assert!(state.begin(Arc::new(Grant {
+        scope: both,
+        ..synthetic()
+    })));
+    assert!(state.narrow(id, both).is_none());
+    assert_eq!(state.snapshot().scope, both);
+}
+
+#[test]
+fn retry_survives_pause_and_image_failure_does_not_retry_a_confirmed_status() {
+    let mut state = Ledger::default();
+    let both = Scope {
+        title: true,
+        screen: true,
+    };
+    assert!(state.begin(Arc::new(Grant {
+        scope: both,
+        ..synthetic()
+    })));
+    state.finish(Err(Error::Network));
+    state.pause();
+    assert!(state.begin(Arc::new(Grant {
+        scope: both,
+        ..synthetic()
+    })));
+    assert!(state.retrying());
+    let (_, sent) = privacy::collect(both, state.retrying(), &[], || true).unwrap();
+    assert!(!sent.title && !sent.screen);
+    state.dispatch(sent);
+    state.finish(Ok(ImageStatus::None));
+    assert!(!state.retrying());
+    assert!(state.snapshot().delivery.contains("重连首轮"));
+    state.dispatch(Inclusion {
+        title: true,
+        screen: true,
+        reason: None,
+    });
+    state.finish(Ok(ImageStatus::Failed));
+    assert!(state.snapshot().receipt.contains("状态已确认 · 图失败"));
+    assert!(state.snapshot().delivery.contains("图像处理失败"));
+    assert!(!state.retrying());
+    state.clear();
+    assert!(state.snapshot().delivery.is_empty());
+}
+
+#[test]
+fn stale_snapshot_cannot_be_dispatched_even_with_a_live_grant() {
+    let grant = Arc::new(synthetic());
+    let sharing = Sharing::default();
+    assert!(lock(&sharing.state).begin(grant.clone()));
+    let sample = Instant::now() - Duration::from_secs(10);
+    assert!(!allowed(
+        &sharing.state,
+        &grant,
+        Some((Inclusion::default(), sample))
+    ));
+    let snapshot = sharing.snapshot();
+    assert!(!snapshot.active);
+    assert_eq!(snapshot.receipt, "尚无发送记录");
+    assert!(grant.stop.load(Ordering::Acquire));
 }

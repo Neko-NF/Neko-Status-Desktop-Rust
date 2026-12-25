@@ -1,0 +1,262 @@
+//! A single, post-validation observation. There is no timer, cache, file,
+//! network client or UI in this module. Tests supply a fictional desktop.
+use super::{exclusion_key, mosaic, shareable_title, valid_rule, valid_rules};
+use zeroize::Zeroizing;
+
+#[cfg(all(windows, not(test)))]
+mod windows;
+
+pub(super) struct Scope<'a> {
+    pub(super) title: bool,
+    pub(super) screen: bool,
+    pub(super) retry: bool,
+    pub(super) rules: &'a [String],
+}
+
+pub(super) struct Caption {
+    pub(super) name: Zeroizing<String>,
+    pub(super) title: Zeroizing<String>,
+}
+
+pub(super) struct Collection {
+    pub(super) title: Result<Caption, Omitted>,
+    pub(super) screen: Result<mosaic::Protected, Omitted>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Omitted {
+    Off,
+    Retry,
+    Locked,
+    Excluded,
+    Unavailable,
+    NoCaption,
+}
+
+pub(super) struct Cancelled;
+
+impl Scope<'_> {
+    fn omit(&self, why: Omitted) -> Collection {
+        Collection {
+            title: Err(if self.title { why } else { Omitted::Off }),
+            screen: Err(if self.screen { why } else { Omitted::Off }),
+        }
+    }
+}
+
+/// The caller must bind `current` to the same unexpired, uncancelled operation
+/// and recheck the grant, desktop and legacy-client conflict at dispatch.
+#[cfg(all(windows, not(test)))]
+pub(super) fn collect(
+    scope: Scope<'_>,
+    current: impl Fn() -> bool,
+) -> Result<Collection, Cancelled> {
+    if std::env::var_os("NEKO_NEXT_HOME").is_some()
+        || std::env::args_os().any(|arg| arg == "--demo" || arg == "--pair-lab")
+    {
+        return Err(Cancelled);
+    }
+    let epoch = crate::desktop_guard::generation();
+    collect_from(scope, &windows::Desktop, || {
+        current() && crate::desktop_guard::generation() == epoch
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Focus {
+    hwnd: isize,
+    pid: u32,
+    tid: u32,
+}
+
+enum Failure {
+    Cancelled,
+    Omit(Omitted),
+}
+
+type Attempt<T> = Result<T, Failure>;
+const UNAVAILABLE: Failure = Failure::Omit(Omitted::Unavailable);
+const WIDTH: usize = 96;
+const HEIGHT: usize = 60;
+
+trait Source {
+    type Process;
+    fn unlocked(&self) -> bool;
+    fn foreground(&self) -> Option<Focus>;
+    fn open(&self, pid: u32) -> Option<Self::Process>;
+    fn path(&self, process: &Self::Process, buffer: &mut [u16]) -> Option<usize>;
+    fn length(&self, focus: Focus) -> Option<usize>;
+    fn text(&self, focus: Focus, buffer: &mut [u16]) -> Option<usize>;
+    // Only a GDI failure may degrade to Ok(None). Loss of authorization or
+    // changed context must propagate even if the original window returns.
+    fn image(&self, check: impl Fn() -> Attempt<()>) -> Attempt<Option<mosaic::Protected>>;
+}
+
+fn collect_from(
+    scope: Scope<'_>,
+    source: &impl Source,
+    current: impl Fn() -> bool,
+) -> Result<Collection, Cancelled> {
+    if !current() {
+        return Err(Cancelled);
+    }
+    if !scope.title && !scope.screen {
+        return Ok(scope.omit(Omitted::Off));
+    }
+    if scope.retry {
+        return Ok(scope.omit(Omitted::Retry));
+    }
+    if !valid_rules(scope.rules) {
+        return Ok(scope.omit(Omitted::Unavailable));
+    }
+    let result = observe(&scope, source, &current);
+    if !current() {
+        return Err(Cancelled);
+    }
+    match result {
+        Err(Failure::Cancelled) => Err(Cancelled),
+        Err(Failure::Omit(why)) => Ok(scope.omit(why)),
+        Ok(items) => Ok(items),
+    }
+}
+
+fn observe(
+    scope: &Scope<'_>,
+    source: &impl Source,
+    current: impl Fn() -> bool,
+) -> Attempt<Collection> {
+    // The input desktop and window owner checks can both block. If the
+    // operation was revoked during either, do not start another observation.
+    let foreground = || {
+        if !current() {
+            return Err(Failure::Cancelled);
+        }
+        if !source.unlocked() {
+            return Err(Failure::Omit(Omitted::Locked));
+        }
+        if !current() {
+            return Err(Failure::Cancelled);
+        }
+        let found = source.foreground().ok_or(UNAVAILABLE)?;
+        current().then_some(found).ok_or(Failure::Cancelled)
+    };
+    let focus = foreground()?;
+    if matches!(focus.hwnd, 0 | -1)
+        || focus.tid == 0
+        || focus.pid == 0
+        || focus.pid == std::process::id()
+    {
+        return Err(UNAVAILABLE);
+    }
+    let stable = || (foreground()? == focus).then_some(()).ok_or(UNAVAILABLE);
+    let identify = || {
+        stable()?;
+        let process = source.open(focus.pid).ok_or(UNAVAILABLE)?;
+        let mut path = Zeroizing::new(vec![u16::MAX; 2048]);
+        stable()?;
+        let units = source.path(&process, &mut path).ok_or(UNAVAILABLE)?;
+        let name = executable(&path, units).ok_or(UNAVAILABLE)?;
+        stable()?;
+        Ok((name, process))
+    };
+    // Keep the original process object alive throughout. This also prevents
+    // its PID being recycled in between our separate observations.
+    let (name, _owner) = identify()?;
+    let key = Zeroizing::new(exclusion_key(&name));
+    if scope.rules.iter().any(|rule| exclusion_key(rule) == *key) {
+        return Err(Failure::Omit(Omitted::Excluded));
+    }
+
+    let read = || {
+        stable()?;
+        let units = source.length(focus).ok_or(UNAVAILABLE)?;
+        stable()?;
+        if !(1..=191).contains(&units) {
+            return Ok(Text::Skipped(units));
+        }
+        // Leave one extra unit beyond the terminator so a growing caption
+        // cannot silently become a truncated, apparently stable observation.
+        let mut buffer = Zeroizing::new(vec![u16::MAX; units + 2]);
+        if source.text(focus, &mut buffer) != Some(units) {
+            return Err(UNAVAILABLE);
+        }
+        stable()?;
+        Ok(Text::Read(exact(&buffer, units).ok_or(UNAVAILABLE)?))
+    };
+    let first = scope.title.then(read).transpose()?;
+    let screen = if scope.screen {
+        stable()?;
+        let protected = source.image(stable)?;
+        // Reopen and match the executable before another caption query.
+        // A failed image still needs this check to keep an authorized title.
+        if identify()?.0 != name || scope.title.then(read).transpose()? != first {
+            return Err(UNAVAILABLE);
+        }
+        protected.ok_or(Omitted::Unavailable)
+    } else {
+        Err(Omitted::Off)
+    };
+    let title = match first {
+        Some(Text::Read(title)) if shareable_title(&title) => Ok(Caption { name, title }),
+        Some(_) => Err(Omitted::NoCaption),
+        None => Err(Omitted::Off),
+    };
+    stable()?;
+    Ok(Collection { title, screen })
+}
+
+#[derive(PartialEq)]
+enum Text {
+    Skipped(usize),
+    Read(Zeroizing<String>),
+}
+
+fn exact(buffer: &[u16], units: usize) -> Option<Zeroizing<String>> {
+    if units == 0 || buffer.get(units) != Some(&0) || buffer[..units].contains(&0) {
+        return None;
+    }
+    // Reserve enough space for any valid sequence without reallocating.
+    let mut text = Zeroizing::new(String::with_capacity(units * 3));
+    for ch in char::decode_utf16(buffer[..units].iter().copied()) {
+        text.push(ch.ok()?);
+    }
+    Some(text)
+}
+
+fn executable(buffer: &[u16], units: usize) -> Option<Zeroizing<String>> {
+    let path = exact(buffer, units)?;
+    let bytes = path.as_bytes();
+    // Only absolute Win32 drive paths or conventional UNC server/share paths.
+    // Device namespaces, alternate streams and ambiguous components fail closed.
+    let tail = if bytes[0].is_ascii_alphabetic() && bytes.get(1..3) == Some(b":\\") {
+        &path[3..]
+    } else {
+        let unc = path.strip_prefix(r"\\")?;
+        if unc.split('\\').count() < 3 {
+            return None;
+        }
+        unc
+    };
+    if tail
+        .chars()
+        .any(|c| c.is_control() || "/<>:\"|?*".contains(c))
+        || tail
+            .split('\\')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+    {
+        return None;
+    }
+    let name = tail.rsplit('\\').next()?;
+    valid_rule(name).then(|| Zeroizing::new(name.to_owned()))
+}
+
+fn seal(pixels: &mut [u8]) -> Option<mosaic::Protected> {
+    // In 32-bit BI_RGB the high byte is reserved, not transparency.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    mosaic::protect(WIDTH, HEIGHT, pixels)
+}
+
+#[cfg(test)]
+mod tests;

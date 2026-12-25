@@ -1,0 +1,217 @@
+//! Synchronous, single-thread Win32 adapter. Never compiled into a test build.
+use super::{Attempt, Focus, HEIGHT, Source, WIDTH, mosaic::Protected, seal};
+use std::ptr::null_mut;
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, ERROR_SUCCESS, GetLastError, HANDLE, HWND, SetLastError},
+    Graphics::Gdi::*,
+    System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    },
+    UI::WindowsAndMessaging::*,
+};
+use zeroize::Zeroizing;
+
+pub(super) struct Desktop;
+
+pub(super) struct Process(HANDLE);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: owned non-inheritable OpenProcess handle, closed exactly once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn valid(handle: HANDLE) -> bool {
+    !handle.is_null() && handle as isize != -1
+}
+
+impl Source for Desktop {
+    type Process = Process;
+
+    fn unlocked(&self) -> bool {
+        crate::desktop_guard::available()
+    }
+
+    fn foreground(&self) -> Option<Focus> {
+        // SAFETY: borrowed HWND, no pointer sent to its owner. The output PID
+        // is live for the call. Recheck foreground after querying ownership.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if !valid(hwnd) || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return None;
+            }
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(hwnd, &mut pid);
+            (GetForegroundWindow() == hwnd).then_some(Focus {
+                hwnd: hwnd as isize,
+                pid,
+                tid,
+            })
+        }
+    }
+
+    fn open(&self, pid: u32) -> Option<Process> {
+        // SAFETY: limited query only. Never inherit or reuse process handles.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        valid(handle).then(|| Process(handle))
+    }
+
+    fn path(&self, process: &Process, buffer: &mut [u16]) -> Option<usize> {
+        let mut units = u32::try_from(buffer.len()).ok()?;
+        // SAFETY: borrowed live handle and a writable buffer sized in UTF-16
+        // units. The returned count and terminator are validated by the caller.
+        let ok =
+            unsafe { QueryFullProcessImageNameW(process.0, 0, buffer.as_mut_ptr(), &mut units) };
+        (ok != 0).then_some(units as usize)
+    }
+
+    fn length(&self, focus: Focus) -> Option<usize> {
+        // SAFETY: query a freshly rechecked external HWND. A zero result is
+        // ambiguous unless the calling thread's last error was cleared first.
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            let len = GetWindowTextLengthW(focus.hwnd as HWND);
+            if len == 0 && GetLastError() != ERROR_SUCCESS {
+                return None;
+            }
+            len.try_into().ok()
+        }
+    }
+
+    fn text(&self, focus: Focus, buffer: &mut [u16]) -> Option<usize> {
+        let capacity = i32::try_from(buffer.len()).ok()?;
+        // SAFETY: the rechecked foreign HWND is borrowed. The full capacity
+        // includes space for a terminator, and the API retains no pointer.
+        let n = unsafe { GetWindowTextW(focus.hwnd as HWND, buffer.as_mut_ptr(), capacity) };
+        n.try_into().ok()
+    }
+
+    fn image(&self, check: impl Fn() -> Attempt<()>) -> Attempt<Option<Protected>> {
+        let Some(target) = Thumbnail::new() else {
+            return Ok(None);
+        };
+        check()?;
+        let copied = target.copy_primary();
+        check()?;
+        if !copied {
+            return Ok(None);
+        }
+        let pixels = target.read();
+        check()?;
+        Ok(pixels.and_then(|mut bgra| seal(&mut bgra)))
+    }
+}
+
+const W: i32 = WIDTH as i32;
+const H: i32 = HEIGHT as i32;
+
+// Keep all four handles on this thread, including partial construction failures.
+#[derive(Default)]
+struct Thumbnail {
+    desk: HDC,
+    dc: HDC,
+    bitmap: HBITMAP,
+    original: HGDIOBJ,
+}
+
+impl Thumbnail {
+    fn new() -> Option<Self> {
+        // SAFETY: each successfully acquired handle is owned by the guard
+        // before the next fallible step. Only the small bitmap is allocated.
+        unsafe {
+            let mut t = Self {
+                desk: GetDC(null_mut()),
+                ..Self::default()
+            };
+            if !valid(t.desk) {
+                return None;
+            }
+            t.dc = CreateCompatibleDC(t.desk);
+            if !valid(t.dc) {
+                return None;
+            }
+            t.bitmap = CreateCompatibleBitmap(t.desk, W, H);
+            if !valid(t.bitmap) {
+                return None;
+            }
+            t.original = SelectObject(t.dc, t.bitmap);
+            if !valid(t.original)
+                || SetStretchBltMode(t.dc, HALFTONE) == 0
+                || SetBrushOrgEx(t.dc, 0, 0, null_mut()) == 0
+            {
+                return None;
+            }
+            Some(t)
+        }
+    }
+
+    fn copy_primary(&self) -> bool {
+        // SAFETY: the primary display starts at (0,0), even on a virtual
+        // desktop with monitors at negative coordinates. Both DCs are live.
+        unsafe {
+            let w = GetSystemMetrics(SM_CXSCREEN);
+            let h = GetSystemMetrics(SM_CYSCREEN);
+            w >= W
+                && h >= H
+                && StretchBlt(self.dc, 0, 0, W, H, self.desk, 0, 0, w, h, SRCCOPY) != 0
+                && GetSystemMetrics(SM_CXSCREEN) == w
+                && GetSystemMetrics(SM_CYSCREEN) == h
+        }
+    }
+
+    fn read(mut self) -> Option<Zeroizing<Vec<u8>>> {
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: W,
+                biHeight: -H,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgra = Zeroizing::new(vec![0u8; WIDTH * HEIGHT * 4]);
+        // SAFETY: GetDIBits requires a deselected bitmap. Top-down 32-bit
+        // BI_RGB has no color table and a DWORD-aligned stride of WIDTH * 4.
+        unsafe {
+            if SelectObject(self.dc, self.original) != self.bitmap {
+                return None;
+            }
+            self.original = null_mut();
+            let lines = GetDIBits(
+                self.dc,
+                self.bitmap,
+                0,
+                HEIGHT as u32,
+                bgra.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            (lines == H).then_some(bgra)
+        }
+    }
+}
+
+impl Drop for Thumbnail {
+    fn drop(&mut self) {
+        // SAFETY: restore the original selection before deleting the memory
+        // DC, then the owned bitmap. Return the borrowed screen DC once.
+        unsafe {
+            if valid(self.original) {
+                SelectObject(self.dc, self.original);
+            }
+            if valid(self.dc) {
+                DeleteDC(self.dc);
+            }
+            if valid(self.bitmap) {
+                DeleteObject(self.bitmap);
+            }
+            if valid(self.desk) {
+                ReleaseDC(null_mut(), self.desk);
+            }
+        }
+    }
+}

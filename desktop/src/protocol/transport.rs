@@ -1,13 +1,14 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
-use super::{Basic, Error, Identity, active, identity::instance, origin};
+use super::{Attachment, Basic, Error, Identity, ImageStatus, active, identity::instance, origin};
+use bytes::Bytes;
 use reqwest::{
     Client, RequestBuilder, Url,
     header::{ACCEPT, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER},
-    multipart::Form,
+    multipart::{Form, Part},
 };
-use serde::{Deserialize, Deserializer, de};
-use serde_json::{Map, Value};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::{Map, Value, value::RawValue};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -59,6 +60,7 @@ pub(super) enum Request<'a> {
     Report {
         key: &'a str,
         basic: Basic,
+        extra: Attachment,
     },
     Exit {
         key: &'a str,
@@ -73,6 +75,57 @@ fn post<const N: usize>(
 ) -> Result<RequestBuilder, Error> {
     let body = serde_json::to_vec(&BTreeMap::from(fields)).map_err(|_| Error::Invalid)?;
     Ok(request.header(CONTENT_TYPE, "application/json").body(body))
+}
+
+fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error> {
+    // Borrow the credentials and caption directly. No intermediate Value tree
+    // or raw pixel/path input, and the two body buffers keep their wiping owners.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data<'a> {
+        device_key: &'a str,
+        device_fingerprint: &'a str,
+        client_version: &'a str,
+        app_version: &'a str,
+        runtime_session_id: &'a str,
+        app_name: &'a str,
+        package_name: &'a str,
+        status: &'a str,
+        battery_level: u8,
+        is_charging: bool,
+        screen_status: &'a str,
+    }
+
+    let (app_name, package_name) = extra.caption.as_ref().map_or(("隐身模式", ""), |caption| {
+        (caption.title.as_str(), caption.name.as_str())
+    });
+    // V2 resolves the key from data. Never echo the validation fingerprint:
+    // a concurrent binding change could otherwise trigger a destructive rebind.
+    let data = Data {
+        device_key: key,
+        device_fingerprint: "",
+        client_version: env!("CARGO_PKG_VERSION"),
+        app_version: env!("CARGO_PKG_VERSION"),
+        runtime_session_id: instance(),
+        app_name,
+        package_name,
+        status: if basic.away { "away" } else { "online" },
+        battery_level: basic.battery,
+        is_charging: basic.charging,
+        screen_status: "on",
+    };
+    // Reserve for the bounded, escaped fields to avoid reallocating mid-write.
+    let mut json = Zeroizing::new(Vec::with_capacity(8 * 1024));
+    serde_json::to_writer(&mut *json, &data).map_err(|_| Error::Invalid)?;
+    let mut form = Form::new().part("data", Part::stream(Bytes::from_owner(json)));
+    if let Some(image) = extra.screen {
+        let png = Part::stream(Bytes::from_owner(image))
+            .file_name("screenshot.png")
+            .mime_str("image/png")
+            .map_err(|_| Error::Invalid)?;
+        form = form.part("screenshot", png);
+    }
+    Ok(form)
 }
 
 impl Request<'_> {
@@ -108,28 +161,10 @@ impl Request<'_> {
                     .append_pair("fingerprint", &identity.fingerprint);
                 client.get(url).bearer_auth(key)
             }
-            Self::Report { key, basic } => {
-                // The v2 server reads the key from data as well as the header.
-                // Never echo the validation fingerprint: that can trigger a
-                // destructive rebind if the remote binding changed meanwhile.
-                let data = serde_json::json!({
-                    "deviceKey": key,
-                    "deviceFingerprint": "",
-                    "clientVersion": env!("CARGO_PKG_VERSION"),
-                    "appVersion": env!("CARGO_PKG_VERSION"),
-                    "runtimeSessionId": instance(),
-                    "appName": "隐身模式",
-                    "packageName": "",
-                    "status": if basic.away { "away" } else { "online" },
-                    "batteryLevel": basic.battery,
-                    "isCharging": basic.charging,
-                    "screenStatus": "on",
-                });
-                client
-                    .post(format!("{target}/api/v2/status/report"))
-                    .bearer_auth(key)
-                    .multipart(Form::new().text("data", data.to_string()))
-            }
+            Self::Report { key, basic, extra } => client
+                .post(format!("{target}/api/v2/status/report"))
+                .bearer_auth(key)
+                .multipart(report_form(key, basic, extra)?),
             Self::Exit { key, tray, event } => {
                 let now = OffsetDateTime::now_utc()
                     .format(&Rfc3339)
@@ -292,7 +327,47 @@ async fn read(mut response: reqwest::Response, url: &Url) -> Result<Reply, Error
     Ok(reply)
 }
 
-pub(super) struct Reply(Value);
+pub(super) struct Reply {
+    fields: Value,
+    pub(super) image: ImageStatus,
+}
+
+// With serde_json's raw_value feature, Value can interpret a reserved object
+// key as embedded JSON. Keep objects as objects so they can never impersonate
+// a boolean acknowledgement, null binding, or string credential on the wire.
+fn field(raw: &RawValue) -> serde_json::Result<Value> {
+    if raw.get().starts_with('{') {
+        serde_json::from_str(raw.get()).map(Value::Object)
+    } else {
+        serde_json::from_str(raw.get())
+    }
+}
+
+// Parse the optional sub-receipt separately. A malformed field or duplicate
+// key cannot imply storage or invalidate an independent status confirmation.
+fn image_result(raw: &RawValue) -> ImageStatus {
+    #[derive(Deserialize)]
+    struct Receipt {
+        uploaded: Option<bool>,
+        error: Option<String>,
+    }
+
+    // Serde can also deserialize a struct from a positional array.
+    if !raw.get().starts_with('{') {
+        return ImageStatus::Unknown;
+    }
+    let Ok(receipt) = serde_json::from_str::<Receipt>(raw.get()) else {
+        return ImageStatus::Unknown;
+    };
+    // V2 can write the file before a database error, and report both at once.
+    if receipt.uploaded == Some(false) || receipt.error.is_some_and(|s| !s.is_empty()) {
+        ImageStatus::Failed
+    } else if receipt.uploaded == Some(true) {
+        ImageStatus::Stored
+    } else {
+        ImageStatus::Unknown
+    }
+}
 
 impl Reply {
     pub fn positive(&self) -> bool {
@@ -307,14 +382,14 @@ impl Deref for Reply {
     type Target = Value;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.fields
     }
 }
 
 impl Drop for Reply {
     fn drop(&mut self) {
         for field in ["accessToken", "token", "refreshToken", "deviceKey"] {
-            if let Some(Value::String(value)) = self.0.get_mut(field) {
+            if let Some(Value::String(value)) = self.fields.get_mut(field) {
                 value.zeroize();
             }
         }
@@ -335,19 +410,27 @@ impl<'de> Deserialize<'de> for Reply {
 
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Reply, A::Error> {
                 let mut fields = Map::new();
+                let mut image = ImageStatus::Unknown;
                 while let Some(key) = map.next_key::<String>()? {
                     // A repeated takeover.occurred must not mask a conflict.
                     let value = if key == "takeover" {
                         map.next_value::<Option<Reply>>()?
-                            .map_or(Value::Null, |mut nested| nested.0.take())
+                            .map_or(Value::Null, |mut nested| nested.fields.take())
+                    } else if key == "screenshot" {
+                        image = image_result(map.next_value::<&RawValue>()?);
+                        // Retain the key for duplicate detection, not the path or error.
+                        Value::Null
                     } else {
-                        map.next_value()?
+                        field(map.next_value::<&RawValue>()?).map_err(de::Error::custom)?
                     };
                     if fields.insert(key, value).is_some() {
                         return Err(de::Error::custom("duplicate response field"));
                     }
                 }
-                Ok(Reply(Value::Object(fields)))
+                Ok(Reply {
+                    fields: Value::Object(fields),
+                    image,
+                })
             }
         }
         deserializer.deserialize_map(Object)

@@ -94,8 +94,17 @@ enum Intent {
     WindowsAccent,
     Apply,
     Reset,
+    EditRules,
+    AddRule,
+    DropRule,
+    SaveRules,
+    CloseRules,
     ReviewShare,
     AllowBase,
+    AllowTitle,
+    AllowScreen,
+    WithdrawTitle,
+    WithdrawScreen,
     StartShare,
     Pause,
     Timed15,
@@ -180,7 +189,14 @@ impl Desktop {
         placement::track(window, cx, !demo);
         let fixed = demo.then(|| history.demo(flag("--stale"), flag("--failed")));
         let keys = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
-        keys[Home as usize].focus(window, cx);
+        let (page, focus) = if demo && flag("--demo") && flag("--demo-privacy") {
+            (Page::Privacy, Privacy)
+        } else if demo && flag("--demo") && flag("--demo-settings") {
+            (Page::Settings, Settings)
+        } else {
+            (Page::Overview, Home)
+        };
+        keys[focus as usize].focus(window, cx);
         let persist = std::env::var_os("NEKO_NEXT_HOME").is_none()
             && !flag("--demo")
             && !flag("--pair-lab")
@@ -280,13 +296,7 @@ impl Desktop {
             save_failed: false,
             scheme,
             layout,
-            page: if demo && flag("--demo") && flag("--demo-privacy") {
-                Page::Privacy
-            } else if demo && flag("--demo") && flag("--demo-settings") {
-                Page::Settings
-            } else {
-                Page::Overview
-            },
+            page,
             history,
             tray,
             fixed,
@@ -397,6 +407,7 @@ impl Desktop {
             NormalTrial => self.trial.condition = privacy::preview::Condition::Normal,
             LockedTrial => self.trial.condition = privacy::preview::Condition::Locked,
             RetryTrial => self.trial.condition = privacy::preview::Condition::Retry,
+            WithdrawTitle | WithdrawScreen => return,
             Pause => {
                 self.host.borrow_mut().pause();
                 self.connect = Default::default();
@@ -407,9 +418,14 @@ impl Desktop {
                     Details
                 };
             }
-            ReviewShare | AllowBase | StartShare | Timed15 | Timed30 | Timed60 | UntilStop
-            | KeyMethod | LoginMethod | Continue | Verify | AcceptDevice | CancelDevice
-            | ForgetDevice | RemoveDevice | EditSite => return self.connection_action(id, w, cx),
+            EditRules | AddRule | DropRule | SaveRules | CloseRules => {
+                return self.rule_action(id, w, cx);
+            }
+            ReviewShare | AllowBase | AllowTitle | AllowScreen | StartShare | Timed15 | Timed30
+            | Timed60 | UntilStop | KeyMethod | LoginMethod | Continue | Verify | AcceptDevice
+            | CancelDevice | ForgetDevice | RemoveDevice | EditSite => {
+                return self.connection_action(id, w, cx);
+            }
             Editor | Notes | Untitled | UnknownApp => {
                 self.trial.scene = id as usize - Editor as usize
             }
@@ -492,6 +508,7 @@ impl Desktop {
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
                 CancelImport
             }
+            (false, "escape") if self.page == Page::Privacy && self.connect.editing() => CloseRules,
             (false, "escape") if self.page == Page::Privacy && self.connect.busy() => CancelDevice,
             (false, "escape") if self.page != Page::Overview => Back,
             _ => return,
@@ -508,6 +525,8 @@ impl Desktop {
     ) -> Stateful<Div> {
         let p = self.ink;
         let handle = self.keys[id as usize].clone();
+        let revoke = matches!(id, WithdrawTitle | WithdrawScreen)
+            .then(|| self.host.borrow().snapshot().grant_id);
         let primary = matches!(
             id,
             Details
@@ -520,6 +539,7 @@ impl Desktop {
                 | ReviewShare
                 | StartShare
                 | CommitImport
+                | SaveRules
                 | Pause
         );
         let primary = primary && !(id == Details && self.host.borrow().snapshot().active);
@@ -577,7 +597,26 @@ impl Desktop {
                     e.border_2().border_color(rgb(p.focus))
                 }
             })
-            .on_click(cx.listener(move |s, _, w, cx| s.act(id, w, cx)))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if let Some(grant_id) = revoke {
+                    s.host.borrow_mut().revoke(
+                        grant_id,
+                        privacy::Scope {
+                            title: id == WithdrawTitle,
+                            screen: id == WithdrawScreen,
+                        },
+                    );
+                    let next = if s.host.borrow().snapshot().active {
+                        Pause
+                    } else {
+                        Privacy
+                    };
+                    s.keys[next as usize].focus(w, cx);
+                    cx.notify();
+                } else {
+                    s.act(id, w, cx);
+                }
+            }))
     }
     fn navigation(
         &mut self,
@@ -851,7 +890,10 @@ impl Render for Desktop {
                             .overflow_y_scrollbar()
                             .id((
                                 "body",
-                                self.page as usize + 4 * usize::from(self.transfer.busy()),
+                                self.page as usize
+                                    + 4 * usize::from(
+                                        self.transfer.busy() || self.connect.editing(),
+                                    ),
                             )),
                     ),
             )

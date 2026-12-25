@@ -4129,6 +4129,7 @@ name = "neko-desktop"
 version = "0.3.0-dev.1"
 dependencies = [
  "async-channel",
+ "bytes",
  "gpui-kit",
  "httpdate",
  "icu_normalizer",

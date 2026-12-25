@@ -5,11 +5,14 @@
 - [A 离线托盘](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/1) 与 [静态运行库修正](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/2) 已合入。根程序 `neko-status.exe` 开发版 v0.1.0-dev.3 保留独立托盘、单实例、五分钟读数和可释放的窗口，固定配色更新为雾霭蓝。按 [README](../README.md) 体验。Ctrl+W 收起，再次启动唤回，Ctrl+Q 退出。
 - [B 横向主窗与 C 演练 PR #3](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/3) 已合入 [0279f01](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51799950839)。v0.2.0-dev.2 在此基础上把宿主接入 `neko-desktop.exe`。核对最新 PR 实际合并状态、审阅版本和对应 push CI。解压同 SHA 的 `neko-desktop-dev-<SHA>`。按 [操作说明](../desktop/README.md) 运行。普通 Windows 使用一个常驻采样宿主。点 × 释放窗口，再次启动或点托盘重开。无托盘时 × 退出，Ctrl+W 最小化，Ctrl+Q 始终退出。可用 `--demo --tray` 复测，另加 `--no-tray` 验证退路。演示 `--demo` 使用合成数据，Ctrl+, 选外观和布局，Ctrl+T 换明暗，Ctrl+2 看隐私。默认横向分栏和跟随系统明暗，强调色独立使用雾霭蓝。切勿退回绿色默认或旧纵向基准。延续[设计系统](DESIGN-SYSTEM.md)、[窗口决策](NATIVE.md)与[验收要求](UI-QUALITY.md)。
 - [PR #5](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/5) 已合入 [316d5bc](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51807702653)，GPUI 更新至 v0.3.0-dev.1。用 `--demo` 与预填示例走 Ctrl+2 → 账号 → 模拟验证 → 确认来源 → 核对分享范围 → 选择设备状态 → 开始模拟。Ctrl+1 看去向与状态，Ctrl+. 暂停。Ctrl+2 可解除。演示不联网，`--pair-lab` 保留独立回环。普通 Windows 接入两种身份、按需记住、独立授权、逐轮校验、基础报告、回执与托盘暂停。参阅[凭据限制与回退](../desktop/README.md#配对和暂停)。仅用合成身份与隔离服务，不连生产。只读服务依据为 [server-import 1d1303e](https://git.koirin.com:39520/NF/nekostatus/src/commit/1d1303e3d6e12f9e059f58ad296c8f060de29916/)。
-- Linux 原生 GPUI 在同一合成场景复看了分步表单、确认、授权、明暗概览、极窄暂停和键盘操作。Windows CI 另验编译、随机测试凭据目标、程序运行与客户区，核对 PR 最新 SHA 及默认分支 push。未在已授权的真实设备完成服务兼容验收。标题与图片仍只用合成数据试算。
+- Linux 原生 GPUI 在同一合成场景复看了分步表单、确认、授权、明暗概览、极窄暂停和键盘操作。Windows CI 另验编译、随机测试凭据目标、程序运行与客户区，核对 PR 最新 SHA 及默认分支 push。未在已授权的真实设备完成服务兼容验收。标题与图片的开发验证仅使用合成数据。
 
 - [PR #6](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/6) 已合入 [2444567](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51809128879)。试用[设置迁移、隐私试算与还原](../desktop/README.md#迁移与回退)。普通 Windows 程序只在请求时只读查找 Electron 旧配置，按来源核对后导入明暗、分享间隔和排除项。可还原，旧凭据与授权不迁移。窗口关闭或失焦即取消待确认操作。演示可在设置中完整试用合成配置。分享时复查本机设置。Windows 测试以随机凭据项、合成指纹及回环服务覆盖跨进程重开和解除，[Windows PR CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51808752623) 的 64 项 GPUI 测试通过，含跨进程配对解除和配置回退。
 
+- [PR #7](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/7) 已合入 974613e。[Windows PR 虚拟机](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51809221680) 优化配置、30 张客户区、10 次重开及解压校验通过。对照默认分支独立运行。
 - [Windows 隔离评估](../desktop/README.md#Windows-隔离评估) 独立构建 GPUI release 配置并回读压缩包，复查解压后文件与托盘，测量合成负载。单独看 [Neko desktop evaluation](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-evaluation.yml) 的实际结论、工件和受测 SHA。评估包无候选资格。普通 Windows CI 继续承担测试、开发包和 Win32 独立回退。
+
+- [附加分享与排除名单](../desktop/README.md#附加内容与排除名单) 在 Ctrl+2 里试用。选择设备状态后再独立开启标题、保护图，核对风险后开始模拟，双击撤回标题不会连带撤回保护图。核对名单可添加、移除和保留导入后的手工编辑。普通 Windows 在每轮验证后才尝试按授权读取，状态和图片回执分开。开发只用合成窗口和回环服务，真实桌面与服务验收仍未完成。
 
 ## 验证与缺口
 
@@ -21,4 +24,4 @@ Linux X11 软件 Vulkan 运行真 GPUI，复看三布局、七套明暗主题、
 
 1. 先核对默认分支、在途 PR、CI、标签和发布。优先续接现有未完成的 PR，已合并则从最新默认分支另开。另一写入者活跃就跳过。唯一聊天计划已建立，首次真实定时写入仍待核实。Actions 管理和变量接口返回 403，不推断变量为空，不启用备用付费路线。
 2. 复核 Windows 普通模式凭据、来源确认、重启不恢复授权、清除和断网。补 Explorer 重启、菜单退出、跨屏、资源与快捷面板。真实服务兼容只在获得许可的隔离环境验证。确认可靠性与成本前保留单入口退路。
-3. 按 [MISSION](MISSION.md) 继续 E 可选项隐私保护与 F 实际旧文件兼容和回退核验、G 桌面验收、H 驻留测量、I 至 K 候选和发布。补齐可信验收适配器和正式打包，核对许可、签名状态、回退、标签和附件二次下载。首个正式版核验完成才停止。
+3. 按 [MISSION](MISSION.md) 继续 E 可选项隐私和 F 旧版兼容、回退核验、G 桌面验收、H 驻留测量、I 至 K 候选和发布。补齐可信验收适配器和正式打包，核对许可、签名状态、回退、标签和附件二次下载。首个正式版核验完成才停止。

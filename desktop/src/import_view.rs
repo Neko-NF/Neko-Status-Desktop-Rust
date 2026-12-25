@@ -48,10 +48,16 @@ pub(super) struct Transfer {
     review: Option<Review>,
     task: Option<Task<()>>,
     notice: Option<&'static str>,
-    sample_before: Option<(Preferences, u32)>,
+    sample_before: Option<(Preferences, u32, usize)>,
 }
 
 impl Transfer {
+    pub(super) fn edit_sample(&mut self, current: &[String], next: &mut Vec<String>) {
+        if let Some((_, _, count)) = &mut self.sample_before {
+            *count = preferences::Profile::retain_import_suffix(next, &current[*count..]);
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.task.is_some()
     }
@@ -156,7 +162,7 @@ impl Desktop {
         } else if demo {
             "试用合成配置，不访问旧文件。"
         } else if undo {
-            "可以还原到导入前的外观、间隔与排除名单。"
+            "可还原外观与间隔，移除导入的排除项。"
         } else {
             "只读预览外观、间隔与排除名单。原文件保持不变。"
         };
@@ -184,8 +190,14 @@ impl Desktop {
             return Err(EXPIRED);
         }
         let (source, label, next, seconds, rules) = if flag("--demo") {
-            if let Some((prior, period)) = self.transfer.sample_before {
-                (Source::RevertSample, "演示 · 导入前", prior, period, vec![])
+            if let Some((prior, period, count)) = self.transfer.sample_before {
+                (
+                    Source::RevertSample,
+                    "演示 · 导入前",
+                    prior,
+                    period,
+                    self.profile.rules[..count].to_vec(),
+                )
             } else {
                 (
                     Source::Sample,
@@ -195,7 +207,10 @@ impl Desktop {
                         ..self.prefs
                     },
                     30,
-                    vec!["Notes.exe".into(), "Reader.exe".into()],
+                    migration::merge(
+                        &self.profile.rules,
+                        &["Notes.exe".into(), "Reader.exe".into()],
+                    )?,
                 )
             }
         } else {
@@ -331,8 +346,11 @@ impl Desktop {
                     Source::File(file) => self.profile.import(file, valid),
                     Source::Revert => self.profile.undo(valid),
                     Source::Sample | Source::RevertSample if flag("--demo") && !self.persist => {
-                        self.transfer.sample_before =
-                            (!review.reverting()).then_some((self.prefs, self.interval));
+                        self.transfer.sample_before = (!review.reverting()).then_some((
+                            self.prefs,
+                            self.interval,
+                            self.profile.rules.len(),
+                        ));
                         self.profile.rules = review.rules.clone();
                         self.profile.prefs = review.next;
                         self.profile.interval = review.seconds;
@@ -402,7 +420,7 @@ impl Desktop {
             .child(text(review.label, 14., p.accent))
             .child(text(
                 if undo {
-                    "将恢复导入前的完整外观、间隔和排除名单，覆盖导入后做的调整。"
+                    "将恢复导入前的外观与间隔，移除导入的排除项。手动新增与删除的规则会保留。"
                 } else {
                     "只导入明暗模式、间隔和排除规则。不导入服务地址、凭据、授权或启动项。"
                 },

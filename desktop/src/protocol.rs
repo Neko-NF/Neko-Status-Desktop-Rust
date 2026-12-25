@@ -3,6 +3,7 @@
 mod identity;
 mod transport;
 
+use crate::privacy::Attachment;
 use identity::Identity;
 use reqwest::Url;
 use serde_json::Value;
@@ -225,24 +226,37 @@ pub fn validate(
     active(stop)
 }
 
-/// Only the base grant has a wire representation. No raw title or pixel input.
+/// The basic grant never includes foreground or image data.
 pub struct Basic {
     pub away: bool,
     pub battery: u8,
     pub charging: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageStatus {
+    #[default]
+    None,
+    Stored,
+    Failed,
+    Unknown,
+}
+
+/// Consume one privacy-checked snapshot. A positive status acknowledgement
+/// is independent of a missing or unsuccessful image receipt.
 pub fn report(
     target: &str,
     key: &str,
     basic: Basic,
+    extra: Attachment,
     stop: &AtomicBool,
     on_dispatch: impl FnOnce() -> bool,
-) -> Result<(), Error> {
+) -> Result<ImageStatus, Error> {
     if !valid_key(key) || basic.battery > 100 {
         return Err(Error::Invalid);
     }
-    let reply = Request::Report { key, basic }.dispatch(target, stop, on_dispatch)?;
+    let attached = extra.screen.is_some();
+    let reply = Request::Report { key, basic, extra }.dispatch(target, stop, on_dispatch)?;
     // A takeover can be reported AFTER processing. The caller must treat
     // delivery as unknown and stop this binding, not mark the report rejected.
     if conflict(&reply) {
@@ -251,7 +265,12 @@ pub fn report(
     if !reply.positive() {
         return Err(Error::Unconfirmed);
     }
-    active(stop)
+    active(stop)?;
+    Ok(if attached {
+        reply.image
+    } else {
+        ImageStatus::None
+    })
 }
 
 pub fn exit(
