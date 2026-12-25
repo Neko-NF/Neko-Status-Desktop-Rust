@@ -34,7 +34,7 @@ KEEP 完整保留，REDESIGN 保留需求并重设流程，MERGE 合并到共同
 |14|P0 Windows 登录启动|REDESIGN|登录后即用与自动发送是两项意图。只注册本安装、用户可撤销，系统禁用优先。无托盘时回到主窗。|
 |15|P0 弱网、限流、睡眠和故障恢复|KEEP|断网和唤醒很常见是风险推断。限流、退避与新鲜采样替代旧看门狗重启，敏感数据不排队补发。|
 |16|P0 配置只读导入、回退|REDESIGN|保留有用偏好并避免扩大权限。按用户选择预览、原子提交和还原，旧文件只读，密钥和采集开关重新授权。|
-|17|P1 状态服务体检|REDESIGN|错误要能恢复。按真实探测提供下一动作，取消恒为已授权的假检查，诊断默认本地且可脱敏。|
+|17|P1 状态服务体检|REDESIGN|保留旧版一键体检和重新检测。参考 [Windows 错误信息](https://learn.microsoft.com/windows/win32/uxguide/mess-error)和 [PowerToys 常规设置](https://github.com/microsoft/PowerToys/blob/main/src/settings-ui/Settings.UI/Views/GeneralPage.xaml)，从异常直达设置与上报。未检测、不可用与关闭分开，不以截图、写测试文件或固定授权值证明正常。服务器检查和复制摘要分别由本人触发。|
 |18|P1 网络和系统信息|KEEP|沿用网络状态、下载、上传、系统运行与当前运行权限。按 [IP Helper](https://learn.microsoft.com/windows/win32/api/netioapi/nf-netioapi-getiftable2) 和 [sysinfo](https://github.com/GuillaumeGomez/sysinfo/blob/main/src/windows/network.rs) 的前后计数思路，按需合计已连接的硬件网卡，避免只看首卡或重复计算隧道。局域网也计入。保留原版 [CPU 型号](https://github.com/libuv/libuv/blob/v1.x/src/win/util.c#L622)，只显示首个处理器的型号文字。只测本机，服务延迟改由 02 主动测试，不上传身份。|
 |19|P1 Windows 通知、勿扰|REDESIGN|后台故障需要反馈，重复通知会打扰。共用宿主去重，尊重本应用勿扰及系统设置，保留托盘和应用内入口。|
 |20|P1 明暗、强调色、字体、缩放、动效、无障碍|KEEP|可读性是日用条件。保留深浅、定时、主题色、字体、缩放和减动，使用统一令牌与原生无障碍替换旧皮肤层。|
