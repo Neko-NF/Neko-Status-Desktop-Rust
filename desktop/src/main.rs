@@ -115,6 +115,7 @@ enum Intent {
     Reset,
     EditRules,
     PickApps,
+    PickProgram,
     CancelPicker,
     AddSelected,
     PrevApps,
@@ -685,7 +686,7 @@ impl Desktop {
         self.picture_blur(w, cx);
         self.restore_import_focus(w, cx);
         if !w.is_visible() || !self.hide_avatar_source(cx) {
-            self.leave_lab(cx);
+            self.leave_forms(self.program_dialog(w), cx);
         }
     }
 
@@ -816,8 +817,8 @@ impl Desktop {
                     Details
                 };
             }
-            EditRules | PickApps | CancelPicker | AddSelected | PrevApps | NextApps | PrevRules
-            | NextRules | AddRule | DropRule | SaveRules | CloseRules => {
+            EditRules | PickApps | PickProgram | CancelPicker | AddSelected | PrevApps
+            | NextApps | PrevRules | NextRules | AddRule | DropRule | SaveRules | CloseRules => {
                 return self.rule_action(id, w, cx);
             }
             ReviewShare | ReviewStartup | AllowBase | AllowApp | AllowTitle | AllowScreen

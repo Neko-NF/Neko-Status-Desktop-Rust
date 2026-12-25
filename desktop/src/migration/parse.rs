@@ -301,7 +301,13 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     .filter_map(|(bad, label)| bad.then_some(label))
     .collect();
     let incoming = value(row, "privacyRules").unwrap_or("[]");
-    let rules = merge(&[], &from_str::<Vec<String>>(incoming).map_err(|_| RULES)?)?;
+    let raw = zeroize::Zeroizing::new(from_str::<Vec<String>>(incoming).map_err(|_| RULES)?);
+    let names = raw
+        .iter()
+        .map(|s| crate::privacy::program::legacy_rule(s))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("旧排除名单含无法识别的程序名或路径。请核对旧名单，设置尚未导入。")?;
+    let rules = merge(&[], &names)?;
     if portable == Portable::default() && interval.is_none() && rules.is_empty() {
         // A recognized config with no portable values is authoritative. Do
         // not revive older exclusions or preferences from a different copy.

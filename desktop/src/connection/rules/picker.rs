@@ -84,6 +84,7 @@ impl Selection {
 }
 
 pub(super) enum Picker {
+    Program(program::Program),
     Loading(Pending),
     Ready(Selection),
     Failed(&'static str),
@@ -161,25 +162,40 @@ impl Desktop {
         let Some(editor) = &mut self.connect.editor else {
             return;
         };
+        let program_open = matches!(editor.picker, Some(Picker::Program(_)));
+        if (program_open && id != CancelPicker) || (id == PickProgram && editor.picker.is_some()) {
+            return;
+        }
         let mut focus = CancelPicker;
         match id {
-            PickApps => {
+            PickApps | PickProgram => {
                 if editor.names.len() >= 64 {
                     editor.warning = Some("名单已满。请先移除不再需要的程序。");
                     cx.notify();
                     return;
                 }
                 editor.warning = None;
-                editor.picker = Some(Picker::open(
-                    &editor.names,
-                    self.host.borrow().preview(),
-                    w,
-                    self.connect.epoch,
-                ));
+                let preview = self.host.borrow().preview();
+                if id == PickProgram {
+                    if !program::supported(preview) {
+                        return;
+                    }
+                    match program::Program::open(w, self.connect.epoch) {
+                        Ok(op) => editor.picker = Some(Picker::Program(op)),
+                        Err(message) => {
+                            editor.warning = Some(message);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                } else {
+                    editor.picker =
+                        Some(Picker::open(&editor.names, preview, w, self.connect.epoch));
+                }
             }
             CancelPicker => {
                 editor.picker = None;
-                focus = PickApps;
+                focus = if program_open { PickProgram } else { PickApps };
             }
             AddSelected | PrevApps | NextApps => {
                 let Some(Picker::Ready(data)) = &mut editor.picker else {
@@ -242,13 +258,23 @@ impl Desktop {
                 .a11y_disabled(false)
         };
         let cancel = button(CancelPicker, "返回名单");
+        let title = if matches!(picker, Picker::Program(_)) {
+            "选择程序"
+        } else {
+            "选择要保护的窗口"
+        };
         let panel = panel.child(
             row()
                 .gap(dp(8.))
                 .child(Icon::Shield.draw(p.accent, 20.))
-                .child(bold("选择要保护的窗口", 17., p.text)),
+                .child(bold(title, 17., p.text)),
         );
         let data = match picker {
+            Picker::Program(_) => {
+                return panel
+                    .child(text("请在弹出的窗口中选择一个 .exe 程序。", 14., p.quiet))
+                    .child(row().child(cancel));
+            }
             Picker::Loading(_) => {
                 return panel
                     .child(text("正在读取可见窗口的程序名…", 14., p.quiet))

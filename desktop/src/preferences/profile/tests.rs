@@ -38,6 +38,29 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn importing_paths_leaves_only_names_and_undo_keeps_later_manual_ones() {
+    let dir = Fixture::new();
+    let mut profile = dir.open();
+    fs::create_dir_all(dir.old().parent().unwrap()).unwrap();
+    let raw = r#"{"privacyRules":["C:\\PrivateFolder\\Notes.exe","Notes","D:/PrivateFolder/Writer.exe"],"enableScreenshot":true}"#;
+    fs::write(dir.old(), raw).unwrap();
+    let review = inspect(&dir.0).unwrap();
+    assert_eq!(review.rules, ["Notes.exe", "Writer.exe"]);
+    assert!(profile.import(&review, || false).is_err());
+    assert!(!dir.0.join(SETTINGS).exists());
+    profile.import(&review, || true).unwrap();
+    let mut next = dir.open();
+    assert_eq!(next.rules, ["Notes.exe", "Writer.exe"]);
+    let stored = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
+    assert!(!stored.contains("PrivateFolder") && !stored.contains("enableScreenshot"));
+    next.save_rules(vec!["Notes.exe".into(), "Editor.exe".into()], || true)
+        .unwrap();
+    dir.open().undo(|| true).unwrap();
+    assert_eq!(dir.open().rules, ["Editor.exe"]);
+    assert_eq!(fs::read_to_string(dir.old()).unwrap(), raw);
+}
+
+#[test]
 fn imported_font_and_scale_reopen_and_undo_together_without_importing_grants() {
     use crate::preferences::{UiFont, UiScale};
     let dir = Fixture::new();

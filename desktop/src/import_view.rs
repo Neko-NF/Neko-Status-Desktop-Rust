@@ -779,6 +779,9 @@ impl Desktop {
                     14.,
                     p.text,
                 ));
+            if !undo {
+                list = list.child(text("只保存文件名。同名程序都会排除。", 14., p.quiet));
+            }
             for name in changes {
                 let mut visible = String::new();
                 for (index, c) in name.chars().enumerate() {

@@ -1,6 +1,7 @@
 //! Editable only in a visible, idle window. Reviewing during consent does
 //! not write anything until the user starts a grant with optional content.
 mod picker;
+mod program;
 use super::*;
 use crate::preferences::Profile;
 use picker::Picker;
@@ -233,7 +234,7 @@ impl Desktop {
         }
         if matches!(
             id,
-            PickApps | CancelPicker | AddSelected | PrevApps | NextApps
+            PickApps | PickProgram | CancelPicker | AddSelected | PrevApps | NextApps
         ) {
             self.pick_action(id, w, cx);
             return;
@@ -356,7 +357,7 @@ impl Desktop {
                     .child(bold("隐私规则", 17., p.text)),
             )
             .child(text(
-                "排除的应用在前台时，不分享应用名、标题或截图。主屏上有该应用的其他窗口时也会跳过截图。",
+                "按文件名排除同名程序。前台应用被排除时，不分享应用名、标题或截图。主屏上有它的其他窗口时也会跳过截图。",
                 14.,
                 p.quiet,
             ))
@@ -382,6 +383,9 @@ impl Desktop {
                     .gap(dp(6.))
                     .child(button(AddRule, "添加"))
                     .when(editor.names.iter().any(|n|n.to_lowercase()==editor.input.read(cx).value().to_lowercase()), |e|e.child(button(DropRule, "移除")))
+                    .when(program::supported(self.host.borrow().preview()), |e| {
+                        e.child(button(PickProgram, "选择程序"))
+                    })
                     .when(!self.host.borrow().preview() || flag("--demo"), |e| {
                         e.child(button(PickApps, "从窗口选择"))
                     }),

@@ -233,6 +233,46 @@ fn legacy_merges_first_spelling_and_backup_expires_when_a_primary_appears() {
 }
 
 #[test]
+fn v1_previews_only_unambiguous_executable_names_and_leaves_the_source_untouched() {
+    let fixture = Fixture::new();
+    let raw = r#"{"privacyRules":["\"C:\\Program Files\\Notes.EXE\"","D:/Tools/notes.exe","手帐","'Player.exe'"]}"#;
+    fixture.put(V1, raw);
+    let review = inspect(&fixture.0).unwrap();
+    assert_eq!(review.rules, ["Notes.EXE", "手帐.exe", "Player.exe"]);
+    assert_eq!(std::fs::read_to_string(fixture.0.join(V1)).unwrap(), raw);
+    assert!(review.current());
+    for value in [
+        "C:/archive.exe/other.exe",
+        "C:/app.exe /run",
+        "item.exe.old.exe",
+        "app.exe --send",
+        "C:/foo.lnk",
+        "C:/../app.exe",
+        r"\\host\share\tool.exe",
+        r"C:relative.exe",
+        "C:/hidden\u{200d}/app.exe",
+        "../app.exe",
+        "a.exe:app.exe",
+        "C:/old/CON.exe",
+        "'app.exe",
+        "app.exe\n",
+        "bad name",
+        "",
+    ] {
+        let data = serde_json::json!({"themeMode":"light","privacyRules":["ok.exe",value]});
+        let Err(reason) = parse::settings(data.to_string().as_bytes(), false) else {
+            panic!("ambiguous rules must block the whole import");
+        };
+        assert!(reason.contains("核对旧名单"));
+        assert!(!reason.contains("ok.exe"));
+    }
+    for value in ["D:/Tools/Notes.exe", "Notes"] {
+        let bytes = V2_DATA.replace("Notes.exe", value);
+        assert!(parse::settings(bytes.as_bytes(), true).is_err());
+    }
+}
+
+#[test]
 fn ambiguity_bad_rules_invalid_utf8_and_oversize_never_fall_back() {
     let fixture = Fixture::new();
     fixture.put(&format!("{V1}.bak"), r#"{"themeMode":"light"}"#);

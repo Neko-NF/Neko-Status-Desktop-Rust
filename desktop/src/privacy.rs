@@ -5,6 +5,7 @@ pub(crate) mod manual;
 mod mosaic;
 #[cfg(any(windows, test))]
 mod native;
+pub(crate) mod program;
 pub(crate) use attachment::{AppMode, Attachment, Inclusion, Scope, Withdrawal, collect};
 pub(crate) use mosaic::Protected;
 pub mod preview;

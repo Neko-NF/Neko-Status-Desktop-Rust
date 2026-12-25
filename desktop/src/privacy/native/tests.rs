@@ -790,6 +790,30 @@ fn excluded_name_only_short_circuits_before_any_caption_or_image() {
 }
 
 #[test]
+fn picked_and_imported_names_block_other_locations_before_title_or_capture() {
+    use crate::privacy::program::{legacy_rule, selected};
+    let path = r"C:\Program Files\日记\editor.EXE";
+    for name in [
+        selected(path, |drive| drive == b'C').unwrap().to_owned(),
+        legacy_rule(path).unwrap(),
+    ] {
+        let fixture = Fixture::default();
+        assert_eq!(name, "editor.EXE");
+        blocked(
+            fixture.run(Scope {
+                rules: &[name],
+                ..both()
+            }),
+            Omitted::Excluded,
+        );
+        assert_eq!(fixture.seen(Path), 1);
+        for step in [Length, Step::Text, Prepare, Copy] {
+            assert_eq!(fixture.seen(step), 0);
+        }
+    }
+}
+
+#[test]
 fn picker_only_returns_distinct_valid_basename_rules() {
     let source = Fixture::default();
     let applications = picker::names(
