@@ -126,8 +126,9 @@ fn exchange(
     password: &mut String,
     identity: &Identity,
     stop: &AtomicBool,
+    foreground: impl Fn() -> bool,
 ) -> Result<String, Error> {
-    let login = Request::Login { username, password }.send(target, stop)?;
+    let login = Request::Login { username, password }.dispatch(target, stop, &foreground)?;
     username.zeroize();
     password.zeroize();
     let mut result = (|| {
@@ -143,7 +144,7 @@ fn exchange(
         if !login.positive() || login["user"]["id"].is_null() {
             return Err(Error::Rejected);
         }
-        let device = Request::DeviceKey { access, identity }.send(target, stop)?;
+        let device = Request::DeviceKey { access, identity }.dispatch(target, stop, &foreground)?;
         if conflict(&device) {
             return Err(Error::Conflict);
         }
@@ -159,7 +160,7 @@ fn exchange(
     // Even a failed exchange can leave a valid login. Never start another
     // request after cancellation. A failed logout can't confirm or undo a key.
     if let Some(refresh) = login["refreshToken"].as_str().filter(|s| token(s, 8192)) {
-        let _ = Request::Logout(refresh).send(target, stop);
+        let _ = Request::Logout(refresh).dispatch(target, stop, &foreground);
     }
     if let Err(cancelled) = active(stop) {
         if let Ok(key) = &mut result {
@@ -176,18 +177,26 @@ pub fn pair(
     target: &str,
     mut credentials: Credentials,
     stop: &AtomicBool,
+    foreground: impl Fn() -> bool,
 ) -> Result<String, Error> {
     active(stop)?;
     transport::check_origin(target)?;
     match &mut credentials {
         Credentials::Key(key) if valid_key(key) => {
-            validate(target, key, stop, || true)?;
+            validate(target, key, stop, foreground)?;
             Ok(std::mem::take(key))
         }
         Credentials::Account { username, password }
             if text(username, 128) && text(password, 2048) =>
         {
-            exchange(target, username, password, &Identity::read()?, stop)
+            exchange(
+                target,
+                username,
+                password,
+                &Identity::read()?,
+                stop,
+                foreground,
+            )
         }
         _ => Err(Error::Invalid),
     }

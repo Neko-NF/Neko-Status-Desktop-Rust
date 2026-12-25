@@ -141,6 +141,7 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
             match open.await {
                 Ok((handle, entity)) => view = Some((handle, entity.downgrade())),
                 Err(_) => {
+                    host.borrow_mut().pause();
                     cx.update(startup_failure);
                     return;
                 }

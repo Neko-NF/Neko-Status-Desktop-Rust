@@ -155,10 +155,6 @@ impl Request<'_> {
             .header(CACHE_CONTROL, "no-store"))
     }
 
-    pub fn send(self, target: &str, stop: &AtomicBool) -> Result<Reply, Error> {
-        self.dispatch(target, stop, || true)
-    }
-
     pub fn dispatch(
         self,
         target: &str,

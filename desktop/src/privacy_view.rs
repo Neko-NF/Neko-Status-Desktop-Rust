@@ -85,8 +85,16 @@ impl Desktop {
             .when(report.status != "未授权", |e| {
                 e.child(text(report.detail, 13., p.quiet))
             });
-        let left = col().gap(px(16.)).child(left).child(info);
-        let right = self.trial_panel(panel(), narrow, cx);
+        // While entering credentials or reviewing consent, keep simulated
+        // switches out of the decision and the live state alongside it.
+        let (left, right) = if self.connect.busy() || report.active {
+            (left, info)
+        } else {
+            (
+                col().gap(px(16.)).child(left).child(info),
+                self.trial_panel(panel(), narrow, cx),
+            )
+        };
         let columns = if wide {
             div().flex().flex_row().items_start()
         } else {

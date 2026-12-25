@@ -13,7 +13,7 @@ use crate::{
 use ledger::{Ledger, Stage};
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -54,6 +54,7 @@ struct Grant {
     vault: Arc<Mutex<Vault>>,
     epoch: u64,
     stop: Arc<AtomicBool>,
+    scheduler: OnceLock<thread::Thread>,
     start: Instant,
     wall: SystemTime,
     limit: Option<Duration>,
@@ -136,6 +137,7 @@ impl Sharing {
             vault,
             epoch,
             stop: Arc::new(AtomicBool::new(false)),
+            scheduler: OnceLock::new(),
             start: Instant::now(),
             wall: SystemTime::now(),
             interval,
@@ -219,6 +221,7 @@ impl Drop for Sharing {
 // A new attempt is launched only once its predecessor has finished. During a
 // slow request the scheduler still enforces expiry without a window or redraw.
 fn schedule(state: Arc<Mutex<Ledger>>, grant: Arc<Grant>) {
+    let _ = grant.scheduler.set(thread::current());
     if !allowed(&state, &grant, false) {
         return;
     }
@@ -237,7 +240,7 @@ fn schedule(state: Arc<Mutex<Ledger>>, grant: Arc<Grant>) {
                 .min(Duration::from_secs(1))
         };
         if !wait.is_zero() {
-            thread::sleep(wait.min(tick()));
+            thread::park_timeout(wait.min(tick()));
             continue;
         }
         let (send, receive) = mpsc::sync_channel(1);

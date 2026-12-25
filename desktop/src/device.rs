@@ -176,12 +176,13 @@ impl Device {
         credentials: Credentials,
         remember: bool,
         epoch: u64,
+        window: guard::Foreground,
     ) -> Result<Attempt, Failure> {
         if self.state != State::Local || !self.recheck() {
             return Err(Failure::Changed);
         }
         let preview = self.preview();
-        if !preview && !guard::available() || protocol::origin(site).as_deref() != Some(site) {
+        if !preview && !window.valid() || protocol::origin(site).as_deref() != Some(site) {
             return Err(Failure::Interrupted);
         }
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -198,10 +199,12 @@ impl Device {
                     // No platform identity, WinCred or network access in the UI fixture.
                     drop(credentials);
                     Ok(uuid::Uuid::new_v4().to_string())
-                } else if !guard::available() || guard::generation() != epoch {
+                } else if !window.valid() || guard::generation() != epoch {
                     Err(Error::Cancelled)
                 } else {
-                    protocol::pair(&target, credentials, &cancel)
+                    protocol::pair(&target, credentials, &cancel, || {
+                        window.valid() && guard::generation() == epoch
+                    })
                 };
                 let _ = sender.send(reply.map(|key| Candidate {
                     key: Zeroizing::new(key),
@@ -268,7 +271,13 @@ impl Device {
         Ok(())
     }
 
-    pub fn start(&mut self, minutes: u32, epoch: u64) -> bool {
+    pub fn start(
+        &mut self,
+        minutes: u32,
+        epoch: u64,
+        window: guard::Foreground,
+        interval: u32,
+    ) -> bool {
         if self.snapshot().active
             || !self.recheck()
             || epoch != guard::generation()
@@ -280,13 +289,16 @@ impl Device {
             return false;
         };
         if let Some(vault) = &self.vault {
+            if !window.valid() {
+                return false;
+            }
             let started = self.sharing.start(
                 &identity.origin,
                 &identity.key,
                 vault.clone(),
                 minutes,
                 epoch,
-                10,
+                interval,
             );
             #[cfg(windows)]
             crate::resident::refresh();

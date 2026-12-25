@@ -7,6 +7,7 @@ fn synthetic() -> Grant {
         vault: Arc::new(Mutex::new(Vault::fixture())),
         epoch: guard::generation(),
         stop: Arc::new(AtomicBool::new(false)),
+        scheduler: OnceLock::new(),
         start: Instant::now(),
         wall: SystemTime::now(),
         interval: 10,
@@ -141,6 +142,11 @@ fn loopback_validation_then_conflict_or_withdrawal_never_confirms() {
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{\"success\":true}}"
             );
         }
+        let timeout = Instant::now() + Duration::from_secs(5);
+        while !worker.is_finished() {
+            assert!(Instant::now() < timeout, "scheduler did not stop");
+            thread::sleep(Duration::from_millis(5));
+        }
         worker.join().unwrap();
         assert!(!sharing.active());
         if conflict {
@@ -150,4 +156,63 @@ fn loopback_validation_then_conflict_or_withdrawal_never_confirms() {
             assert!(sharing.snapshot().receipt.contains("结果未知"));
         }
     }
+}
+
+#[test]
+fn confirmed_session_exits_once_under_the_same_runtime_identity() {
+    use crate::protocol::tests::{FP, Fixture, answer};
+    let mut sharing = Sharing::default();
+    let fixture = Fixture::new();
+    let grant = Arc::new(Grant {
+        origin: fixture.target(),
+        interval: 120,
+        ..synthetic()
+    });
+    let state = sharing.state.clone();
+    assert!(lock(&state).begin(grant.clone()));
+    let worker = thread::spawn(move || schedule(state, grant));
+    let (validation, _) = fixture.receive(
+        &format!("GET /api/device/validate?fingerprint={FP}"),
+        Some("Bearer fixture-key"),
+    );
+    answer(
+        validation,
+        200,
+        "",
+        r#"{"success":true,"valid":true,"fingerprintMatch":true}"#,
+    );
+    let (report, data) = fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
+    answer(report, 200, "", r#"{"success":true}"#);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sharing.snapshot().status != "已确认" {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(lock(&sharing.state).wait() > Duration::from_secs(110));
+    let exit = thread::spawn(move || {
+        sharing.exit(true);
+        assert!(!sharing.active());
+    });
+    let (stream, event) =
+        fixture.receive("POST /api/v2/status/lifecycle", Some("Bearer fixture-key"));
+    assert_eq!(event["runtimeSessionId"], data["runtimeSessionId"]);
+    assert_eq!(event["source"], "tray");
+    answer(
+        stream,
+        200,
+        "",
+        &serde_json::json!({"success":true, "eventId":event["eventId"]}).to_string(),
+    );
+    exit.join().unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn short_retry_after_cannot_shorten_the_effective_wait_on_reauthorization() {
+    let mut state = Ledger::default();
+    assert!(state.begin(Arc::new(synthetic())));
+    state.finish(Err(Error::Limited(1)));
+    state.clear();
+    assert!(state.begin(Arc::new(synthetic())));
+    assert!(state.wait() > Duration::from_secs(4));
 }

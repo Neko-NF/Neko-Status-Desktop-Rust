@@ -131,6 +131,7 @@ struct Desktop {
     tray: bool,
     fixed: Option<u64>,
     minutes: u8,
+    interval: u32,
 
     hovered: bool,
     bell: motion::Bell,
@@ -263,6 +264,7 @@ impl Desktop {
             tray,
             fixed,
             minutes: 5,
+            interval: 10,
 
             hovered: false,
             bell: Default::default(),
@@ -371,7 +373,11 @@ impl Desktop {
             Home => self.page = Page::Overview,
             Back => {
                 self.page = Page::Overview;
-                focus = self.return_focus;
+                focus = if self.return_focus == Details && self.host.borrow().snapshot().active {
+                    Pause
+                } else {
+                    self.return_focus
+                };
             }
             Privacy | Settings | Notices | Details => {
                 if self.page == Page::Overview {
@@ -468,6 +474,7 @@ impl Desktop {
                 | StartShare
                 | Pause
         );
+        let primary = primary && !(id == Details && self.host.borrow().snapshot().active);
         let foreground = if primary {
             p.on_accent
         } else if selected {

@@ -1,4 +1,7 @@
 use super::*;
+fn pair(target: &str, credentials: Credentials, stop: &AtomicBool) -> Result<String, Error> {
+    super::pair(target, credentials, stop, || true)
+}
 use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Read, Write},

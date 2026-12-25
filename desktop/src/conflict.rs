@@ -16,14 +16,12 @@ pub fn check() -> Conflict {
     }
     #[cfg(not(windows))]
     {
-        Conflict::Unknown
+        classify(Err(()), Err(()), Err(()))
     }
 }
 
-#[cfg(any(windows, test))]
 type Probe = Result<bool, ()>;
 
-#[cfg(any(windows, test))]
 fn classify(process: Probe, mutex: Probe, launch: Probe) -> Conflict {
     match (process, mutex, launch) {
         (Ok(true), _, _) | (_, Ok(true), _) => Conflict::Running,

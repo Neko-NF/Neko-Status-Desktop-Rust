@@ -23,7 +23,11 @@ enum Step {
     Closed,
     Site {
         address: Entity<InputState>,
-        user: Option<Entity<InputState>>,
+        login: bool,
+    },
+    Account {
+        site: String,
+        user: Entity<InputState>,
     },
     Secret {
         site: String,
@@ -32,11 +36,11 @@ enum Step {
         remember: bool,
     },
     Checking(Attempt, Option<Instant>),
-    Removing(Instant),
+    Removing(Option<Instant>),
     Consent {
         base: bool,
         minutes: u32,
-        since: Instant,
+        since: Option<Instant>,
     },
 }
 
@@ -50,6 +54,12 @@ impl Form {
         }
         if self.epoch != guard::generation() {
             self.fail("系统会话已改变，请重新操作。");
+            return true;
+        }
+        if let Step::Removing(since) | Step::Consent { since, .. } = &mut self.stage
+            && since.is_some_and(|t| t.elapsed() >= Duration::from_millis(550))
+        {
+            *since = None;
             return true;
         }
         if let Step::Checking(op, seen) = &mut self.stage {
@@ -163,16 +173,13 @@ impl Desktop {
                 return;
             }
             match &s.connect.stage {
-                Step::Site { address, user } if address == field => {
-                    if let Some(next) = user {
-                        next.update(cx, |v, cx| v.focus(w, cx));
-                        return;
-                    }
+                Step::Site { address, .. } if address == field => (),
+                Step::Account { user, .. } if user == field => (),
+                Step::Secret { input, .. } if input == field => {
+                    s.keys[Verify as usize].focus(w, cx);
+                    cx.notify();
+                    return;
                 }
-                Step::Site {
-                    user: Some(user), ..
-                } if user == field => (),
-                Step::Secret { input, .. } if input == field => (),
                 _ => return,
             }
             s.connection_action(id, w, cx);
@@ -185,6 +192,7 @@ impl Desktop {
             return;
         }
         let preview = self.host.borrow().preview();
+        let window = guard::Foreground::read(w);
         let epoch = guard::generation();
         self.connect.error = None;
         if self.connect.busy() && epoch != self.connect.epoch {
@@ -204,7 +212,7 @@ impl Desktop {
                 self.connect.stage = Step::Consent {
                     base: false,
                     minutes: 30,
-                    since: Instant::now(),
+                    since: Some(Instant::now()),
                 };
                 self.watch_form(cx);
                 focus = AllowBase;
@@ -225,7 +233,7 @@ impl Desktop {
                     Timed60 => *minutes = 60,
                     _ => *minutes = 0,
                 }
-                *since = Instant::now();
+                *since = Some(Instant::now());
                 focus = id;
             }
             StartShare => {
@@ -237,11 +245,15 @@ impl Desktop {
                 else {
                     return;
                 };
-                if since.elapsed() < Duration::from_millis(550) {
+                if since.is_some() {
                     return;
                 }
                 self.connect = Default::default();
-                if self.host.borrow_mut().start(minutes, epoch) {
+                if self
+                    .host
+                    .borrow_mut()
+                    .start(minutes, epoch, window, self.interval)
+                {
                     Self::observe_reports(cx);
                     focus = Pause;
                 } else {
@@ -251,6 +263,7 @@ impl Desktop {
             }
             KeyMethod | LoginMethod | EditSite if state == State::Local => {
                 let (login, value) = match (&self.connect.stage, id) {
+                    (Step::Account { site, .. }, EditSite) => (true, site.clone()),
                     (Step::Secret { site, user, .. }, EditSite) => (user.is_some(), site.clone()),
                     (Step::Site { address, .. }, KeyMethod | LoginMethod) => {
                         (id == LoginMethod, address.read(cx).value().to_string())
@@ -267,66 +280,76 @@ impl Desktop {
                 };
                 let address = field("https://", false, value, w, cx);
                 self.next_on_enter(&address, Continue, w, cx);
-                let user = login.then(|| {
-                    field(
-                        "用户名",
-                        false,
-                        if preview {
-                            "Fixture".into()
-                        } else {
-                            String::new()
-                        },
-                        w,
-                        cx,
-                    )
-                });
-                if let Some(u) = &user {
-                    self.next_on_enter(u, Continue, w, cx);
-                }
                 address.update(cx, |v, cx| v.focus(w, cx));
                 self.connect.epoch = epoch;
-                self.connect.stage = Step::Site { address, user };
+                self.connect.stage = Step::Site { address, login };
                 self.watch_form(cx);
                 cx.notify();
                 return;
             }
             Continue => {
-                let Step::Site { address, user } = &self.connect.stage else {
-                    return;
+                let (site, user) = match &self.connect.stage {
+                    Step::Site { address, login } => {
+                        let Some(site) = protocol::origin(&address.read(cx).value()) else {
+                            self.connect.error =
+                                Some("请核对服务地址。只填写源站与端口，不含路径或用户信息。");
+                            cx.notify();
+                            return;
+                        };
+                        if *login {
+                            let user = field(
+                                "用户名",
+                                false,
+                                if preview {
+                                    "Fixture".into()
+                                } else {
+                                    String::new()
+                                },
+                                w,
+                                cx,
+                            );
+                            self.next_on_enter(&user, Continue, w, cx);
+                            user.update(cx, |v, cx| v.focus(w, cx));
+                            self.connect.stage = Step::Account { site, user };
+                            cx.notify();
+                            return;
+                        }
+                        (site, None)
+                    }
+                    Step::Account { site, user } => {
+                        let user = user.read(cx).value();
+                        if user.trim().is_empty() || user.encode_utf16().count() > 128 {
+                            self.connect.error = Some("请输入用户名，最多 128 个字符。");
+                            cx.notify();
+                            return;
+                        }
+                        (site.clone(), Some(user.to_string()))
+                    }
+                    _ => return,
                 };
-                let site = protocol::origin(&address.read(cx).value());
-                let user = user.as_ref().map(|u| u.read(cx).value().to_string());
-                if let Some(site) = site
-                    && user.as_ref().is_none_or(|v| !v.trim().is_empty())
-                {
-                    let input = field(
-                        if user.is_some() {
-                            "输入密码"
-                        } else {
-                            "输入设备密钥"
-                        },
-                        true,
-                        if preview {
-                            "fixture-only".into()
-                        } else {
-                            String::new()
-                        },
-                        w,
-                        cx,
-                    );
-                    self.next_on_enter(&input, Verify, w, cx);
-                    input.update(cx, |v, cx| v.focus(w, cx));
-                    self.connect.stage = Step::Secret {
-                        site,
-                        user,
-                        input,
-                        remember: false,
-                    };
-                } else {
-                    self.connect.error = Some(
-                        "请输入完整的 HTTPS 源站和所需用户名。地址不能含路径、查询或用户信息。",
-                    );
-                }
+                let input = field(
+                    if user.is_some() {
+                        "输入密码"
+                    } else {
+                        "输入设备密钥"
+                    },
+                    true,
+                    if preview {
+                        "fixture-only".into()
+                    } else {
+                        String::new()
+                    },
+                    w,
+                    cx,
+                );
+                self.next_on_enter(&input, Verify, w, cx);
+                input.update(cx, |v, cx| v.focus(w, cx));
+                self.connect.stage = Step::Secret {
+                    site,
+                    user,
+                    input,
+                    remember: false,
+                };
                 cx.notify();
                 return;
             }
@@ -357,7 +380,7 @@ impl Desktop {
                 match self
                     .host
                     .borrow_mut()
-                    .begin(site, credentials, *remember, epoch)
+                    .begin(site, credentials, *remember, epoch, window)
                 {
                     Ok(op) => {
                         self.connect.stage = Step::Checking(op, None);
@@ -371,20 +394,19 @@ impl Desktop {
                     return;
                 };
                 let valid =
-                    || w.is_visible() && w.is_window_active() && (preview || guard::available());
+                    || w.is_visible() && w.is_window_active() && (preview || window.valid());
                 match self.host.borrow_mut().accept(op, valid) {
                     Ok(()) => self.connect.animated = Some(Instant::now()),
                     Err(e) => self.connect.storage_error(e),
                 }
             }
             ForgetDevice if !self.connect.busy() && state != State::Local => {
-                self.connect.stage = Step::Removing(Instant::now());
+                self.connect.stage = Step::Removing(Some(Instant::now()));
                 self.connect.epoch = epoch;
                 self.watch_form(cx);
                 focus = CancelDevice;
             }
-            RemoveDevice if matches!(self.connect.stage,Step::Removing(t) if t.elapsed()>=Duration::from_millis(550)) =>
-            {
+            RemoveDevice if matches!(self.connect.stage, Step::Removing(None)) => {
                 self.host.borrow_mut().forget();
                 self.connect = Default::default();
             }
@@ -413,6 +435,20 @@ impl Desktop {
                 .a11y_disabled(false)
         };
         let button = |id, label| option(id, label, false);
+        let pending = |label: &'static str| {
+            row()
+                .h(px(36.))
+                .px(px(11.))
+                .rounded(px(8.))
+                .bg(rgb(p.base))
+                .text_size(px(14.))
+                .text_color(rgb(p.quiet))
+                .id("confirm-wait")
+                .role(Role::Button)
+                .aria_label(label)
+                .child(label)
+                .a11y_disabled(true)
+        };
         let note = |s: &'static str| text(s, 13., p.quiet);
         let actions = || row().flex_wrap().gap(px(8.));
         let label = |s: &'static str| bold(s, 14., p.text);
@@ -458,7 +494,11 @@ impl Desktop {
             panel = panel.child(destination(site, p));
         }
         match &self.connect.stage {
-            Step::Consent { base, minutes, .. } => {
+            Step::Consent {
+                base,
+                minutes,
+                since,
+            } => {
                 let mut choices = actions();
                 for (id, name, m) in [
                     (Timed15, "15 分钟", 15),
@@ -468,14 +508,50 @@ impl Desktop {
                 ] {
                     choices = choices.child(option(id, name, *minutes == m));
                 }
-                panel.child(note("每 10 秒发送在线或离开状态、电量、供电、屏幕状态、版本和会话标识。每轮先用指纹核对绑定。"))
-                    .child(note("不发送 CPU、内存、标题或图片。收起后继续，主动退出时会尝试通知服务。"))
-                    .child(actions().child(option(AllowBase,if *base {"已选择设备状态"}else{"选择设备状态"},*base)))
+                let action = if preview {
+                    "开始模拟"
+                } else {
+                    "确认开始分享"
+                };
+                let notice = format!(
+                    "每 {} 秒发送在线或离开状态、电量、供电、屏幕状态、版本和会话标识。每轮先用指纹核对绑定。",
+                    self.interval
+                );
+                let scope = if *minutes == 0 {
+                    "仅设备状态 · 直到暂停或退出".into()
+                } else {
+                    format!("仅设备状态 · {minutes} 分钟")
+                };
+                panel
+                    .child(text(notice, 13., p.quiet))
+                    .child(note(
+                        "不发送 CPU、内存、标题或图片。收起后继续，主动退出时会尝试通知服务。",
+                    ))
+                    .child(actions().child(option(
+                        AllowBase,
+                        if *base {
+                            "已选择设备状态"
+                        } else {
+                            "选择设备状态"
+                        },
+                        *base,
+                    )))
+                    .child(label("自动停止"))
                     .child(choices)
-                    .child(destination(host.origin().unwrap_or_default(),p))
-                    .child(if *base { text(if *minutes==0 {"仅设备状态 · 直到暂停或退出".into()}else{format!("仅设备状态 · {minutes} 分钟")},14.,p.text) }
-                        else {note("请先选择设备状态，确认后才会开始。")})
-                    .child(actions().child(button(CancelDevice,"取消")).when(*base, |b|b.child(button(StartShare,if preview {"开始模拟"}else{"确认开始分享"}))))
+                    .child(note("分享至"))
+                    .child(destination(host.origin().unwrap_or_default(), p))
+                    .child(if *base {
+                        text(scope, 14., p.text)
+                    } else {
+                        note("请先选择设备状态，确认后才会开始。")
+                    })
+                    .child(actions().child(button(CancelDevice, "取消")).child(
+                        if *base && since.is_none() {
+                            button(StartShare, action).into_any_element()
+                        } else {
+                            pending(action).into_any_element()
+                        },
+                    ))
             }
             Step::Closed if state == State::Local => panel
                 .child(note(
@@ -510,14 +586,20 @@ impl Desktop {
                         )),
                 )
             }
-            Step::Site { address, user } => panel
-                .child(modes(Some(user.is_some())))
+            Step::Account { site, user } => panel
+                .child(destination(site, p))
+                .child(label("用户名"))
+                .child(Input::new(user).aria_label("用户名"))
+                .child(
+                    actions()
+                        .child(button(Continue, "下一步"))
+                        .child(button(EditSite, "重填地址"))
+                        .child(button(CancelDevice, "取消")),
+                ),
+            Step::Site { address, login } => panel
+                .child(modes(Some(*login)))
                 .child(label("服务地址"))
                 .child(Input::new(address).aria_label("服务地址"))
-                .when_some(user.as_ref(), |e, u| {
-                    e.child(label("用户名"))
-                        .child(Input::new(u).aria_label("用户名"))
-                })
                 .child(note("只填写 HTTPS 源站，可带端口。仅本机回环允许 HTTP。"))
                 .child(
                     actions()
@@ -535,11 +617,11 @@ impl Desktop {
                 } else {
                     "设备密钥"
                 };
-                panel.child(label(name)).child(Input::new(input).aria_label(name))
+                panel.when_some(user.as_ref(),|e,user|e.child(text(format!("账号  {user}"),14.,p.text).w_full().truncate())).child(label(name)).child(Input::new(input).aria_label(name))
                     .when(!preview, |e|e.child(row().justify_between().child(text("记住设备密钥",14.,p.text))
                         .child(Switch::new("remember-device").accessibility_label("使用 Windows 凭据管理器记住设备密钥")
                          .checked(*remember).color(rgb(p.accent)).on_change(cx.listener(|s,v:&bool,_,cx|{
-                            if let Step::Secret{remember,..}=&mut s.connect.stage {*remember=*v;cx.notify();}
+                            if let Step::Secret{remember,..}=&mut s.connect.stage {*remember = *v; cx.notify();}
                          })))))
                     .child(note(if user.is_some(){"会向服务发送账号、密码、电脑名和设备指纹。换钥可能创建设备，密码与登录令牌不保存。"}else{"仅发送设备密钥和本机指纹以核对绑定。不会接管其他设备。"}))
                     .child(note(if preview {"模拟来源"}else{"验证信息将发送至"}))
@@ -568,14 +650,18 @@ impl Desktop {
                         ))
                     },
                 )),
-            Step::Removing(_) => panel
+            Step::Removing(since) => panel
                 .child(note(
                     "将停止本机分享，清除本机密钥和回执。服务端设备、密钥与已上传内容仍会保留。",
                 ))
                 .child(
                     actions()
                         .child(button(CancelDevice, "取消"))
-                        .child(button(RemoveDevice, "确认解除")),
+                        .child(if since.is_none() {
+                            button(RemoveDevice, "确认解除").into_any_element()
+                        } else {
+                            pending("确认解除").into_any_element()
+                        }),
                 ),
         }
     }

@@ -90,6 +90,10 @@ impl Ledger {
     pub(super) fn halt(&mut self, stage: Stage) -> Option<Arc<Grant>> {
         let grant = self.grant.take()?;
         grant.stop.store(true, Ordering::Release);
+        // Release the sleeping worker's key even when the next attempt is hours away.
+        if let Some(thread) = grant.scheduler.get() {
+            thread.unpark();
+        }
         if let Some(r) = self.history.front_mut()
             && r.outcome == Outcome::Pending
         {
@@ -183,26 +187,25 @@ impl Ledger {
                     Error::Unavailable(_) => "服务暂不可用",
                     _ => "未获有效回执",
                 });
+                let retry_at = now + backoff.max(Duration::from_secs(seconds));
                 if seconds > 0 {
                     self.stage = Stage::Limited;
                     self.limits
                         .retain(|(site, until)| site != &grant.origin && *until > now);
-                    self.limits
-                        .push_front((grant.origin.clone(), now + Duration::from_secs(seconds)));
+                    self.limits.push_front((grant.origin.clone(), retry_at));
                     self.limits.truncate(16);
                 }
-                self.next = Some(now + backoff.max(Duration::from_secs(seconds)));
+                self.next = Some(retry_at);
             }
         }
     }
 
     pub(super) fn snapshot(&mut self) -> Snapshot {
         let active = self.active();
-        let wait = self.next.map_or(0, |due| {
+        let delay = self.next.map_or(Duration::ZERO, |due| {
             due.saturating_duration_since(Instant::now())
-                .as_millis()
-                .div_ceil(1000)
         });
+        let wait = delay.as_millis().div_ceil(1000);
         let remaining = self.grant.as_ref().and_then(|g| g.remaining());
         let interval = self.grant.as_ref().map_or(10, |g| g.interval);
         let period = remaining.map_or_else(
@@ -210,7 +213,7 @@ impl Ledger {
             |left| format!("剩余 {} 分钟", left.as_millis().div_ceil(60_000)),
         );
         let retry = || {
-            if remaining.is_some_and(|left| left.as_millis() <= wait * 1000) {
+            if remaining.is_some_and(|left| left <= delay) {
                 "授权将先到期".to_owned()
             } else {
                 format!("{wait} 秒后重新验证")
@@ -236,7 +239,7 @@ impl Ledger {
             Stage::Limited => ("服务限流", retry()),
             Stage::Paused => ("已暂停", "继续前需重新授权".into()),
             Stage::Expired => ("授权已到期", "继续前需重新授权".into()),
-            Stage::Denied => ("绑定已拒绝", "请核对设备并重新配对".into()),
+            Stage::Denied => ("设备绑定异常", "请核对设备并重新配对".into()),
             Stage::Storage => ("凭据已变化", "请检查凭据并重启".into()),
             Stage::Blocked(reason) => ("已暂停", reason.into()),
         };
