@@ -1,0 +1,736 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+//! Desktop candidate. Standalone until the notification host and UI can share a lifecycle.
+mod chart;
+mod design;
+mod lab_view;
+#[path = "../../src/monitor.rs"]
+mod monitor;
+mod motion;
+mod overview;
+mod pairing;
+mod palette;
+mod placement;
+mod preferences;
+#[cfg(windows)]
+#[path = "../../src/win/sensors.rs"]
+mod sensors;
+mod settings;
+mod system_accent;
+
+use design::*;
+use gpui_kit::base::A11yDisabledExt;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::{
+    component::{Theme as KitTheme, ThemeMode, switch::Switch},
+    prelude::*,
+    *,
+};
+use monitor::{History, Metric};
+use palette::{Accent, Ink, PRESETS, Scheme};
+use preferences::{Mode, Preferences};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    Sidebar,
+    Split,
+    Workbench,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Overview,
+    Privacy,
+    Settings,
+    Notices,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Intent {
+    Home,
+    Privacy,
+    Settings,
+    Notices,
+    ToggleTheme,
+    Details,
+    Minute,
+    Five,
+    Back,
+    Sidebar,
+    Split,
+    Workbench,
+    Start,
+    Cancel,
+    Confirm,
+    Auto,
+    Light,
+    Dark,
+    Blue,
+    Iris,
+    Graphite,
+    Lavender,
+    Apricot,
+    Sakura,
+    Ocean,
+    WindowsAccent,
+    Apply,
+    Reset,
+    Forget,
+}
+use Intent::*;
+
+struct Desktop {
+    scheme: Scheme,
+    prefs: Preferences,
+    ink: Ink,
+    field: Entity<InputState>,
+    invalid: bool,
+    persist: bool,
+    save_failed: bool,
+    layout: Layout,
+    page: Page,
+    history: History,
+    fixed: Option<u64>,
+    minutes: u8,
+
+    hovered: bool,
+    bell: motion::Bell,
+    art: [Arc<Image>; 4],
+    keys: [FocusHandle; Forget as usize + 1],
+    lab: pairing::Lab,
+    rehearse: bool,
+    wait: Option<Task<()>>,
+    candidate_seen: Option<Instant>,
+    return_focus: Intent,
+}
+
+fn flag(name: &str) -> bool {
+    std::env::args_os().any(|a| a == name)
+}
+
+impl Desktop {
+    fn new(demo: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        placement::track(window, cx, !demo);
+        let mut history = History::default();
+        let fixed = demo.then(|| history.demo(flag("--stale"), flag("--failed")));
+        #[cfg(windows)]
+        if !demo {
+            sensors::sample(&mut history);
+            cx.spawn_in(window, async move |weak, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(monitor::INTERVAL))
+                        .await;
+                    if weak
+                        .update_in(cx, |s, w, cx| {
+                            sensors::sample(&mut s.history);
+                            cx.set_reduce_motion(s.prefs.still || system_accent::reduce_motion());
+                            if s.prefs.accent == Accent::System
+                                && s.scheme.ink(Accent::System) != s.ink
+                            {
+                                s.refresh_theme(w, cx, false);
+                            }
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let keys = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        keys[Home as usize].focus(window, cx);
+        let persist = !flag("--demo")
+            && !flag("--pair-lab")
+            && (cfg!(windows)
+                || (cfg!(target_os = "linux") && std::env::var_os("XDG_STATE_HOME").is_some()));
+        let mut prefs = if persist {
+            Preferences::load()
+        } else {
+            Preferences::default()
+        };
+        if flag("--dark") {
+            prefs.mode = Mode::Dark;
+        }
+        if flag("--light") {
+            prefs.mode = Mode::Light;
+        }
+        if flag("--still") {
+            prefs.still = true;
+        }
+        if flag("--contrast") {
+            prefs.contrast = true;
+        }
+        if let Some(n) = std::env::args_os()
+            .find_map(|a| a.to_str()?.strip_prefix("--accent=")?.parse::<usize>().ok())
+            .filter(|&n| n < PRESETS.len())
+        {
+            prefs.accent = Accent::Preset(n);
+        }
+        let scheme = prefs.resolve(window.appearance());
+        let ink = scheme.ink(prefs.accent);
+        let field = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("自定义 HEX")
+                .default_value(match prefs.accent {
+                    Accent::Custom(v) => format!("#{v:06X}"),
+                    _ => String::new(),
+                })
+                .validate(|s, _| {
+                    s.len() <= 7 && s.chars().all(|v| v.is_ascii_hexdigit() || v == '#')
+                })
+        });
+        cx.observe_window_appearance(window, |s, w, cx| {
+            s.refresh_theme(w, cx, false);
+        })
+        .detach();
+        let layout = if flag("--sidebar") {
+            Layout::Sidebar
+        } else if flag("--workbench") {
+            Layout::Workbench
+        } else {
+            Layout::Split
+        };
+        cx.observe_window_visibility(window, |s, v, _, cx| {
+            if !v.is_visible() {
+                s.leave_lab(cx);
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |s, w, cx| {
+            if !w.is_window_active() {
+                s.leave_lab(cx);
+            } else if s.prefs.accent == Accent::System {
+                s.refresh_theme(w, cx, false);
+            } else {
+                cx.set_reduce_motion(s.prefs.still || system_accent::reduce_motion());
+            }
+        })
+        .detach();
+        let app = Self {
+            rehearse: flag("--pair-lab"),
+            lab: Default::default(),
+            wait: None,
+            candidate_seen: None,
+            prefs,
+            ink,
+            persist,
+            field,
+            invalid: false,
+            save_failed: false,
+            scheme,
+            layout,
+            page: Page::Overview,
+            history,
+            fixed,
+            minutes: 5,
+
+            hovered: false,
+            bell: Default::default(),
+            art: std::array::from_fn(|i| window_art(i % 2 != 0, i >= 2)),
+            keys,
+            return_focus: Home,
+        };
+        app.apply(window, cx);
+        app
+    }
+
+    fn now(&self) -> u64 {
+        #[cfg(windows)]
+        {
+            self.fixed.unwrap_or_else(sensors::now)
+        }
+        #[cfg(not(windows))]
+        {
+            self.fixed.unwrap_or_default()
+        }
+    }
+    fn apply(&self, w: &mut Window, cx: &mut Context<Self>) {
+        cx.set_reduce_motion(self.prefs.still || system_accent::reduce_motion());
+        let p = self.ink;
+        KitTheme::change(
+            if self.scheme == Scheme::Day {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            },
+            Some(w),
+            cx,
+        );
+        KitTheme::update(cx, |theme| {
+            theme.primary = rgb(p.accent).into();
+            theme.background = rgb(p.base).into();
+            theme.foreground = rgb(p.text).into();
+            theme.tokens.switch = Hsla::from(rgb(p.muted)).into();
+            theme.tokens.switch_thumb = Hsla::from(rgb(p.on_accent)).into();
+            theme.primary_foreground = rgb(p.on_accent).into();
+            theme.muted_foreground = rgb(p.quiet).into();
+            theme.input = rgb(p.muted).into();
+            theme.border = rgb(p.line).into();
+            theme.popover = rgb(p.surface_elevated).into();
+            theme.popover_foreground = rgb(p.text).into();
+            theme.selection = rgba((p.accent << 8) | 55).into();
+            theme.danger = rgb(p.danger).into();
+            theme.success = rgb(p.success).into();
+            theme.warning = rgb(p.warning).into();
+            theme.info = rgb(p.info).into();
+            theme.ring = rgb(p.focus).into();
+        });
+    }
+    fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        let mut focus = id;
+        if matches!(id, Home | Back | Settings | Notices) {
+            self.leave_lab(cx);
+        }
+        match id {
+            Start | Cancel | Confirm | Forget => return self.pair_action(id, w, cx),
+            Home => self.page = Page::Overview,
+            Back => {
+                self.page = Page::Overview;
+                focus = self.return_focus;
+            }
+            Privacy | Settings | Notices | Details => {
+                if self.page == Page::Overview {
+                    self.return_focus = if id == Details { Details } else { Home };
+                }
+                self.page = match id {
+                    Settings => Page::Settings,
+                    Notices => {
+                        self.bell.play(Instant::now());
+                        Page::Notices
+                    }
+                    _ => Page::Privacy,
+                };
+                if id == Details {
+                    focus = Back;
+                }
+            }
+            ToggleTheme if self.prefs.contrast => {
+                self.prefs.contrast = false;
+                self.refresh_theme(w, cx, true);
+            }
+            ToggleTheme => {
+                self.prefs.mode = if self.scheme == Scheme::Day {
+                    Mode::Dark
+                } else {
+                    Mode::Light
+                };
+                self.refresh_theme(w, cx, true);
+            }
+            Auto | Light | Dark | Blue | Iris | Graphite | Lavender | Apricot | Sakura | Ocean
+            | WindowsAccent | Apply | Reset => self.change_settings(id, w, cx),
+            Minute => self.minutes = 1,
+            Five => self.minutes = 5,
+            Sidebar => self.layout = Layout::Sidebar,
+            Split => self.layout = Layout::Split,
+            Workbench => self.layout = Layout::Workbench,
+        }
+        self.keys[focus as usize].focus(w, cx);
+        cx.notify();
+    }
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if e.is_held {
+            return;
+        }
+        let key = &e.keystroke;
+        let action = match (key.modifiers.control, key.key.as_str()) {
+            (true, "q") => {
+                cx.quit();
+                return;
+            }
+            (true, "w") => {
+                self.leave_lab(cx);
+                w.minimize_window();
+                return;
+            }
+            (true, ",") => Settings,
+            (true, "1") => Home,
+            (true, "2") => Privacy,
+            (true, "t") => ToggleTheme,
+            (false, "escape") if self.page != Page::Overview => Back,
+            _ => return,
+        };
+        self.act(action, w, cx);
+        cx.stop_propagation();
+    }
+    fn button(
+        &self,
+        id: Intent,
+        label: &'static str,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.ink;
+        let handle = self.keys[id as usize].clone();
+        let primary = matches!(id, Details | Start | Confirm | Apply);
+        let foreground = if primary {
+            p.on_accent
+        } else if selected {
+            p.accent
+        } else {
+            p.text
+        };
+        row()
+            .id(("button", id as usize))
+            .track_focus(&handle)
+            .role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .rounded(px(8.))
+            .gap(px(8.))
+            .h(px(36.))
+            .flex_none()
+            .px(px(11.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(foreground))
+            .border_1()
+            .border_color(transparent_black())
+            .when(primary, |e| e.bg(rgb(p.accent)))
+            .when(selected, |e| {
+                e.aria_selected(true)
+                    .bg(rgb(p.selected))
+                    .border_color(rgb(p.accent))
+            })
+            .hover(move |s| {
+                if primary {
+                    s.bg(rgb(p.primary_hover))
+                } else {
+                    s.bg(rgb(p.selected)).text_color(rgb(p.accent))
+                }
+            })
+            .active(move |s| {
+                if primary {
+                    s.bg(rgb(p.primary_pressed))
+                } else {
+                    s.bg(rgb(p.selected))
+                        .border_color(rgb(p.accent))
+                        .text_color(rgb(p.text))
+                }
+            })
+            .focus_visible(move |e| {
+                if primary {
+                    e.border_2().border_color(rgb(p.on_accent)).shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), rgb(p.focus).into()).spread_radius(px(2.)),
+                    ])
+                } else {
+                    e.border_2().border_color(rgb(p.focus))
+                }
+            })
+            .on_click(cx.listener(move |s, _, w, cx| s.act(id, w, cx)))
+    }
+    fn navigation(
+        &mut self,
+        side: bool,
+        small: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.ink;
+        let focus = self.keys[Notices as usize].is_focused(w);
+        let now = Instant::now();
+        self.bell.set_active(self.hovered || focus, now);
+        let (icon, animating) = self.bell.render(
+            now,
+            self.prefs.still || cx.reduce_motion() || !w.is_visible(),
+            p.text,
+            20.,
+        );
+        if animating {
+            w.request_animation_frame();
+        }
+        let demo = self.fixed.is_some();
+        let brand = row()
+            .gap(px(7.))
+            .child(logo(p.accent))
+            .when(!small, |e| e.child(bold("Neko", 22., p.text)));
+        let mut nav = if side {
+            col()
+                .w(px(184.))
+                .h_full()
+                .px(px(18.))
+                .py(px(24.))
+                .border_r_1()
+        } else {
+            row()
+                .w_full()
+                .h(px(if small { 50. } else { 68. }))
+                .px(px(if small {
+                    10.
+                } else {
+                    ((w.viewport_size().width.as_f32() - MAX_BODY) * 0.5).max(28.)
+                }))
+                .border_b_1()
+        }
+        .flex_none()
+        .bg(rgb(if side { p.sidebar } else { p.surface }))
+        .border_color(rgb(p.line))
+        .gap(px(if small { 2. } else { 6. }))
+        .child(
+            brand
+                .when(side, |e| e.mb(px(26.)).pl(px(8.)))
+                .when(!side && !small, |e| e.mr(px(25.))),
+        );
+        for (id, page, glyph, name) in [
+            (Home, Page::Overview, Icon::Home, "概览"),
+            (Privacy, Page::Privacy, Icon::Shield, "隐私"),
+            (Settings, Page::Settings, Icon::Settings, "设置"),
+        ] {
+            let on = self.page == page;
+            nav = nav.child(
+                self.button(id, name, on, cx)
+                    .when(small, |e| e.px(px(6.)))
+                    .when(!small, |e| {
+                        e.child(glyph.draw(if on { p.accent } else { p.quiet }, 17.))
+                    })
+                    .child(name),
+            );
+        }
+        let toggle = if self.prefs.contrast {
+            ("退出高对比度", Icon::Sun)
+        } else if self.scheme == Scheme::Day {
+            ("切换深色", Icon::Moon)
+        } else {
+            ("切换浅色", Icon::Sun)
+        };
+        nav.child(div().flex_1())
+            .when(demo && !small, |e| {
+                e.child(text("演示数据", 12., p.quiet).px(px(9.)))
+            })
+            .child(
+                row()
+                    .gap(px(3.))
+                    .child(
+                        self.button(Notices, "本机提醒", self.page == Page::Notices, cx)
+                            .px(px(7.))
+                            .on_hover(cx.listener(|s, on: &bool, _, cx| {
+                                s.hovered = *on;
+                                cx.notify();
+                            }))
+                            .child(icon),
+                    )
+                    .child(
+                        self.button(ToggleTheme, toggle.0, false, cx)
+                            .px(px(7.))
+                            .child(toggle.1.draw(p.text, 18.)),
+                    ),
+            )
+    }
+
+    fn secondary(&self, narrow: bool, cx: &Context<Self>) -> Div {
+        let p = self.ink;
+        let now = self.now();
+        let current = self.history.current(now);
+        let title = match self.page {
+            Page::Privacy => "隐私范围",
+            Page::Notices => "本机提醒",
+            _ => "设置",
+        };
+        let line = |name: &'static str, value: &'static str| {
+            row()
+                .w_full()
+                .py(px(15.))
+                .justify_between()
+                .border_b_1()
+                .border_color(rgb(p.line))
+                .child(text(name, 14., p.text))
+                .child(bold(value, 14., p.text))
+        };
+        let mut body = col().gap(px(12.)).w_full().max_w(px(780.)).child(
+            row()
+                .gap(px(12.))
+                .child(
+                    self.button(Back, "返回概览", false, cx)
+                        .child(Icon::Back.draw(p.text, 18.))
+                        .child("返回")
+                        .a11y_disabled(false),
+                )
+                .child(bold(title, if narrow { 18. } else { 22. }, p.text))
+                .when(narrow && self.fixed.is_some(), |e| {
+                    e.child(text("演示", 12., p.quiet))
+                }),
+        );
+        let box_area = col()
+            .w_full()
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(px(12.))
+            .px(px(if narrow { 14. } else { 24. }))
+            .py(px(12.));
+        match self.page {
+            Page::Settings => return self.settings(body, narrow, cx),
+            Page::Notices => {
+                let (heading, reason) = match current {
+                    None => ("读数已过期", "已隐藏旧值。下一次采样成功后恢复显示。"),
+                    Some(_) if self.history.warming_up() => {
+                        ("正在计算 CPU 用量", "首个读数需要两次有效采样。")
+                    }
+                    Some(s) if s.cpu.is_none() || s.memory.is_none() || s.power.is_none() => {
+                        ("部分读数不可用", "缺少的读数不会按零显示。")
+                    }
+                    Some(_) => ("本次采样正常", "设备状态只在本机显示。"),
+                };
+                body = body
+                    .child(
+                        box_area
+                            .gap(px(10.))
+                            .child(bold(heading, 18., p.text))
+                            .child(text(reason, 14., p.quiet))
+                            .child(line("分享状态", "未分享")),
+                    )
+                    .child(text(
+                        "此处仅显示本机采样提醒，不会发送系统通知。",
+                        13.,
+                        p.quiet,
+                    ));
+            }
+            _ => {
+                body = body
+                    .when(self.rehearse, |e| e.child(self.pairing_panel(cx)))
+                    .child(
+                        box_area
+                            .child(line("设备配对", self.pairing_text()))
+                            .child(line("允许分享", "无"))
+                            .child(line("CPU、内存与电源", "仅本机"))
+                            .child(line("窗口标题与截图", "不采集"))
+                            .child(line("服务端确认", "无发送记录")),
+                    )
+                    .child(text(
+                        "最近 5 分钟的趋势仅保存在内存中，退出时清空。",
+                        14.,
+                        p.quiet,
+                    ));
+            }
+        }
+        body
+    }
+}
+impl Render for Desktop {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = w.viewport_size();
+        let width = viewport.width.as_f32();
+        let height = viewport.height.as_f32();
+        let side = self.layout == Layout::Sidebar && width >= 950. && height >= 540.;
+        let p = self.ink;
+        let small = width < 580.;
+        let nav = self.navigation(side, small, w, cx);
+        let area = width - if side { 184. } else { 0. };
+        let tall = height
+            - if side {
+                0.
+            } else if small {
+                50.
+            } else {
+                68.
+            };
+        let body = if self.page == Page::Overview {
+            self.overview(area, tall, cx)
+        } else {
+            self.secondary(small, cx)
+        };
+        let font = if cfg!(windows) {
+            "Microsoft YaHei UI"
+        } else {
+            "Noto Sans CJK SC"
+        };
+        div()
+            .flex()
+            .when(!side, |e| e.flex_col())
+            .size_full()
+            .font_family(font)
+            .bg(rgb(p.base))
+            .text_color(rgb(p.text))
+            .on_key_down(cx.listener(Self::key))
+            .child(nav)
+            .child(
+                col()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .when(self.page != Page::Overview, |e| {
+                        e.p(px(if small { 14. } else { 36. }))
+                    })
+                    .child(body.flex_none())
+                    .overflow_y_scrollbar()
+                    .id(("body", self.page as usize)),
+            )
+    }
+}
+
+fn startup_failure(cx: &mut App) {
+    #[cfg(not(windows))]
+    eprintln!("无法打开 Neko 窗口，请检查图形设备。");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        let message: Vec<_> = "无法打开 GPUI 窗口。请检查图形设备，或退出并使用原托盘版本。"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        // SAFETY: static title and terminated UTF-16 message stay alive during the call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                windows_sys::w!("Neko Desktop"),
+                MB_ICONERROR,
+            );
+        }
+    }
+    cx.quit();
+}
+
+fn open_desktop(cx: &mut App) {
+    let demo = !cfg!(windows) || flag("--demo") || flag("--pair-lab");
+    gpui_kit::init(cx);
+    let mut options = placement::options(cx, !demo);
+    if let Some(bar) = &mut options.titlebar {
+        bar.title = Some(
+            if demo {
+                "Neko Desktop · 演示"
+            } else {
+                "Neko Desktop"
+            }
+            .into(),
+        );
+    }
+    let task = gpui_kit::open_window(options, cx, move |w, cx| {
+        cx.new(|cx| Desktop::new(demo, w, cx))
+    });
+    cx.spawn(async move |cx| {
+        if task.await.is_err() {
+            cx.update(startup_failure);
+        }
+    })
+    .detach();
+}
+
+fn main() {
+    let app = gpui_kit::application();
+    #[cfg(not(windows))]
+    app.run(open_desktop);
+    #[cfg(windows)]
+    // The default GPUI Windows startup panics if graphics initialization fails.
+    // Attach explicitly so that failing Direct3D can leave a visible recovery path.
+    app.with_windowing(WindowingRequest::Headless).run(|cx| {
+        let graphics =
+            cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+        cx.spawn(async move |cx| {
+            if graphics.await.is_ok() {
+                cx.update(open_desktop);
+            } else if flag("--demo") && flag("--ci-probe") {
+                std::process::exit(77);
+            } else {
+                cx.update(startup_failure);
+            }
+        })
+        .detach();
+    });
+}

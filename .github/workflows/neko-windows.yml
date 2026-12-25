@@ -64,20 +64,7 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
       - name: Check portable EXE dependencies
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
-          $tools = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe'
-          $dumpbin = $tools | Select-Object -First 1
-          if (!$dumpbin) { throw 'MSVC dumpbin not found' }
-          $report = & $dumpbin /nologo /dependents target/x86_64-pc-windows-msvc/release/neko-status.exe
-          $imports = @($report | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' })
-          if ($imports -notcontains 'kernel32.dll') { throw 'Cannot verify dependency report' }
-          $imports
-          if ($imports -match '^(vcruntime|msvcp|concrt|msvcr[0-9]|vcomp|ucrtbase|api-ms-win-crt-)') {
-            throw 'Unexpected dynamic C/C++ runtime dependency in the portable application'
-          }
+        run: ./tools/ci/check-runtime.ps1 -Exe target/x86_64-pc-windows-msvc/release/neko-status.exe
       - name: Collect unsigned development binaries
         run: |
           $ErrorActionPreference = 'Stop'
@@ -122,3 +109,61 @@ jobs:
             out/candidate/VERSION
           if-no-files-found: error
           retention-days: 21
+
+  desktop:
+    name: Neko / GPUI desktop
+    runs-on: windows-2025
+    needs: inventory
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check desktop toolchain
+        id: rust
+        run: |
+          rustup component add rustfmt
+          "version=$(rustc -V)" >> $env:GITHUB_OUTPUT
+          cargo fmt --manifest-path desktop/Cargo.toml --all -- --check
+      # Separate from the release tree. Never cache profiles, settings or credentials.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop/target/debug
+          key: neko-gpui-dev-msvc-${{ steps.rust.outputs.version }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', '.cargo/config.toml') }}
+      - name: Build and test locked GPUI application
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --manifest-path desktop/Cargo.toml --locked
+          cargo build --manifest-path desktop/Cargo.toml --locked
+      - name: Check desktop EXE dependencies
+        run: ./tools/ci/check-runtime.ps1 -Exe desktop/target/debug/neko-desktop.exe
+      - name: Collect unsigned desktop experiment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path out/desktop | Out-Null
+          Copy-Item desktop/target/debug/neko-desktop.exe out/desktop/
+          Copy-Item desktop/assets/icons/PulsoIcon-LICENSE.txt out/desktop/
+          Copy-Item desktop/README.md out/desktop/
+          python tools/ci/desktop_notices.py out/desktop/THIRD-PARTY.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neko-desktop-dev-${{ github.sha }}
+          path: out/desktop/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Probe GPUI synthetic windows
+        id: probe
+        timeout-minutes: 3
+        run: ./tools/ci/desktop-window.ps1 -Exe "$PWD/out/desktop/neko-desktop.exe" -OutDir "$PWD/out/desktop-views"
+      - if: steps.probe.outputs.views == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neko-desktop-views-${{ github.sha }}
+          path: out/desktop-views/*.png
+          if-no-files-found: error
+          retention-days: 14

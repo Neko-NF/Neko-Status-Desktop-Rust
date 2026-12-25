@@ -2,6 +2,8 @@
 
 [回到手册](../README.md) · [上一章　常驻架构](06-architecture.md) · [下一章　上手与排查](08-field-guide.md)
 
+本章保留旧客户端的任务与恢复路径。旧图仅用于语义核对和极限适配。新主窗以[横向桌面规范](../docs/UI-QUALITY.md)和[设计系统](../docs/DESIGN-SYSTEM.md)为准。
+
 用户正要共享屏幕，打开 Neko 只想确认两件事。**现在还允许发图吗？怎样只关掉截图，继续分享设备状态？** 最能说明这套界面取舍的是[撤回前](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/evidence/window/withdraw-screen-focus-light-344.png)和[撤回后](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/evidence/window/withdraw-screen-done-light-344.png)的两张小窗原图。焦点框圈住截图那一行的“撤回”。操作后，同一行写着“关闭”，应用标题仍可单独撤回。底部提醒“已停发新截图，旧图可能仍可见。”
 
 下文以 [Electron 0e9e93d](https://github.com/Neko-NF/Neko-Status-Desktop/tree/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/client) 为参照。链接指向原仓库保存的[实际前端渲染与操作记录](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/visual-review.md)，使用合成设备与回执。图中尺寸为内容区，部分画面来自较早的迭代。它们可以说明阅读顺序和操作结果，无法证明 Windows 系统托盘、真实网络或读屏软件的表现。

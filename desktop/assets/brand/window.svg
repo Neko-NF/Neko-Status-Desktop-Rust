@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 180" width="600" height="216">
+ <defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#C9D9F4"/><stop offset=".8" stop-color="#F9E9DE"/></linearGradient>
+  <linearGradient id="mist"><stop stop-color="white" stop-opacity="0"/><stop offset=".38" stop-color="white"/></linearGradient>
+  <mask id="fade"><path fill="url(#mist)" d="M0 0h500v180H0z"/></mask>
+  <linearGradient id="fur" x1=".1" y1=".15" x2=".7" y2="1"><stop stop-color="#FFF8E7"/><stop offset="1" stop-color="#EBD4B6"/></linearGradient>
+  <linearGradient id="ginger" x2=".75" y2=".9"><stop stop-color="#EEAE63"/><stop offset="1" stop-color="#C5703D"/></linearGradient>
+  <path id="leaf" d="M0 0Q5-16 28-12Q23 1 0 0Z"/>
+  <path id="pine" d="M0 0Q1-19 8-43Q15-29 16 0Z"/>
+  <clipPath id="frame"><rect x="0" y="0" width="500" height="180" rx="14"/></clipPath>
+ </defs>
+ <g clip-path="url(#frame)">
+ <g mask="url(#fade)">
+  <path fill="url(#sky)" d="M0 0h500v180H0z"/>
+  <circle fill="#FFF6E5" opacity=".45" cx="365" cy="54" r="40"/>
+  <circle fill="#FFDA87" cx="365" cy="54" r="29"/>
+  <path fill="#FFF8DE" opacity=".8" d="M38 74q36-8 56-7q27-22 51-3q24-3 45 10ZM384 54q13-3 24-4q10-10 23-2q20-1 26 6Z"/>
+  <path fill="#B8C1D9" d="M0 108Q63 106 136 84C201 63 195 88 268 95C333 98 360 72 392 70S463 88 500 61V170H0Z"/>
+  <path fill="#8F9FC5" d="M0 103Q47 89 129 103T264 109C340 97 307 83 350 84S431 120 500 86V170H0Z"/>
+  <path fill="#697EA5" d="M0 117Q113 86 193 119Q278 147 370 111Q463 80 500 102V170H0Z"/>
+  <g fill="#435B88"><use href="#pine" x="415" y="131"/><use href="#pine" x="432" y="119"/><use href="#pine" x="121" y="143"/><use href="#pine" x="139" y="134"/></g>
+  <path fill="#435A78" d="M0 132Q83 108 187 130Q315 158 500 102V150H0Z"/>
+  <path fill="#7C87A4" d="M165 0h6v134h-6zM449 0h7v136h-7z"/>
+  <path fill="#F2E6C8" d="M158 0h7v134h-7zM444 0h6v136h-6z"/>
+  <path fill="#E0BF92" d="M0 128h500v52H0z"/><path fill="#F4DEB7" d="M0 130h500v28H0z"/>
+  <path fill="#B88461" opacity=".6" d="M67 158L187 130H200L125 158ZM410 128H457L429 158H368ZM0 163H500V166H0Z"/>
+  <g fill="#374D79">
+   <path d="M500 6Q470 37 390 23Q450 43 500 12ZM462 26Q435 39 423 68Q432 44 456 32"/>
+   <use href="#leaf" transform="translate(458 28) rotate(-103) scale(1.6)"/>
+   <use href="#leaf" transform="translate(442 29) rotate(-135)"/>
+   <use href="#leaf" transform="translate(421 29) rotate(-124) scale(1.35)"/>
+   <use href="#leaf" transform="translate(414 28) rotate(180) scale(.9)"/>
+   <use href="#leaf" transform="translate(432 48) rotate(100) scale(1.15)"/>
+   <use href="#leaf" transform="translate(472 25) rotate(68) scale(1.1)"/>
+   <use href="#leaf" transform="translate(489 20) rotate(98) scale(1.6)"/>
+   <use href="#leaf" transform="translate(427 59) rotate(152) scale(.85)"/>
+  </g>
+  <g fill="#677AA4">
+   <use href="#leaf" transform="translate(441 39) rotate(164)"/>
+   <use href="#leaf" transform="translate(448 39) rotate(68)"/>
+   <use href="#leaf" transform="translate(402 26) rotate(-135)"/>
+   <use href="#leaf" transform="translate(489 18) rotate(-80) scale(1.6)"/>
+  </g>
+ </g>
+ <ellipse cx="283" cy="148" rx="123" ry="8" fill="#55382B" opacity=".22"/>
+ <!-- Tucked hind paw, arched back and a striped tail wrapping around the ledge. -->
+ <path fill="url(#fur)" stroke="#AC7658" stroke-width="1.4" d="M203 132Q212 103 252 87C283 67 339 63 364 95Q383 120 366 139C354 151 317 144 294 147L230 148Z"/>
+ <path fill="url(#ginger)" d="M249 90Q275 68 316 72Q282 76 276 105Q270 125 247 116ZM325 73Q369 76 373 117Q351 115 342 103Q339 82 325 73Z"/>
+ <path fill="#AC5C38" d="M265 81Q272 82 272 98Q265 88 257 87ZM282 76Q287 81 285 88L275 78ZM341 78Q354 81 358 89L347 85Z"/>
+ <path fill="#DBB797" d="M295 141Q292 118 320 109Q307 116 309 124Q345 121 354 133C367 148 315 148 295 141Z"/>
+ <g transform="translate(0 -5)">
+ <path fill="none" stroke="#AF7051" stroke-width="22" stroke-linecap="round" d="M356 115C408 119 406 171 365 169"/>
+ <path fill="none" stroke="url(#ginger)" stroke-width="20" stroke-linecap="round" d="M356 115C408 119 406 171 365 169"/>
+ <path fill="#A95338" d="M375 111Q368 114 367 127L374 130Q375 121 383 116ZM390 121Q382 122 379 134L382 140Q391 132 398 134ZM400 143Q389 139 381 147L379 153Q387 151 396 158Z"/>
+ <path fill="#FFF2D8" d="M387 169Q373 182 361 178Q352 173 357 164Q360 159 367 159L375 157Q385 159 387 169Z"/>
+ </g>
+ <!-- Folded forepaws, ears, blaze, muzzle and sleeping eyes. -->
+ <path fill="#FFECD1" stroke="#B58464" stroke-width="1.3" d="M230 126C252 137 280 113 289 132Q296 147 267 148H246Q218 154 230 126Z"/>
+ <path fill="url(#fur)" stroke="#A26848" stroke-width="1.5" d="M188 107Q183 91 189 67Q193 64 212 83Q225 79 241 84Q259 65 264 70Q267 84 260 105C271 128 252 144 227 146Q205 146 191 136Q177 126 188 107Z"/>
+ <path fill="url(#ginger)" d="M188 109Q184 86 190 68Q195 68 212 84Q229 80 241 85Q259 67 263 71Q266 86 259 106Q255 117 243 118Q223 110 222 99Q216 116 200 117Z"/>
+ <path fill="#E9907A" d="M191 98Q189 86 192 75L205 89ZM246 91L260 76L257 101Z"/>
+ <path fill="#B56742" d="M209 85Q213 84 216 84L215 95ZM222 83L230 83L225 96ZM234 84L242 86L234 96Z"/>
+ <path fill="#FFF5E1" d="M202 130Q204 117 220 119Q240 115 240 132Q214 149 202 130Z"/>
+ <g fill="none" stroke="#553729" stroke-linecap="round">
+  <path stroke-width="2.4" d="M195 112Q201 119 211 116M233 116Q242 121 250 114"/>
+  <path stroke-width="1.35" d="M221 125Q221 131 216 130M221 126Q223 131 226 130"/>
+  <path stroke-width="1" d="M199 123L178 120M199 127L177 131M243 125L267 123M243 129L264 134"/>
+ </g>
+ <path fill="#B56C60" d="M217 122Q221 120 225 122L221 126Z"/>
+ <path fill="#FFF1D9" stroke="#B58464" stroke-width="1.25" d="M202 138Q189 129 180 137Q168 151 187 151Q210 154 202 138ZM243 140Q248 130 267 135Q279 146 265 151H244Q237 149 243 140Z"/>
+ <path fill="none" stroke="#C19978" stroke-width="1.4" stroke-linecap="round" d="M181 149Q180 146 183 143M187 151Q185 147 189 144M246 149Q246 145 249 143M253 150Q252 146 255 143"/>
+ </g>
+</svg>
