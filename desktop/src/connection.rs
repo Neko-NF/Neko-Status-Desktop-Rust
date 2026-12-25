@@ -188,7 +188,7 @@ impl Desktop {
                 && let Step::Site { address, check, .. } = &mut s.connect.stage
                 && address == field
             {
-                *check = probe::Check::default();
+                *check = probe::Check::for_address(&field.read(cx).value());
                 s.connect.error = None;
                 cx.notify();
             }
@@ -341,12 +341,17 @@ impl Desktop {
             KeyMethod | LoginMethod | EditSite
                 if state == State::Local && ready && !self.storage_unavailable() =>
             {
+                if matches!(id, KeyMethod | LoginMethod)
+                    && let Step::Site { address, login, .. } = &mut self.connect.stage
+                {
+                    *login = id == LoginMethod;
+                    address.update(cx, |v, cx| v.focus(w, cx));
+                    cx.notify();
+                    return;
+                }
                 let (login, value) = match (&self.connect.stage, id) {
                     (Step::Account { site, .. }, EditSite) => (true, site.clone()),
                     (Step::Secret { site, user, .. }, EditSite) => (user.is_some(), site.clone()),
-                    (Step::Site { address, .. }, KeyMethod | LoginMethod) => {
-                        (id == LoginMethod, address.read(cx).value().to_string())
-                    }
                     (Step::Closed, KeyMethod | LoginMethod) => (
                         id == LoginMethod,
                         if preview {
@@ -357,6 +362,7 @@ impl Desktop {
                     ),
                     _ => return,
                 };
+                let check = probe::Check::for_address(&value);
                 let address = field("https://", false, value, w, cx);
                 self.next_on_enter(&address, Continue, w, cx);
                 address.update(cx, |v, cx| v.focus(w, cx));
@@ -364,7 +370,7 @@ impl Desktop {
                 self.connect.stage = Step::Site {
                     address,
                     login,
-                    check: Default::default(),
+                    check,
                 };
                 self.watch_form(cx);
                 cx.notify();
@@ -727,7 +733,11 @@ impl Desktop {
                     } else {
                         note("请先选择设备状态，确认后才会开始。")
                     })
-                    .when(self.tray,|e|e.child(note("关闭窗口后继续上报，托盘可随时暂停。")))
+                    .when(!preview, |e| e.child(note(if self.tray {
+                        "关闭窗口后继续上报，可从托盘暂停。主动退出时会尝试通知服务器。"
+                    } else {
+                        "主动退出时会尝试通知服务器。"
+                    })))
                     .child(actions().child(button(CancelDevice, "取消")).child(
                         if *base && since.is_none() && !needs_review {
                             button(StartShare, action).into_any_element()

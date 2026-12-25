@@ -3,15 +3,56 @@ use crate::{
     desktop_guard,
     protocol::{self, Error},
 };
+use sha2::{Digest, Sha256};
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
+
+// The window and the address field are disposable. Keep only anonymous
+// Retry-After deadlines across edits, method changes and tray reopenings.
+struct Delay {
+    site: [u8; 32],
+    until: Instant,
+    reason: Error,
+}
+
+static DELAYS: Mutex<Vec<Delay>> = Mutex::new(Vec::new());
+
+fn cooldown(origin: &str, response: Option<Error>, now: Instant) -> Option<(Instant, Error)> {
+    let site: [u8; 32] = Sha256::digest(origin.as_bytes()).into();
+    let mut delays = DELAYS.lock().unwrap_or_else(|e| e.into_inner());
+    delays.retain(|d| d.until > now);
+    if let Some(reason @ (Error::Limited(s) | Error::Unavailable(s))) = response
+        && s > 0
+    {
+        let until = now + Duration::from_secs(s.min(86_400));
+        if let Some(entry) = delays.iter_mut().find(|d| d.site == site) {
+            if entry.until < until {
+                *entry = Delay {
+                    site,
+                    until,
+                    reason,
+                };
+            }
+        } else {
+            delays.push(Delay {
+                site,
+                until,
+                reason,
+            });
+        }
+    }
+    delays
+        .iter()
+        .find(|d| d.site == site)
+        .map(|d| (d.until, d.reason))
+}
 
 struct Pending {
     stop: Arc<AtomicBool>,
@@ -33,6 +74,25 @@ pub(super) struct Check {
 }
 
 impl Check {
+    pub(super) fn for_address(address: &str) -> Self {
+        let mut check = Self::default();
+        if let Some(origin) = protocol::origin(address) {
+            check.restore(&origin);
+        }
+        check
+    }
+
+    fn restore(&mut self, origin: &str) -> bool {
+        let now = Instant::now();
+        let Some((until, reason)) = cooldown(origin, None, now) else {
+            return false;
+        };
+        self.result = Some(Err(reason));
+        self.retry = Some(until);
+        self.advance(now);
+        true
+    }
+
     pub(super) fn active(&self) -> bool {
         self.pending.is_some()
     }
@@ -42,7 +102,7 @@ impl Check {
     }
 
     pub(super) fn begin(&mut self, origin: String, epoch: u64) {
-        if self.active() || self.waiting() {
+        if self.active() || self.waiting() || self.restore(&origin) {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -58,6 +118,7 @@ impl Check {
             .spawn(move || {
                 let start = Instant::now();
                 let answer = protocol::health(&origin, &signal).map(|()| start.elapsed());
+                cooldown(&origin, answer.err(), Instant::now());
                 let _ = tx.send(answer);
             });
         if worker.is_ok() {
@@ -150,6 +211,21 @@ mod tests {
         drop(check);
         assert!(stop.load(Ordering::Acquire));
         assert!(tx.send(Ok(Duration::from_millis(5))).is_err());
+    }
+
+    #[test]
+    fn changing_methods_editing_or_reopening_cannot_skip_a_server_delay() {
+        let now = Instant::now();
+        let site = "https://limited.example";
+        assert!(cooldown(site, Some(Error::Limited(47)), now).is_some());
+        cooldown(site, Some(Error::Unavailable(3)), now);
+        let mut check = Check::for_address("https://Limited.example:443/");
+        assert!(check.waiting());
+        assert!(matches!(check.result, Some(Err(Error::Limited(47)))));
+        check.begin(site.to_owned(), 0);
+        assert!(!check.active());
+        assert!(!Check::for_address("https://elsewhere.example").waiting());
+        assert!(cooldown(site, None, now + Duration::from_secs(47)).is_none());
     }
 
     #[test]
