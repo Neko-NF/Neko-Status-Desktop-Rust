@@ -8,6 +8,8 @@ mod native;
 pub(crate) mod program;
 pub(crate) use attachment::{AppMode, Attachment, Inclusion, Scope, Withdrawal, collect};
 pub(crate) use mosaic::Protected;
+#[cfg(all(windows, not(test)))]
+pub(crate) use native::picker::point;
 pub mod preview;
 
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};

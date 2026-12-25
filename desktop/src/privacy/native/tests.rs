@@ -873,6 +873,35 @@ fn picker_only_returns_distinct_valid_basename_rules() {
 }
 
 #[test]
+fn a_pointed_window_only_queries_its_original_executable() {
+    let source = Fixture::default();
+    let expected = source.window.get();
+    let owner = |hwnd| {
+        assert_eq!(hwnd, expected.hwnd);
+        Some(source.window.get())
+    };
+    assert!(picker::selected(&source, expected, owner, || false).is_none());
+    source.window.set(super::Focus { tid: 4, ..expected });
+    assert!(picker::selected(&source, expected, owner, || true).is_none());
+    assert!(source.events.borrow().is_empty());
+
+    source.window.set(expected);
+    let name = picker::selected(&source, expected, owner, || true).unwrap();
+    assert_eq!(&*name, "Editor.exe");
+    assert_eq!(&*source.events.borrow(), &[Open, Path]);
+
+    source.events.borrow_mut().clear();
+    source
+        .path
+        .set(r"C:\Windows\System32\ApplicationFrameHost.exe");
+    assert!(picker::selected(&source, expected, owner, || true).is_none());
+    source.events.borrow_mut().clear();
+    let revoked = || source.seen(Open) == 0;
+    assert!(picker::selected(&source, expected, owner, revoked).is_none());
+    assert_eq!(&*source.events.borrow(), &[Open]);
+}
+
+#[test]
 fn picker_rechecks_the_owner_and_never_releases_a_cancelled_partial_list() {
     for step in [Open, Path] {
         let source = Fixture::default();

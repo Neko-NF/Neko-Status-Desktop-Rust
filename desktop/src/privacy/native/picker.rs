@@ -5,11 +5,31 @@ use crate::privacy::{PickerError, RunningApps};
 use zeroize::Zeroizing;
 
 #[cfg(all(windows, not(test)))]
+pub(crate) mod point;
+#[cfg(all(windows, not(test)))]
 mod windows;
 #[cfg(all(windows, not(test)))]
 pub(in crate::privacy) use windows::list;
 
 const MAX_APPS: usize = 64;
+
+pub(super) fn selected(
+    source: &impl Source,
+    expected: Focus,
+    owner: impl Fn(isize) -> Option<Focus>,
+    current: impl Fn() -> bool,
+) -> Option<Zeroizing<String>> {
+    let mut result = names(
+        source,
+        &[expected.hwnd],
+        false,
+        |hwnd| owner(hwnd).filter(|focus| *focus == expected),
+        current,
+    )
+    .ok()?;
+    let name = Zeroizing::new(result.names.pop()?);
+    (!super::hosted(&name)).then_some(name)
+}
 
 pub(super) fn names(
     source: &impl Source,

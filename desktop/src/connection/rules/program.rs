@@ -10,11 +10,9 @@ use std::{
     },
     time::SystemTime,
 };
-use zeroize::Zeroizing;
 
 const UNAVAILABLE: &str = "无法选择程序。请重试，或手动填写程序文件名。";
 const TIMEOUT: Duration = Duration::from_secs(120);
-type Picked = Result<Option<Zeroizing<String>>, &'static str>;
 
 pub(super) fn supported(preview: bool) -> bool {
     cfg!(all(windows, not(test)))
@@ -169,27 +167,7 @@ impl Desktop {
             return true;
         }
         if let Some(editor) = &mut self.connect.editor {
-            editor.picker = None;
-            editor.save_delay = Some(Instant::now());
-            editor.warning = match result {
-                Ok(Some(mut name)) => {
-                    let key = privacy::exclusion_key(&name);
-                    let result = edit(&mut editor.names, std::mem::take(&mut *name), true);
-                    if result.is_ok() {
-                        editor.retain_originals();
-                    }
-                    // Re-adding a saved row restores its original page.
-                    let row = editor
-                        .rows()
-                        .position(|n| editor.names.contains(n) && privacy::exclusion_key(n) == key);
-                    if let Some(row) = row {
-                        editor.page = row / PAGE;
-                    }
-                    result.err()
-                }
-                Ok(None) => None,
-                Err(message) => Some(message),
-            };
+            editor.finish_pick(result);
             self.keys[PickProgram as usize].focus(w, cx);
         }
         cx.notify();

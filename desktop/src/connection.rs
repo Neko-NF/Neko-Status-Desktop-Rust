@@ -323,7 +323,7 @@ impl Desktop {
                             s.poll_servers(w, cx);
                             return s.connect.servers_open();
                         }
-                        if s.poll_program(w, cx) {
+                        if s.poll_program(w, cx) || s.poll_target(w, cx) {
                             return s.connect.busy();
                         }
                         if s.connect.poll() {

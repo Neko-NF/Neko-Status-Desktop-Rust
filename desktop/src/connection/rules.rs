@@ -2,9 +2,13 @@
 //! not write anything until the user starts a grant with optional content.
 mod picker;
 mod program;
+mod target;
 use super::*;
 use crate::preferences::Profile;
 use picker::Picker;
+use zeroize::Zeroizing;
+
+type Picked = Result<Option<Zeroizing<String>>, &'static str>;
 
 const PAGE: usize = 6;
 
@@ -40,6 +44,30 @@ impl Editor {
             }
         }
         self.names.append(&mut remaining);
+    }
+
+    fn finish_pick(&mut self, result: Picked) {
+        self.picker = None;
+        self.save_delay = Some(Instant::now());
+        self.warning = match result {
+            Ok(Some(mut name)) => {
+                let key = privacy::exclusion_key(&name);
+                let result = edit(&mut self.names, std::mem::take(&mut *name), true);
+                if result.is_ok() {
+                    self.retain_originals();
+                }
+                // Re-adding a saved row restores its original page.
+                let row = self
+                    .rows()
+                    .position(|n| self.names.contains(n) && privacy::exclusion_key(n) == key);
+                if let Some(row) = row {
+                    self.page = row / PAGE;
+                }
+                result.err()
+            }
+            Ok(None) => None,
+            Err(message) => Some(message),
+        };
     }
 
     fn last_page(&self) -> usize {
@@ -337,6 +365,9 @@ impl Desktop {
         let Some(editor) = &self.connect.editor else {
             return panel;
         };
+        let panel = panel
+            .capture_any_mouse_up(cx.listener(Self::finish_target))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_target));
         if let Some(picker) = &editor.picker {
             return self.picker_panel(panel, picker, &editor.handles, cx);
         }
@@ -388,6 +419,9 @@ impl Desktop {
                     })
                     .when(!self.host.borrow().preview() || flag("--demo"), |e| {
                         e.child(button(PickApps, "从窗口选择"))
+                    })
+                    .when(program::supported(self.host.borrow().preview()), |e| {
+                        e.child(self.target_handle(cx))
                     }),
             )
             .when_some(editor.warning, |e, s| e.child(text(s, 14., p.danger)))

@@ -85,6 +85,7 @@ impl Selection {
 
 pub(super) enum Picker {
     Program(program::Program),
+    Target(target::Drag),
     Loading(Pending),
     Ready(Selection),
     Failed(&'static str),
@@ -163,7 +164,10 @@ impl Desktop {
             return;
         };
         let program_open = matches!(editor.picker, Some(Picker::Program(_)));
-        if (program_open && id != CancelPicker) || (id == PickProgram && editor.picker.is_some()) {
+        let targeting = matches!(editor.picker, Some(Picker::Target(_)));
+        if ((program_open || targeting) && id != CancelPicker)
+            || (id == PickProgram && editor.picker.is_some())
+        {
             return;
         }
         let mut focus = CancelPicker;
@@ -258,10 +262,10 @@ impl Desktop {
                 .a11y_disabled(false)
         };
         let cancel = button(CancelPicker, "返回名单");
-        let title = if matches!(picker, Picker::Program(_)) {
-            "选择程序"
-        } else {
-            "选择要保护的窗口"
+        let title = match picker {
+            Picker::Program(_) => "选择程序",
+            Picker::Target(_) => "点选屏幕窗口",
+            _ => "选择要保护的窗口",
         };
         let panel = panel.child(
             row()
@@ -270,6 +274,12 @@ impl Desktop {
                 .child(bold(title, 17., p.text)),
         );
         let data = match picker {
+            Picker::Target(drag) => {
+                return panel
+                    .cursor(CursorStyle::Crosshair)
+                    .child(text(drag.prompt(), 14., p.quiet))
+                    .child(row().child(cancel));
+            }
             Picker::Program(_) => {
                 return panel
                     .child(text("请在弹出的窗口中选择一个 .exe 程序。", 14., p.quiet))
