@@ -124,6 +124,11 @@ enum Intent {
     Timed60,
     UntilStop,
     KeyMethod,
+    RegisterMethod,
+    SubmitRegistration,
+    LoginExisting,
+    ChooseName,
+    RetryPair,
     LoginMethod,
     TestServer,
     Continue,
@@ -536,9 +541,10 @@ impl Desktop {
                 return self.rule_action(id, w, cx);
             }
             ReviewShare | AllowBase | AllowApp | AllowTitle | AllowScreen | StartShare
-            | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod | TestServer
-            | Continue | Verify | AcceptDevice | CancelDevice | ForgetDevice | RemoveDevice
-            | EditSite => {
+            | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod
+            | RegisterMethod | SubmitRegistration | LoginExisting | ChooseName | RetryPair
+            | TestServer | Continue | Verify | AcceptDevice | CancelDevice | ForgetDevice
+            | RemoveDevice | EditSite => {
                 return self.connection_action(id, w, cx);
             }
             Editor | Notes | Untitled | UnknownApp => {
@@ -722,6 +728,9 @@ impl Desktop {
                 | Apply
                 | Continue
                 | Verify
+                | SubmitRegistration
+                | LoginExisting
+                | RetryPair
                 | AcceptDevice
                 | ReviewShare
                 | StartShare
@@ -1100,6 +1109,7 @@ impl Render for Desktop {
                                 self.page as usize
                                     // Reopen at the live controls on start, or the
                                     // stopped state even when reading older reports.
+                                    + 16 * self.connect.scroll_step()
                                     + 8 * usize::from(self.page == Page::Privacy && report.active)
                                     + 4 * usize::from(
                                         self.transfer.busy() || self.connect.editing(),

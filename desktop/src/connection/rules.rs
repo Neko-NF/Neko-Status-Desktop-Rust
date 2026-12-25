@@ -114,7 +114,7 @@ impl Desktop {
                     .clone(),
                 warning: None,
             });
-            self.watch_form(cx);
+            self.watch_form(w, cx);
             cx.notify();
             return;
         }

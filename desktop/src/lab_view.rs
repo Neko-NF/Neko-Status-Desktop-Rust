@@ -29,7 +29,7 @@ impl Desktop {
             cx.notify();
         }
         if self.connect.busy() {
-            self.connect = Default::default();
+            self.connect.abandon();
             cx.notify();
         }
         if self.pending() {

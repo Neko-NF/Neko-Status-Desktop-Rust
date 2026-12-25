@@ -100,7 +100,6 @@ impl Fixture {
         format!("http://{}", self.0.local_addr().unwrap())
     }
 
-    #[cfg(windows)]
     pub(crate) fn idle(&self) -> bool {
         self.0
             .accept()
@@ -409,6 +408,11 @@ fn ambiguous_registration_never_logs_in_or_retries() {
         r#"{"success":true,"token":"token","user":{"id":7,"username":"Fixture"}}"#;
     for (status, body, expected) in [
         (409, duplicate, Ok(Registration::NameTaken)),
+        (
+            409,
+            r#"{"success":false,"message":"该用户名已被注册","code":"OTHER"}"#,
+            Err(Error::Unconfirmed),
+        ),
         (409, without_refresh, Err(Error::Unconfirmed)),
         (
             409,
@@ -424,6 +428,21 @@ fn ambiguous_registration_never_logs_in_or_retries() {
             Err(Error::Unconfirmed),
         ),
         (429, "", Err(Error::Limited(60))),
+        (
+            429,
+            r#"{"success":false,"message":"尝试次数过多，请898秒后再试"}"#,
+            Err(Error::Limited(898)),
+        ),
+        (
+            429,
+            r#"{"success":true,"message":"尝试次数过多，请898秒后再试"}"#,
+            Err(Error::Limited(60)),
+        ),
+        (
+            429,
+            r#"{"success":false,"message":"请898秒后再试"}"#,
+            Err(Error::Limited(60)),
+        ),
         (500, "", Err(Error::Unavailable(0))),
     ] {
         let fixture = Fixture::new();
@@ -481,6 +500,24 @@ fn login_allows_old_avatars_and_preserves_both_size_checks() {
         assert_eq!(worker.join().unwrap(), Err(Error::Unconfirmed));
         assert!(fixture.0.accept().is_err());
     }
+}
+
+#[test]
+fn login_never_provisions_a_different_account() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let worker = thread::spawn(move || pair(&target, account(), &AtomicBool::new(false)));
+    let (login, _) = fixture.receive("POST /api/auth/login", None);
+    answer(
+        login,
+        200,
+        "",
+        r#"{"success":true,"token":"access","refreshToken":"refresh","user":{"id":7,"username":"Other"}}"#,
+    );
+    let (logout, _) = fixture.receive("POST /api/auth/logout", None);
+    answer(logout, 200, "", r#"{"success":true}"#);
+    assert_eq!(worker.join().unwrap(), Err(Error::Unconfirmed));
+    assert!(fixture.idle());
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Worker-only protocol. Return device keys only to the host's short-lived
 //! candidate. No raw reply, URL, transport error or identity goes to the UI.
+mod cooldown;
 mod identity;
 mod transport;
 
@@ -10,6 +11,14 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use transport::{Reply, Request};
 use zeroize::Zeroize;
+
+pub(crate) use cooldown::Cooldown;
+pub(crate) static REGISTRATION: Cooldown = Cooldown::new();
+pub(crate) fn pairing_delay(account: bool) -> &'static Cooldown {
+    static KEY: Cooldown = Cooldown::new();
+    static ACCOUNT: Cooldown = Cooldown::new();
+    if account { &ACCOUNT } else { &KEY }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -200,25 +209,28 @@ pub fn register(
     if !valid_registration_name(username) || !valid_registration_password(password) {
         return Err(Error::Invalid);
     }
-    let reply =
-        match (Request::Register { username, password }).dispatch(target, stop, &on_dispatch) {
-            Err(Error::Conflict) => return Ok(Registration::NameTaken),
-            result => result?,
-        };
-    let created = session_access(&reply).is_some()
-        && reply
-            .user
-            .as_ref()
-            .and_then(|user| user.username.as_deref())
-            == Some(username);
-    let revoked = logout(&reply, target, stop, on_dispatch);
-    if !created {
-        Err(Error::Unconfirmed)
-    } else if revoked {
-        Ok(Registration::Created)
-    } else {
-        Ok(Registration::LogoutUnconfirmed)
-    }
+    transport::check_origin(target)?;
+    REGISTRATION.run(target, || {
+        let reply =
+            match (Request::Register { username, password }).dispatch(target, stop, &on_dispatch) {
+                Err(Error::Conflict) => return Ok(Registration::NameTaken),
+                result => result?,
+            };
+        let created = session_access(&reply).is_some()
+            && reply
+                .user
+                .as_ref()
+                .and_then(|user| user.username.as_deref())
+                == Some(username);
+        let revoked = logout(&reply, target, stop, on_dispatch);
+        if !created {
+            Err(Error::Unconfirmed)
+        } else if revoked {
+            Ok(Registration::Created)
+        } else {
+            Ok(Registration::LogoutUnconfirmed)
+        }
+    })
 }
 
 fn exchange(
@@ -230,10 +242,17 @@ fn exchange(
     foreground: impl Fn() -> bool,
 ) -> Result<String, Error> {
     let login = Request::Login { username, password }.dispatch(target, stop, &foreground)?;
-    username.zeroize();
     password.zeroize();
+    let consistent = login
+        .user
+        .as_ref()
+        .and_then(|v| v.username.as_deref())
+        .is_none_or(|returned| returned.eq_ignore_ascii_case(username));
+    username.zeroize();
     let mut result = (|| {
-        let access = session_access(&login).ok_or(Error::Rejected)?;
+        let access = session_access(&login)
+            .filter(|_| consistent)
+            .ok_or(Error::Unconfirmed)?;
         let device = Request::DeviceKey { access, identity }.dispatch(target, stop, &foreground)?;
         if conflict(&device) {
             return Err(Error::Conflict);
@@ -245,7 +264,7 @@ fn exchange(
             .as_str()
             .filter(|s| valid_key(s))
             .map(str::to_owned)
-            .ok_or(Error::Rejected)
+            .ok_or(Error::Unconfirmed)
     })();
     // Even a failed exchange can leave a valid login. Never start another
     // request after cancellation. A failed logout can't confirm or undo a key.
@@ -269,7 +288,8 @@ pub fn pair(
 ) -> Result<String, Error> {
     active(stop)?;
     transport::check_origin(target)?;
-    match &mut credentials {
+    let cooldown = pairing_delay(matches!(&credentials, Credentials::Account { .. }));
+    cooldown.run(target, || match &mut credentials {
         Credentials::Key(key) if valid_key(key) => {
             validate(target, key, stop, foreground)?;
             Ok(std::mem::take(key))
@@ -287,7 +307,7 @@ pub fn pair(
             )
         }
         _ => Err(Error::Invalid),
-    }
+    })
 }
 
 /// Run before every collection. Accept only an explicitly matched or unbound

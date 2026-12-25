@@ -303,39 +303,8 @@ fn retry_after(value: &str, now: SystemTime) -> Option<u64> {
     (seconds > 0).then_some(seconds.min(86_400))
 }
 
-async fn read(
-    mut response: reqwest::Response,
-    url: &Url,
-    kind: ResponseKind,
-) -> Result<Reply, Error> {
-    let status = response.status().as_u16();
-    if response.url() != url || (300..400).contains(&status) {
-        return Err(Error::Unconfirmed);
-    }
-    if matches!(status, 401 | 403) {
-        return Err(Error::Rejected);
-    }
+async fn read_json(mut response: reqwest::Response, limit: usize) -> Result<Reply, Error> {
     let headers = response.headers();
-    if status == 429 || (500..600).contains(&status) {
-        let wait = headers
-            .get(RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| retry_after(v, SystemTime::now()));
-        return Err(if status == 429 {
-            Error::Limited(wait.unwrap_or(60))
-        } else {
-            Error::Unavailable(wait.unwrap_or(0))
-        });
-    }
-    let duplicate = kind == ResponseKind::Register && status == 409;
-    if kind != ResponseKind::Standard && status != 200 && !duplicate {
-        return Err(Error::Unconfirmed);
-    }
-    let limit = if matches!(kind, ResponseKind::Login | ResponseKind::Register) && status == 200 {
-        MAX_SESSION_REPLY
-    } else {
-        MAX_REPLY
-    };
     let media = headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -373,22 +342,77 @@ async fn read(
     if declared.is_some_and(|n| n != bytes.len()) {
         return Err(Error::Unconfirmed);
     }
-    let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| Error::Unconfirmed)?;
+    serde_json::from_slice(&bytes).map_err(|_| Error::Unconfirmed)
+}
+
+// The pinned login and signup routes return the remaining delay in a
+// specific localized envelope without a Retry-After header. Never display
+// remote text, and never infer a deadline from unrelated numbers.
+fn auth_delay(reply: &Reply) -> Option<u64> {
+    if reply["success"] != false || reply.as_object()?.len() != 2 {
+        return None;
+    }
+    let seconds = reply["message"]
+        .as_str()?
+        .strip_prefix("尝试次数过多，请")?
+        .strip_suffix("秒后再试")?;
+    if !seconds.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    seconds
+        .parse::<u64>()
+        .ok()
+        .filter(|n| (1..=900).contains(n))
+}
+
+async fn read(response: reqwest::Response, url: &Url, kind: ResponseKind) -> Result<Reply, Error> {
+    let status = response.status().as_u16();
+    if response.url() != url || (300..400).contains(&status) {
+        return Err(Error::Unconfirmed);
+    }
+    if matches!(status, 401 | 403) {
+        return Err(Error::Rejected);
+    }
+    let headers = response.headers();
+    if status == 429 || (500..600).contains(&status) {
+        let wait = headers
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| retry_after(v, SystemTime::now()));
+        if status == 429
+            && wait.is_none()
+            && matches!(kind, ResponseKind::Login | ResponseKind::Register)
+        {
+            let delay = timeout(Duration::from_millis(500), read_json(response, 4096))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .as_ref()
+                .and_then(auth_delay);
+            return Err(Error::Limited(delay.unwrap_or(60)));
+        }
+        return Err(if status == 429 {
+            Error::Limited(wait.unwrap_or(60))
+        } else {
+            Error::Unavailable(wait.unwrap_or(0))
+        });
+    }
+    let duplicate = kind == ResponseKind::Register && status == 409;
+    if kind != ResponseKind::Standard && status != 200 && !duplicate {
+        return Err(Error::Unconfirmed);
+    }
+    let limit = if matches!(kind, ResponseKind::Login | ResponseKind::Register) && status == 200 {
+        MAX_SESSION_REPLY
+    } else {
+        MAX_REPLY
+    };
+    let reply = read_json(response, limit).await?;
     // This route has no machine-readable name conflict code. Only its
     // specific negative envelope establishes an existing account.
     if duplicate
         && reply["success"] == false
         && reply["message"] == "该用户名已被注册"
-        && [
-            "accepted",
-            "ok",
-            "user",
-            "token",
-            "accessToken",
-            "refreshToken",
-        ]
-        .iter()
-        .all(|key| reply.get(key).is_none())
+        && reply.as_object().is_some_and(|fields| fields.len() == 2)
     {
         return Err(Error::Conflict);
     }

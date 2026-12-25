@@ -9,8 +9,8 @@
 |编号|用户任务|旧版行为与定位|实现状态|当前实现、差距和证据|完成条件与下一步|
 |---|---|---|---|---|---|
 |01|P0 看本机 CPU、内存、供电、趋势|M system-utils.js:746、main.js:1287，V platform.ts、shared/model.ts，v2 5 秒 60 点，缺测留空|IMPLEMENTED|src/monitor.rs、src/win/sensors.rs、R resident、chart，Windows 真硬件未验 · A|离线、睡眠、首样本、未知/无电池不能假装 0 或 100%|
-|02|P0 选择服务器和测试连接|P auth:858、config，M api-service.js:258 任何 HTTP 包括错误都称在线，回退 POST report|PARTIAL|R connection/probe、protocol/transport 有可取消的只读就绪检查，支持改址与限流。缺多来源管理与配对后复测 · F|分清 HTTPS 来源、连通、服务兼容、凭据有效。无凭据探针不得写报告。切服清草稿和旧来源状态|
-|03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R protocol::exchange、device、vault 只做临时登录换钥与尽力注销，缺注册、持续账号和大头像兼容 · B|保留真实登录与注册路径。注册、离线身份、续期与设备密钥分权，撤销后清本机，网络故障不得误注销或切成假账号|
+|02|P0 选择服务器和测试连接|P auth:858、config，M api-service.js:258 任何 HTTP 包括错误都称在线，回退 POST report|PARTIAL|R connection/probe、protocol/transport 提供无凭据就绪检查、取消、改址、限流与配对失败重填。缺多来源管理和配对后复测 · F、H|分清 HTTPS 来源、连通、服务兼容、凭据有效。无凭据探针不得写报告。切服清草稿和旧来源状态|
+|03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R connection/registration、protocol、device、vault 有独立注册、临时登录换钥、注销确认或提示和有界大头像兼容。缺持续账号、刷新与离线恢复 · B、H|保留真实登录与注册路径。注册、离线身份、续期与设备密钥分权，撤销后清本机，网络故障不得误注销或切成假账号|
 |04|P1 编辑头像资料与修改密码|P auth:562–849 和 M ipc/auth.ipc.js:308，含头像裁剪、验证旧口令|MISSING|未见普通模式实现|在账号管理验证授权、头像与修改密码，使用同源页面时核实目标、退出和返回|
 |05|P0 设备密钥、换钥、绑定冲突|P auth:300、config，M api-service.js:495，V protocol:112，M 与 V 通过指纹检查，v1 不同入口的指纹不一致|PARTIAL|R protocol、device、vault、conflict 验证与配对。手输未绑定密钥不会远端绑定，见 05b · B|不自动接管。校验相符/明确未绑定，记住设备需另选，换机风险先告知，换服不复用|
 |05b|P0 手输空绑定密钥的首次远端绑定|S device/validate 与 v2/status/report:129–163，携带非空指纹可能触发重绑|MISSING|手输只完成本机配对。账号换钥走 auth/device-key|与另一设备竞争时不能覆盖历史或新绑定，成功后独立回读|
@@ -61,4 +61,5 @@
 - D　[首版导入](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/6)、[定时主题与任意间隔](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/12)及 Linux X11 软件 Vulkan 原生窗口，1120×720 和 344×401，合成示例预览、撤回与键盘。独立临时目录实操起止相同被拒、20:14–07:00 与 45 秒回车保存，Ctrl+T 切换后重启恢复，损坏文件未改写。真实旧路径、定时跨日和 Windows 仍待验。
 - E　[最近构建与测量](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/11)。开发 ZIP 与 CI 只证明对应工件范围，安装包、独立复验及放行另验。
 - F　[上报与连接](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/13)。Linux 原生 GPUI、X11 和软件 Vulkan 操作浅色/深色配对、概览直达、逐项停发与窄窗，身份和采集合成。授权原服务在临时空库实测就绪、登录换钥、注销、六次验证与上报、退出，第四轮和第五轮同名导致旧图仍在，第六轮只留程序名。见 [隔离步骤](../desktop/README.md#隔离服务回归仅开发)。Windows 真实桌面、凭据及设备仍待验。
-- G　f74317f。Linux X11 原生 GPUI，在临时目录设为每次询问，重启、Ctrl+W、Alt+F4、取消、最小化、复原、退出，浅深色 1120×720 和 344×401。旧版三种关闭方式含取消和回退用临时文件验证。独立注册表模块在隔离 Wine 中仅测临时键。实际登录、系统禁用及无托盘恢复见 [平台验收](../handbook/05-platform.md#登录启动和注册表)。
+- G　[关闭和启动](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/14)。Linux X11 原生 GPUI，在临时目录设为每次询问，重启、Ctrl+W、Alt+F4、取消、最小化、复原、退出，浅深色 1120×720 和 344×401。旧版三种关闭方式含取消和回退用临时文件验证。独立注册表模块在隔离 Wine 中仅测临时键。实际登录、系统禁用及无托盘恢复见 [平台验收](../handbook/05-platform.md#登录启动和注册表)。
+- H　Linux GPUI 明暗实测注册表单、回车、纠错和窄窗取消，不在演示中提交。另用[全新隔离服务](../desktop/README.md#隔离服务回归仅开发)实测创建一人、临时注销、另行换钥、验证和重名 409。两次刷新会话已撤销，无状态或退出事件。大头像、歧义回复和限流用本机回环夹具验证。待 Windows 实机复核注册、失焦、恢复和输入法。
