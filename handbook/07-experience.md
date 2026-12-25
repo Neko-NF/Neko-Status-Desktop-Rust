@@ -30,6 +30,9 @@
 | [重连后的第一次确认](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/evidence/window/reconnect-safely-light-360.png) | 上方仍允许保护图，底部这一笔写“截图重连跳过”。用户可以同时看懂当前选择与实际发送内容 |
 | [状态已确认，图像报错](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/evidence/window/image-error-dark-1040.png) | 记录分别列出发送时间和收到状态确认的时间，图片一栏写“保护图可能已保留”。避免承诺旧图已删除 |
 | 已到截止时间，后台还未答复 | 先显示“停发尚未确认，请手动暂停”。收到停发状态后再改成“分享已按时停止” |
+| [服务要求等待](https://github.com/Neko-NF/Neko-Status-Desktop/blob/6bfd67c82d3629b7d83fe64d16fef0ff2aac8290/client/web/status.ts#L69-L94) | 429 和带等待时间的 503 都可能延后下一次发送。前者可能已被拒绝，后者仍可能送达。跨天要显示“明天”或日期。若授权先到期，只提示届时停止 |
+
+例如，今天 21:04:44 发出报告，服务返回 503 并要求等待 86,400 秒。如果只写“21:04:44 再试”，用户会以为应用卡住了。用单调时钟安排等待，再根据本机日历显示重试时间。暂停后重新授权也不能跳过该源站的等待期限。
 
 [状态文案](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/client/web/status.ts#L61-L125)按当前证据选词。[范围页](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/client/web/consent.ts#L87-L112)把风险写在选择旁。标题可能带出文档名，主屏 16 × 10 色块仍可能暴露配色与布局，排除名单只看前台应用，旁边的窗口仍可能入图。用户可以先在[合成桌面](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/evidence/window/trial-example-light.png)试算。
 
