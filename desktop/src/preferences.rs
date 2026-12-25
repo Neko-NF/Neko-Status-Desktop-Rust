@@ -124,6 +124,15 @@ fn directory() -> Option<PathBuf> {
 }
 
 impl Preferences {
+    pub fn select_accent(&mut self, next: Accent) {
+        if matches!(next, Accent::Custom(_)) {
+            self.swatch = None;
+        } else if let Accent::Custom(seed) = self.accent {
+            self.swatch.get_or_insert(seed);
+        }
+        self.accent = next;
+    }
+
     pub fn color_input(&self) -> String {
         let seed = self.swatch.or(match self.accent {
             Accent::Custom(rgb) => Some(rgb),
@@ -233,6 +242,26 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_presets_preserves_the_last_custom_or_imported_swatch() {
+        let mut prefs = Preferences {
+            accent: Accent::Custom(0x102030),
+            swatch: Some(0xaabbcc),
+            ..Preferences::default()
+        };
+        prefs.select_accent(Accent::System);
+        let mut prefs = Preferences::parse(&prefs.encode().unwrap()).unwrap();
+        assert_eq!(prefs.color_input(), "#AABBCC");
+        prefs.select_accent(Accent::Custom(0x45cafe));
+        prefs.select_accent(Accent::Preset(0));
+        assert_eq!(
+            Preferences::parse(&prefs.encode().unwrap())
+                .unwrap()
+                .color_input(),
+            "#45CAFE"
+        );
+    }
 
     #[test]
     fn appearance_and_accent_round_trip_independently() {

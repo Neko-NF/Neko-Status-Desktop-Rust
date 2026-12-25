@@ -42,7 +42,7 @@ impl Desktop {
                 self.field
                     .update(cx, |input, cx| input.set_value("", w, cx));
             }
-            WindowsAccent => self.prefs.accent = Accent::System,
+            WindowsAccent => self.prefs.select_accent(Accent::System),
             Auto => self.prefs.mode = Mode::System,
             Light => self.prefs.mode = Mode::Light,
             Dark => self.prefs.mode = Mode::Dark,
@@ -65,12 +65,11 @@ impl Desktop {
                     self.invalid = true;
                     return;
                 };
-                self.prefs.accent = Accent::Custom(seed);
-                self.prefs.swatch = None;
+                self.prefs.select_accent(Accent::Custom(seed));
             }
             _ => {
                 if let Some(index) = SWATCHES.iter().position(|&item| item == id) {
-                    self.prefs.accent = Accent::Preset(index);
+                    self.prefs.select_accent(Accent::Preset(index));
                 }
             }
         }
@@ -346,5 +345,17 @@ impl Desktop {
                 p.warning,
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_color;
+    #[test]
+    fn only_six_hex_digits_are_an_accent() {
+        assert_eq!(parse_color("#12aBff"), Some(0x12abff));
+        for invalid in ["#12345", "-12345", "12345z", "00000000", "＋12345"] {
+            assert_eq!(parse_color(invalid), None);
+        }
     }
 }
