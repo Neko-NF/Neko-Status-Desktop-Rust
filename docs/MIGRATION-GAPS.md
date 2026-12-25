@@ -6,14 +6,17 @@
 
 |编号|发现与影响|下一次有判别力的验证|
 |---|---|---|
-|02、17|S health 仅存活，health/ready 还查数据库。旧版任意 HTTP 及写入式探测会误导。|用户发起无凭据 GET，只认 HTTP 200、成功信封、status 和 database 均 ready。原服务已回读。Windows 复验 404、HTML、503、Retry-After、取消、改址。探测不能代表已配对。|
-|03、04|S auth/register 成功已创建桌面会话，重名 409。auth/login 可带 256×256 PNG 头像，统一 96 KiB 上限可能误拒。lib/desktop-auth.ts 对刷新令牌和 clientInstanceId 绑定并轮换。|注册需主动确认，超时不自动重发。登录和注册成功回复单设 512 KiB 上限。已隔离实测注册、注销、另行登录换钥与重名。独立登录后可主动刷新、续期与改密。续期先移除旧记录，丢回执要重新登录。仅本机退出不请求服务器。待实测锁屏、重启、离线、换服与 WinCred 故障，补头像和资料编辑。刷新令牌只能轮换一次，注销刷新会话不能证明已有访问令牌立刻失效。|
+|02、17|S health 仅存活，health/ready 还查数据库。旧版任意 HTTP 及写入式探测会误导。|用户发起无凭据 GET，只认 HTTP 200、成功信封、status 和 database 均 ready。原服务已回读。Windows 复验 404、HTML、503、Retry-After、取消、改址。探测不能代表已配对。单独核对同时上报与暂停。|
+|02|旧版在本地、正式地址间切换。明确记住的地址与凭据分开保存在当前 Windows 用户的 servers-v1。|[CREDENTIALW](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw) 的 2560 字节上限内存 8 条，每条至多 255 字节。校验后选取，更新前核对版本、更新后回读。跨会话变化应重读，损坏须另行确认清理。编辑列表不改已登录或已配对的服务器。|
+|03、04|S auth/register 成功已创建桌面会话，重名 409。auth/login 可带 256×256 PNG 头像，统一 96 KiB 上限可能误拒。lib/desktop-auth.ts 对刷新令牌和 clientInstanceId 绑定并轮换。|注册需主动确认，超时不自动重发。登录和注册成功回复单设 512 KiB 上限。已隔离实测注册、注销、另行登录换钥与重名。独立登录后可主动刷新、续期与改密。续期先移除旧记录，丢回执要重新登录。仅本机退出不请求服务器。待实测锁屏、重启、离线、换服与 WinCred 故障。刷新令牌只能轮换一次，注销刷新会话不能证明已有访问令牌立刻失效。|
+|04|S auth/profile 更新指定字段，空串清除邮箱或头像，重名与重复邮箱分别 409。auth/me 回读同一 UID。没有原子条件写。|仅发送变动字段。提交前核对待替换字段，变更先刷新。若两端对同一字段有不同修改，逐项核对已保存与草稿内容。写入和回读都匹配才确认，失联不重发。核对后到写入前另一端仍可并发修改。上传不含原图、路径及元数据。只粘贴图像，遇剪贴板变动、超时或不支持的格式要重选。外链和不兼容图片仅提示已设置。移除后服务器公开缓存仍可能保留。|
 |05、05b|S auth/device-key 按账号、指纹和 purpose 处理。device/validate 只读，403 即使有 valid 也拒绝。显式未绑定不能宣称远端绑定。v2/status/report 第 129–163 行可能重绑、清空历史。|逐轮验证，报告用空指纹。禁止用先查再写模拟条件绑定。对空绑定手输密钥，需核实服务新增不覆盖接口或同等方案。|
 |07、08、12|S v2/status/report 需要 multipart 的 data.deviceKey，保存前删除。相同 appName 且相隔不足 10 分钟可合并。缺图或媒体可能沿用旧值。devices 用小于 5 分钟，widget/status 用 15 分钟。|空库确认仅应用的名称，图像停发后旧图可留存。核对显示分组和真实屏幕、电池缺测。状态成功不推断图片成功。校验 lifecycle 事件回显，断网和撤销后不补传，不承诺立即离线或删除旧图。独立 device/meta 不得绕过停发。|
 |09–11|16×10 保护图仍可看出背景布局。只开图也须本地读前台程序名。已支持窗口列表。有名单且本轮允许截图时另核对主屏相交进程。透明、遮挡、瞬态和跨屏有误判风险。定时只用保护图，清晰图须手动预览最终 PNG 并再次确认，旧授权和截图不导入。S 保留上次图片，取消不能撤回在途请求。|在 GPUI 合成小窗复验了未看完全图即滚走不能解锁。Windows 上核对主屏、预览键盘焦点、缩放裁切、虚拟桌面切换、快捷键冲突、失焦、最终像素、单次确认、遮挡与整张跳过。验证定时和自动仅发送保护图，独立间隔生效，失败不回落原图。|
 |13–15、37|已加入 WTS 注册重试、托盘退出先停及终止错误引导，新增托盘与显示监听重试，开机启动项回读，需核实登录和托盘失效退路。旧版延迟自动上报涉及持久权限。|托盘先撤权再退出，监测可恢复，失败引向配对或重开。测单次截图短于采样周期时托盘提示是否及时更新，以及 Explorer、休眠、弱网、429、改密、到期、无托盘与登录项冲突。逐项记住上报默认关闭。确认仅在目标、账号或设备身份、规则和授权一致时才可显示倒计时。倒计时中不联网、无敏感采集。不可见、取消、过期或撤销均不启动。|
 |16、19–21|已可预览不同来源，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先补窗口行为、字体、缩放、通知和更新偏好。|
-|18、22、23|缺网卡速率、正式安装、可信更新和独立验收。|切换适配器不跳值。按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、坏包拒绝、断电后回退和干净卸载。|
+|18|本机只看 Windows 标明已连接的硬件以太网、无线局域网和移动宽带。未实测驱动误标、桥接和虚拟化直通。旧版无独立网速偏好。|对齐任务管理器单位和时间窗，分开验证零流量、缺样本、睡眠、换卡、禁用再启用、驱动无响应和后台开销。|
+|22、23|缺正式安装、可信更新和独立验收。|按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、坏包拒绝、断电后回退和干净卸载。|
 
 ## 活动与扩展
 
@@ -41,10 +44,11 @@
 | `privacyRules` 空数组 | `excluded` 空数组 | 合并首个拼写、同名去重，最多 64 个合法 exe，每项最多 128 个 UTF-16 单元。不能安全匹配的规则或溢出应拒绝整批并给出原因。v1 能归一化路径或无后缀名称，Rust 拒绝这些变体。撤回时保留手工规则。 |
 | `enableIncognito` false、`incognitoScope` screenshot/title/both、`blurAllScreenshots` false | 授权范围仅内存 | 不继承授权。v1 读配置时清除隐身开关，截图模糊失败可能保留原图。Rust 前台命中排除名单时跳过附加读取，默认不采集，需解释背景窗口仍可能出现在色块中。 |
 | `enableScreenshot` false、`screenshotMode` auto/interval/manual、`syncScreenshotInterval` true、`screenshotInterval` 60 秒 | 按次授权 screen | 不继承抓图开关，不将原图权限转为保护图权限。按 v1 模式或同步标记读自动和定时。两者冲突、手动、非整数或不在 10–4294967295 秒时保留本机值。确认前列出频率，保留关闭定时前的间隔。没有模式与同步标记时不推断。 |
-| `serverMode` production/local、`serverUrlProd`、`serverUrlLocal`、`serverConfigured` false | `endpoint` | 不从旧文件恢复信任或联网，不将“已配置”当验证通过。来源由用户重填、校验、核对。单独保存常用地址前需评估多服务及来源隔离。 |
+| `serverMode` production/local、`serverUrlProd`、`serverUrlLocal`、`serverConfigured` false | `endpoint` | 不从旧文件恢复信任或联网，不将“已配置”当验证通过。来源由用户重填、校验、核对。可手动记住常用地址。登录和配对各自确认来源，旧文件不会自动填入。 |
 | `deviceKey`、`deviceId`、`authToken`、`authRefreshToken`、`authAccessTokenExpiresAt`、`authRefreshTokenExpiresAt`、`authSessionState`、`authClientInstanceId`、`authUser`、`localTestAccounts`、`_secure.version/values` | `protectedKey` | 不解密、不复制、不预览、不记录。v1 旧版或加密不可用时可能有明文，测试账户也可能有密码。新会话重新配对，选择记住时绑定准确服务源。 |
 | `enable2FA` false、`authPromptDismissed` false | `migration` 为 null/imported/dismissed、`version` 为 1 | 独立语义。v1 2FA 开关仅见配置和 UI，不能当认证凭据或安全证据。旧引导和迁移状态不决定 Rust 是否导入，v2 版本须显式校验。 |
-| `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。登录时仅托盘本地运行，延迟与显示偏好待补。 |
+| `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。默认登录后留在托盘。本人单独启用 37 后显示窗口，前台 15 秒可取消。旧延时不带入，绝不隐藏倒计时。 |
+| 37 启动后上报 | 没有可继承的许可 | 仅在本用户本机主动选择。15、30、60 分钟。Windows 凭据中的启动选择及 HKCU 中的独立确认值均须与设备配对、程序副本和设置一致。账号会话不能授权设备。删除、导入、还原和缩小范围先撤销，失败要重新核对。 |
 | `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。恢复仅映射存在的页面。旧卡片坐标、折叠标志不适配新界面。 |
 | `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | 未承接。先尊重关闭和勿扰，不改全局专注设置。启用后验证真实通知、去重、权限失败、托盘退路和重启。 |
 | `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |
@@ -68,3 +72,9 @@
 2. 主文件存在、缺失、损坏三种情况下均可主动选备份，须提醒名单可能不全。重复键、错误根类型、尾随第二份文档、无效名单或不可安全读取时拒绝该来源，其他配置需重新选择。检查刷新列表、备份选中后主文件出现、同长度同时间戳修改、同字节文件替换，以及选择后取消不触发写入。
 3. 用合成 v1 的两个不同颜色、跨日时段、45 秒和敏感字段，以及 v2 reduced 验预览、取消、失焦、休眠、来源变化、还原前差异、手改保留和重启。旧件逐字节不变，凭据和授权不迁移。
 4. 模拟目录不可写、写满、替换冲突、回读失败、超长或超过 64 项名单。拒绝错误结果，保留可核对的原件。整份目标损坏须使用可靠外部副本。退回旧开发版前按[回退步骤](../desktop/README.md#迁移与回退)去掉无法识别的扩展并再次核对规则。Windows 普通模式和真实升级仍须独立验收。
+
+## 开关同步与在线状态
+
+旧版会在启动、上报开关切换和截图切换时同步设备开关。S 的 `app/api/device/meta/route.ts` 将其写入普通状态表并刷新时间。`app/api/devices/route.ts:44,66–74,191–202` 单独取开关。小组件 `app/api/v2/widget/status/route.ts:169–172,207–212,318–326` 却直接选最近记录。隔离联验见 [M3](FEATURE-PARITY.md#证据索引)。用户已关闭上报时，即使只发一次关闭，也会暴露新的活动时间。
+
+兼容复测用空库和单个合成设备，先确认从未上报且小组件离线。只改开关，检查设备页、组件和历史。在普通状态后再次切换，确认在线截止时间、应用、统计和退出判断均未变化。服务需要能区分已过期或失联的开关值。即使读端修复，停发也不能触发新的联网请求。未经授权不改服务端。

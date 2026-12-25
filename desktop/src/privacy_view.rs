@@ -44,6 +44,9 @@ impl Desktop {
                 .border_color(rgb(p.line))
                 .rounded(px(14.))
         };
+        if self.automatic.busy() {
+            return self.automatic_view(body, panel(), cx);
+        }
         if self.picture.open() {
             return self.picture_view(body, panel(), w, cx);
         }
@@ -55,6 +58,11 @@ impl Desktop {
         } else {
             self.device_panel(panel(), w, cx)
         };
+        if !self.rehearse
+            && let Some(summary) = self.consent_summary(panel(), cx)
+        {
+            return Self::privacy_columns(body, left, summary, wide);
+        }
         let report = self.host.borrow().snapshot();
         let mut info = panel().child(
             row()
@@ -177,31 +185,18 @@ impl Desktop {
                 p.quiet,
             ));
         }
-        if self.storage_unavailable() {
-            info = info.child(text(
-                "无法读取排除名单。请先在设置中恢复本机配置。",
-                14.,
-                p.warning,
-            ));
-        } else if !self.rehearse && !report.active && self.connect.can_edit_rules() {
-            info = info.child(div().h(px(1.)).bg(rgb(p.line))).child(
-                row()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(text(self.connect.rule_count(&self.profile), 14., p.quiet))
-                    .child(
-                        self.button(EditRules, "设置隐私规则", false, cx)
-                            .border_color(rgb(p.muted))
-                            .child("隐私规则")
-                            .a11y_disabled(false),
-                    ),
-            );
+        if !report.active || self.storage_unavailable() {
+            info = self.rule_entry(info, cx);
         }
         if !self.connect.busy() && !self.rehearse && !self.host.borrow().preview() {
             info = self.picture_entry(info, report.active, cx);
         }
-        let left = col().gap(px(16.)).child(left);
+        let left = col()
+            .gap(px(16.))
+            .child(left)
+            .when(!self.connect.busy() && !self.rehearse, |left| {
+                self.automatic_entry(left, panel(), cx)
+            });
         let mut history = None;
         if !self.connect.busy() && (!report.history.is_empty() || report.can_retry) {
             let demo = self.host.borrow().preview();
@@ -295,8 +290,7 @@ impl Desktop {
                     .children(history),
             );
         }
-        // While entering credentials or reviewing consent, keep simulated
-        // switches out of the decision and the live state alongside it.
+        // Keep simulated switches out of the connection flow.
         let (left, right) = if !flag("--demo")
             || !flag("--demo-trial")
             || self.connect.busy()
@@ -310,6 +304,36 @@ impl Desktop {
                 self.trial_panel(panel(), narrow, cx),
             )
         };
+        Self::privacy_columns(body, left, right, wide)
+    }
+
+    pub(super) fn rule_entry(&self, mut info: Div, cx: &Context<Self>) -> Div {
+        let p = self.ink;
+        if self.storage_unavailable() {
+            info = info.child(text(
+                "无法读取排除名单。请先在设置中恢复本机配置。",
+                14.,
+                p.warning,
+            ));
+        } else if !self.rehearse && self.connect.can_edit_rules() {
+            info = info.child(div().h(px(1.)).bg(rgb(p.line))).child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(text(self.connect.rule_count(&self.profile), 14., p.quiet))
+                    .child(
+                        self.button(EditRules, "设置隐私规则", false, cx)
+                            .border_color(rgb(p.muted))
+                            .child("隐私规则")
+                            .a11y_disabled(false),
+                    ),
+            );
+        }
+        info
+    }
+
+    fn privacy_columns(body: Div, left: Div, right: Div, wide: bool) -> Div {
         let columns = if wide {
             div().flex().flex_row().items_start()
         } else {

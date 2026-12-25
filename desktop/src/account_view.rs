@@ -7,6 +7,8 @@ use crate::{
     protocol::account::Operation,
 };
 mod editor;
+mod photo;
+mod profile;
 mod view;
 use editor::{Editor, Mode};
 
@@ -21,6 +23,8 @@ struct Deadlines {
 #[derive(Default)]
 pub(super) struct Panel {
     editor: Option<Editor>,
+    avatar: Option<photo::EditSession>,
+    icon: Option<Arc<RenderImage>>,
     confirm: Option<(Intent, Instant)>,
     site: String,
     confirmed_site: bool,
@@ -37,7 +41,8 @@ impl Panel {
     }
 
     pub fn editing(&self) -> bool {
-        self.confirm.is_some()
+        self.avatar.is_some()
+            || self.confirm.is_some()
             || self.waiting
             || self
                 .editor
@@ -46,12 +51,16 @@ impl Panel {
     }
 
     pub fn scroll_step(&self) -> usize {
-        if let Some(editor) = &self.editor {
-            1 + editor.mode as usize
+        if self.waiting {
+            7
+        } else if let Some(draft) = &self.avatar {
+            draft.step()
         } else if self.confirm.is_some() {
-            5
-        } else if self.waiting {
             6
+        } else if let Some(editor) = &self.editor {
+            editor
+                .conflict()
+                .map_or(1 + editor.mode as usize, |i| 14 + i)
         } else {
             0
         }
@@ -67,6 +76,7 @@ impl Panel {
         let mut editor = Editor::new(
             mode,
             previous.as_ref().map_or(value, |(s, _)| s.to_string()),
+            None,
             w,
             cx,
         );
@@ -85,7 +95,45 @@ impl Desktop {
         self.host.borrow().preview() || self.rehearse || !self.persist
     }
 
+    pub(crate) fn account_choosing_site(&self) -> bool {
+        self.page == Page::Account
+            && !self.account_preview()
+            && !self.user.hidden()
+            && !self.user.waiting
+            && self.user.epoch == guard::generation()
+            && self
+                .user
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.mode == Mode::Address)
+            && matches!(self.host.borrow().account.status(), Status::Empty)
+    }
+
+    pub(crate) fn account_site(&self, cx: &App) -> Option<String> {
+        let editor = self.user.editor.as_ref()?;
+        self.account_choosing_site()
+            .then(|| editor.get(0, cx).to_string())
+    }
+
+    pub(crate) fn fill_account_site(
+        &mut self,
+        site: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account_choosing_site() {
+            self.user.site = site;
+            self.user.confirmed_site = false;
+            self.user.retry_name = None;
+            self.user.edit(Mode::Address, w, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn close_account(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Account && self.connect.servers_open() {
+            self.connect.abandon();
+        }
         if self.host.borrow().account.busy() {
             let host = self.host.clone();
             host.borrow().account.cancel();
@@ -102,24 +150,37 @@ impl Desktop {
         }
         if matches!(
             self.host.borrow().account.message,
-            Some(Message::Done(_) | Message::CurrentPassword)
+            Some(
+                Message::Done(_)
+                    | Message::ProfileSaved
+                    | Message::ProfileField(..)
+                    | Message::CurrentPassword
+            )
         ) {
             self.host.borrow_mut().account.message = None;
         }
+        self.user.clear_images(cx);
         self.user = Panel::default();
         cx.notify();
     }
 
     pub(super) fn restore_account_focus(&self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Account && !self.ask_close {
-            self.keys[ResumeAccount as usize].focus(w, cx);
+            let target = if self.user.awaiting_avatar_source() {
+                CancelAccount
+            } else {
+                ResumeAccount
+            };
+            self.keys[target as usize].focus(w, cx);
         }
     }
 
     // Only redraw for a visible deadline, including the end of the
     // confirmation guard. The panel has no periodic network activity.
     fn account_deadlines(&self) -> Deadlines {
-        if let Some(form) = &self.user.editor {
+        if let Some(form) = &self.user.editor
+            && form.mode != Mode::Profile
+        {
             return Deadlines {
                 remaining: form.seconds(&self.user.site),
                 ..Default::default()
@@ -135,10 +196,23 @@ impl Desktop {
                 match id {
                     SignOut => Operation::Logout.seconds(who.site),
                     RenewLogin => Operation::Refresh.seconds(who.site),
+                    SubmitAccount => Operation::Edit
+                        .seconds(who.site)
+                        .max(Operation::Me.seconds(who.site)),
                     _ => 0,
                 },
                 at.elapsed() >= Duration::from_millis(600),
             ),
+            None if (self.user.edits_profile() || self.user.avatar.is_some())
+                && who.profile.is_some() =>
+            {
+                (
+                    Operation::Edit
+                        .seconds(who.site)
+                        .max(Operation::Me.seconds(who.site)),
+                    false,
+                )
+            }
             None => (Operation::Me.seconds(who.site), false),
         };
         Deadlines {
@@ -151,7 +225,13 @@ impl Desktop {
 
     fn keep_account_focus(&self, deadlines: Deadlines, w: &mut Window, cx: &mut Context<Self>) {
         let focused = |id: Intent| self.keys[id as usize].is_focused(w);
-        if (!deadlines.active && (focused(ChangePassword) || focused(RefreshProfile)))
+        if (!deadlines.active
+            && (focused(ChangePassword)
+                || focused(RefreshProfile)
+                || focused(EditProfile)
+                || focused(EditAvatar)
+                || (self.user.edits_profile()
+                    && (focused(SubmitAccount) || focused(ConfirmAccount)))))
             || (!deadlines.renewable && focused(RenewLogin))
         {
             self.keys[AccountPage as usize].focus(w, cx);
@@ -166,6 +246,7 @@ impl Desktop {
             self.return_focus = Home
         }
         self.page = Page::Account;
+        self.user.clear_images(cx);
         self.user = Panel {
             epoch: guard::generation(),
             site: self.host.borrow().origin().unwrap_or_default().to_owned(),
@@ -182,7 +263,7 @@ impl Desktop {
                 if !weak
                     .update_in(cx, |s, w, cx| {
                         if s.page != Page::Account
-                            || !w.is_window_active()
+                            || (!w.is_window_active() && !s.user.awaiting_avatar_source())
                             || !w.is_visible()
                             || s.user.epoch != guard::generation()
                         {
@@ -197,7 +278,9 @@ impl Desktop {
                         if finished || (s.user.waiting && !s.host.borrow().account.busy()) {
                             s.after_account(w, cx);
                         }
-                        delay = if s.user.waiting
+                        let updating_avatar = s.poll_avatar(w, cx);
+                        delay = if updating_avatar
+                            || s.user.waiting
                             || s.user.confirm.is_some_and(|(_, when)| {
                                 when.elapsed() < Duration::from_millis(700)
                             }) {
@@ -233,7 +316,16 @@ impl Desktop {
     }
 
     fn after_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_avatar(cx);
         let preview = self.account_preview();
+        if self.user.edits_profile()
+            && !self.host.borrow().account.busy()
+            && self.resume_profile(w, cx)
+        {
+            self.user.waiting = false;
+            cx.notify();
+            return;
+        }
         let host = self.host.borrow();
         let correcting =
             self.user.waiting && host.account.message == Some(Message::CurrentPassword);
@@ -276,7 +368,10 @@ impl Desktop {
         }
         self.user.warning = None;
         self.user.confirm = None;
-        self.user.editor = None;
+        self.user.clear_images(cx);
+        if !self.user.edits_profile() {
+            self.user.editor = None;
+        }
         self.user.retry_name = match &action {
             Action::Login { name, remember, .. } => Some((name.clone(), *remember)),
             Action::Register { name, .. } => Some((name.clone(), false)),
@@ -299,6 +394,7 @@ impl Desktop {
 
     pub(super) fn account_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Account
+            || self.connect.servers_open()
             || self.ask_close
             || !w.is_visible()
             || !w.is_window_active()
@@ -320,6 +416,16 @@ impl Desktop {
             return;
         }
         let preview = self.account_preview();
+        if !preview && (self.user.avatar.is_some() || id == EditAvatar) {
+            self.avatar_action(id, w, cx);
+            cx.notify();
+            return;
+        }
+        if !preview && (self.user.edits_profile() || id == EditProfile) {
+            self.profile_action(id, w, cx);
+            cx.notify();
+            return;
+        }
         let editor = self.user.editor.as_mut();
         self.user.warning = None;
         match id {

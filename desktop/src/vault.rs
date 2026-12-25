@@ -1,4 +1,4 @@
-//! The resident owns distinct slots for device pairing and account renewal.
+//! Device pairing, opted-in startup and account renewal use separate slots.
 //! Neither vault caches a reusable secret. Callers must clear the active identity,
 //! cancel requests and drop their receipts *before* asking to forget a pairing.
 use crate::protocol::{origin, valid_key};
@@ -6,6 +6,10 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 pub(crate) mod account;
+#[cfg(all(windows, not(test)))]
+mod gate;
+pub(crate) mod servers;
+pub(crate) mod startup;
 #[cfg(windows)]
 mod win;
 
@@ -58,12 +62,44 @@ pub enum Load {
     Locked,
 }
 
+// LastWritten distinguishes a replacement even if it contains the same key.
+// It is unknown only between a successful write and verified readback.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Version {
+    stamp: Stamp,
+    written: Option<u64>,
+}
+
+impl Version {
+    fn read(blob: &[u8], written: u64) -> Self {
+        Self {
+            stamp: Sha256::digest(blob).into(),
+            written: Some(written),
+        }
+    }
+
+    fn binding(self) -> Option<Stamp> {
+        let written = self.written.filter(|t| *t != 0)?;
+        Some(
+            Sha256::new()
+                .chain_update(self.stamp)
+                .chain_update(written.to_le_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+
+    fn matches(self, blob: &[u8], written: u64) -> bool {
+        self.written.is_none_or(|t| t == written) && self.stamp == Sha256::digest(blob)[..]
+    }
+}
+
 enum State {
     Empty,
-    Ready(Stamp),
+    Ready(Version),
     // A damaged but readable record can still be removed explicitly. An
     // inaccessible record cannot be identified safely and needs a fresh open.
-    Locked(Option<Stamp>),
+    Locked(Option<Version>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,11 +111,16 @@ pub enum SaveError {
 
 pub struct Vault {
     slot: Box<dyn Slot>,
+    startup_slot: Box<dyn Slot>,
+    approval: Box<dyn Slot>,
     state: State,
 }
 
 trait Slot: Send + Sync {
     fn read(&self) -> Result<Option<Blob>, ()>;
+    fn versioned(&self) -> Result<Option<(Blob, u64)>, ()> {
+        self.read().map(|result| result.map(|blob| (blob, 1)))
+    }
     fn write(&mut self, blob: &mut [u8]) -> Result<(), ()>;
     fn delete(&mut self) -> Result<(), ()>;
     // Claiming a one-use renewal requires an actual deletion, unlike
@@ -92,18 +133,31 @@ trait Slot: Send + Sync {
 impl Vault {
     pub fn open() -> (Self, Load) {
         #[cfg(windows)]
-        let slot = win::Target::new("Neko-NF/NekoStatusDesktopRust/device-v1");
+        let slots = (
+            win::Target::new("Neko-NF/NekoStatusDesktopRust/device-v1"),
+            win::Target::new("Neko-NF/NekoStatusDesktopRust/startup-v1"),
+            win::Approval::current_user(),
+        );
         #[cfg(not(windows))]
-        let slot = Unavailable;
-        Self::load(slot)
+        let slots = (Unavailable, Unavailable, Unavailable);
+        Self::with_slots(slots.0, slots.1, slots.2)
     }
 
+    #[cfg(test)]
     fn load(slot: impl Slot + 'static) -> (Self, Load) {
-        let (state, load) = match slot.read() {
+        Self::with_slots(slot, None, None)
+    }
+
+    fn with_slots(
+        slot: impl Slot + 'static,
+        startup: impl Slot + 'static,
+        approval: impl Slot + 'static,
+    ) -> (Self, Load) {
+        let (state, load) = match slot.versioned() {
             Ok(None) => (State::Empty, Load::Empty),
             Err(()) => (State::Locked(None), Load::Locked),
-            Ok(Some(blob)) => {
-                let stamp = Sha256::digest(&*blob).into();
+            Ok(Some((blob, written))) => {
+                let stamp = Version::read(&blob, written);
                 match decode(&blob) {
                     Some(load) => (State::Ready(stamp), load),
                     None => (State::Locked(Some(stamp)), Load::Locked),
@@ -113,6 +167,8 @@ impl Vault {
         (
             Self {
                 slot: Box::new(slot),
+                startup_slot: Box::new(startup),
+                approval: Box::new(approval),
                 state,
             },
             load,
@@ -122,9 +178,9 @@ impl Vault {
     /// A negative result invalidates the current grant. Never adopt new bytes
     /// during a running session, even if they would decode successfully.
     pub fn unchanged(&self) -> bool {
-        match (&self.state, self.slot.read()) {
+        match (&self.state, self.slot.versioned()) {
             (State::Empty, Ok(None)) => true,
-            (State::Ready(expected), Ok(Some(blob))) => Sha256::digest(&*blob)[..] == *expected,
+            (State::Ready(expected), Ok(Some((blob, written)))) => expected.matches(&blob, written),
             _ => false,
         }
     }
@@ -138,8 +194,29 @@ impl Vault {
         valid: impl Fn() -> bool,
     ) -> Result<(), SaveError> {
         let mut blob = encode(origin, key).map_err(|_| SaveError::Storage)?;
-        let expected = Sha256::digest(&*blob).into();
+        #[cfg(all(windows, not(test)))]
+        let _guard = gate::acquire("Device").map_err(|_| SaveError::Storage)?;
+        let expected = Version {
+            stamp: Sha256::digest(&*blob).into(),
+            written: None,
+        };
         if !matches!(self.state, State::Empty) || !self.unchanged() {
+            return Err(SaveError::Storage);
+        }
+        // Never revive a stale choice after re-pairing, even when both key
+        // bytes and the OS timestamp are identical.
+        if self
+            .startup_slot
+            .read()
+            .map_err(|_| SaveError::Storage)?
+            .is_some()
+        {
+            if !valid() {
+                return Err(SaveError::Interrupted);
+            }
+            self.clear_orphan().map_err(|_| SaveError::Storage)?;
+        }
+        if !self.unchanged() {
             return Err(SaveError::Storage);
         }
         // The preceding CredReadW can outlive the confirmation window.
@@ -148,33 +225,48 @@ impl Vault {
         }
         self.slot.write(&mut blob).map_err(|_| SaveError::Storage)?;
         self.state = State::Locked(Some(expected));
-        if !matches!(self.slot.read(), Ok(Some(found)) if found == blob) {
+        match self.slot.versioned() {
+            Ok(Some((found, written))) if found == blob => {
+                self.state = State::Ready(Version::read(&found, written));
+                Ok(())
+            }
             // Caller must attempt to roll back our exact stamp even when a
             // lock or timeout coincided with failed readback.
-            return Err(SaveError::Unverified);
+            _ => Err(SaveError::Unverified),
         }
-        self.state = State::Ready(expected);
-        Ok(())
     }
 
     /// A missing slot already satisfies the request. Never delete a replacement.
     pub fn forget(&mut self) -> Result<(), ()> {
+        #[cfg(all(windows, not(test)))]
+        let _guard = gate::acquire("Device")?;
         if let State::Ready(stamp) = self.state {
             self.state = State::Locked(Some(stamp));
         }
-        if let Some(blob) = self.slot.read()? {
+        if let Some((blob, written)) = self.slot.versioned()? {
             let State::Locked(Some(expected)) = self.state else {
                 return Err(());
             };
-            if Sha256::digest(&*blob)[..] != expected {
+            if !expected.matches(&blob, written) {
                 return Err(());
             }
-            self.slot.delete()?;
-            if self.slot.read()?.is_some() {
-                return Err(());
+            // Revoking the approval can still succeed when the device slot
+            // is read-only. Never clear a different pairing's startup choice.
+            let _ = self.erase_startup(None);
+            if let Some((current, timestamp)) = self.slot.versioned()? {
+                if timestamp != written || current != blob {
+                    return Err(());
+                }
+                let _ = self.slot.delete();
+                if self.slot.read()?.is_some() {
+                    return Err(());
+                }
             }
         }
         self.state = State::Empty;
+        // Missing devices cannot restore any scope. A startup-slot fault
+        // must not turn successful device removal into a failed removal.
+        let _ = self.clear_orphan();
         Ok(())
     }
 }

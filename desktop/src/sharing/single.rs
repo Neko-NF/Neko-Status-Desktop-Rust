@@ -67,7 +67,7 @@ impl Sharing {
             ..
         } = request;
         if self.active()
-            || !window.valid()
+            || !privacy::manual::trigger::preview_allowed(window)
             || guard::generation() != epoch
             || !protocol::valid_key(key)
             || protocol::origin(origin).as_deref() != Some(origin)
@@ -88,6 +88,8 @@ impl Sharing {
             start: at,
             wall,
             single: Some(window),
+            startup: None,
+            dispatched: AtomicBool::new(false),
             limit: Some(Duration::from_secs(22)),
             scope: Scope {
                 screen: true,
@@ -100,7 +102,7 @@ impl Sharing {
             read_profile: Arc::new(read_profile),
             desktop,
         });
-        if !window.valid() || !guard::watch(&stop, epoch) {
+        if !privacy::manual::trigger::preview_allowed(window) || !guard::watch(&stop, epoch) {
             return Err(CHECK);
         }
         let state = self.state.clone();

@@ -1,7 +1,8 @@
-//! One anonymous, cancellable readiness check for the address being edited.
+//! Anonymous, cancellable readiness checks. Results belong to either one
+//! editable address or exactly one paired device on this desktop.
 use crate::{
     desktop_guard,
-    protocol::{self, Error},
+    protocol::{self, Error, READINESS},
 };
 use std::{
     sync::{
@@ -13,7 +14,31 @@ use std::{
     time::{Duration, Instant},
 };
 
-static CHECKS: protocol::Cooldown = protocol::Cooldown::new();
+pub(super) struct Paired {
+    device: uuid::Uuid,
+    origin: String,
+    epoch: u64,
+    pub(super) check: Check,
+}
+
+impl Paired {
+    pub(super) fn new((device, origin): (uuid::Uuid, &str), epoch: u64) -> Self {
+        Self {
+            device,
+            origin: origin.to_owned(),
+            epoch,
+            check: Check::for_address(origin),
+        }
+    }
+
+    pub(super) fn matches(&self, recipient: Option<(uuid::Uuid, &str)>, epoch: u64) -> bool {
+        epoch == self.epoch && recipient == Some((self.device, self.origin.as_str()))
+    }
+
+    pub(super) fn running(&self) -> bool {
+        self.check.active() || self.check.waiting()
+    }
+}
 
 struct Pending {
     stop: Arc<AtomicBool>,
@@ -45,7 +70,7 @@ impl Check {
 
     fn restore(&mut self, origin: &str) -> bool {
         let now = Instant::now();
-        let Some((until, reason)) = CHECKS.update(origin, None, now) else {
+        let Some((until, reason)) = READINESS.update(origin, None, now) else {
             return false;
         };
         self.result = Some(Err(reason));
@@ -62,14 +87,20 @@ impl Check {
         self.countdown > 0
     }
 
-    pub(super) fn begin(&mut self, origin: String, epoch: u64) {
+    pub(super) fn cancel(&mut self) {
+        if self.pending.take().is_some() {
+            self.result = Some(Err(Error::Cancelled));
+        }
+    }
+
+    pub(super) fn begin(&mut self, origin: String, epoch: u64, window: desktop_guard::Foreground) {
         if self.active() || self.waiting() || self.restore(&origin) {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, reply) = mpsc::sync_channel(1);
         let signal = stop.clone();
-        if !desktop_guard::watch(&stop, epoch) {
+        if !window.valid() || !desktop_guard::watch_probe(&stop, epoch) {
             self.result = Some(Err(Error::Cancelled));
             return;
         }
@@ -78,8 +109,10 @@ impl Check {
             .name("service-ready".into())
             .spawn(move || {
                 let start = Instant::now();
-                let answer = protocol::health(&origin, &signal).map(|()| start.elapsed());
-                CHECKS.update(&origin, answer.err(), Instant::now());
+                let answer = protocol::health(&origin, &signal, || {
+                    epoch == desktop_guard::generation() && window.valid()
+                })
+                .map(|()| start.elapsed());
                 let _ = tx.send(answer);
             });
         if worker.is_ok() {
@@ -107,6 +140,10 @@ impl Check {
         let Some(pending) = self.pending.as_ref() else {
             return false;
         };
+        if pending.stop.load(Ordering::Acquire) {
+            self.cancel();
+            return true;
+        }
         let answer = match pending.reply.try_recv() {
             Ok(reply) => reply,
             Err(mpsc::TryRecvError::Empty) => return false,
@@ -129,18 +166,21 @@ impl Check {
         }
         let result = self.result?;
         let mut message = match result {
-            Ok(elapsed) => format!("服务器已就绪 · 耗时 {} 毫秒", elapsed.as_millis().max(1)),
+            Ok(elapsed) => format!(
+                "上次测试 · 服务器已就绪 · 耗时 {} 毫秒",
+                elapsed.as_millis().max(1)
+            ),
             Err(Error::Limited(_)) => "测试过于频繁".into(),
             Err(Error::Unavailable(_)) => "服务器暂不可用".into(),
             Err(Error::Rejected) => "服务器拒绝检查，请核对地址。".into(),
             Err(Error::Network) => "连接失败或超时，请检查网络和服务器地址。".into(),
             Err(Error::Cancelled) => "本次测试已取消。".into(),
-            Err(_) => "无法确认服务状态。请核对地址，旧版服务器可直接尝试配对。".into(),
+            Err(_) => "无法确认服务器是否就绪。请核对地址和服务器版本。".into(),
         };
         if self.waiting() {
             message.push_str(&format!("，{} 秒后可重试。", self.countdown));
         }
-        Some((message, result.is_err()))
+        Some((message, result.is_err() && result != Err(Error::Cancelled)))
     }
 }
 
@@ -175,19 +215,53 @@ mod tests {
     }
 
     #[test]
+    fn same_site_with_a_new_pairing_or_epoch_does_not_inherit_a_result() {
+        let device = uuid::Uuid::new_v4();
+        let site = "https://paired.example";
+        let check = Paired::new((device, site), 12);
+        assert!(check.matches(Some((device, site)), 12));
+        assert!(!check.matches(None, 12));
+        assert!(!check.matches(Some((device, site)), 13));
+        assert!(!check.matches(Some((uuid::Uuid::new_v4(), site)), 12));
+        assert!(!check.matches(Some((device, "https://other.example")), 12));
+    }
+
+    #[test]
+    fn cancellation_takes_precedence_over_a_queued_reply() {
+        for from_shell in [true, false] {
+            let (mut check, stop, tx) = flight();
+            tx.send(Ok(Duration::from_millis(6))).unwrap();
+            if from_shell {
+                stop.store(true, Ordering::Release);
+                assert!(check.poll());
+            } else {
+                check.cancel();
+                assert!(!check.poll());
+            }
+            assert!(stop.load(Ordering::Acquire));
+            assert_eq!(check.result, Some(Err(Error::Cancelled)));
+            assert!(!check.active());
+        }
+    }
+
+    #[test]
     fn changing_methods_editing_or_reopening_cannot_skip_a_server_delay() {
         let now = Instant::now();
         let site = "https://limited.example";
-        assert!(CHECKS.update(site, Some(Error::Limited(47)), now).is_some());
-        CHECKS.update(site, Some(Error::Unavailable(3)), now);
+        assert!(
+            READINESS
+                .update(site, Some(Error::Limited(47)), now)
+                .is_some()
+        );
+        READINESS.update(site, Some(Error::Unavailable(3)), now);
         let mut check = Check::for_address("https://Limited.example:443/");
         assert!(check.waiting());
         assert!(matches!(check.result, Some(Err(Error::Limited(47)))));
-        check.begin(site.to_owned(), 0);
+        check.begin(site.to_owned(), 0, desktop_guard::Foreground::fixture());
         assert!(!check.active());
         assert!(!Check::for_address("https://elsewhere.example").waiting());
         assert!(
-            CHECKS
+            READINESS
                 .update(site, None, now + Duration::from_secs(47))
                 .is_none()
         );

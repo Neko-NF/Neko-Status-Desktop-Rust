@@ -268,7 +268,7 @@ fn readiness_is_one_anonymous_get_and_never_accepts_an_ambiguous_reply() {
     ] {
         let fixture = Fixture::new();
         let target = fixture.target();
-        let worker = thread::spawn(move || health(&target, &AtomicBool::new(false)));
+        let worker = thread::spawn(move || health(&target, &AtomicBool::new(false), || true));
         let (stream, sent) = fixture.receive("GET /api/health/ready", None);
         assert_eq!(sent, Value::Null);
         answer(stream, status, fields, body);
@@ -278,21 +278,43 @@ fn readiness_is_one_anonymous_get_and_never_accepts_an_ambiguous_reply() {
 }
 
 #[test]
+fn readiness_delay_survives_the_form_but_does_not_throttle_pairing_or_reporting() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| health(&target, &stop, || true));
+        let (stream, _) = fixture.receive("GET /api/health/ready", None);
+        answer(stream, 503, "Retry-After: 60\r\n", "");
+        assert_eq!(worker.join().unwrap(), Err(Error::Unavailable(60)));
+    });
+    assert!(matches!(
+        health(&target, &stop, || panic!("early retry")),
+        Err(Error::Unavailable(1..=60))
+    ));
+    assert!(fixture.idle());
+    assert_eq!(pairing_delay(false).seconds(&target), 0);
+    assert_eq!(pairing_delay(true).seconds(&target), 0);
+    assert_eq!(REGISTRATION.seconds(&target), 0);
+}
+
+#[test]
 fn readiness_cancels_without_fallback_or_new_requests() {
     let fixture = Fixture::new();
     let target = fixture.target();
     let stop = AtomicBool::new(false);
     assert_eq!(
-        health(&format!("{target}/extra"), &stop),
+        health(&format!("{target}/extra"), &stop, || true),
         Err(Error::Invalid)
     );
+    assert_eq!(health(&target, &stop, || false), Err(Error::Cancelled));
     assert_eq!(
-        health(&target, &AtomicBool::new(true)),
+        health(&target, &AtomicBool::new(true), || true),
         Err(Error::Cancelled)
     );
     assert!(fixture.0.accept().is_err());
     thread::scope(|scope| {
-        let worker = scope.spawn(|| health(&target, &stop));
+        let worker = scope.spawn(|| health(&target, &stop, || true));
         let (_pending, _) = fixture.receive("GET /api/health/ready", None);
         stop.store(true, Ordering::Release);
         assert_eq!(worker.join().unwrap(), Err(Error::Cancelled));
@@ -645,6 +667,36 @@ fn cancel_while_waiting_drops_the_request_and_prevents_exchange() {
 }
 
 #[test]
+fn scheduled_reports_with_saved_authorization_need_the_same_device_receipt() {
+    for (body, expected) in [
+        (r#"{"success":true,"deviceId":81}"#, Ok(ImageStatus::None)),
+        (r#"{"success":true}"#, Err(Error::Unconfirmed)),
+        (r#"{"success":true,"deviceId":82}"#, Err(Error::Conflict)),
+        (
+            r#"{"success":true,"deviceId":"81"}"#,
+            Err(Error::Unconfirmed),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || {
+            report(
+                &target,
+                "fixture-key",
+                Some(81),
+                basic(),
+                Attachment::default(),
+                &AtomicBool::new(false),
+                || true,
+            )
+        });
+        let (stream, _) = fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
+        answer(stream, 200, "", body);
+        assert_eq!(worker.join().unwrap(), expected);
+    }
+}
+
+#[test]
 fn never_report_an_unobserved_charge_or_screen_as_a_fact() {
     for screen in [None, Some("off")] {
         let fixture = Fixture::new();
@@ -653,6 +705,7 @@ fn never_report_an_unobserved_charge_or_screen_as_a_fact() {
             report(
                 &target,
                 "fixture-key",
+                None,
                 Basic {
                     away: false,
                     battery: None,
@@ -706,6 +759,7 @@ fn late_revocation_blocks_every_route_before_dispatch() {
         report(
             &target,
             "fixture",
+            None,
             basic(),
             Attachment::fixture(AppMode::WithTitle, true),
             &stop,
@@ -856,6 +910,7 @@ fn a_known_limit_outlives_the_grant_and_covers_manual_and_periodic_reports() {
                 report(
                     &site,
                     "fixture",
+                    None,
                     basic(),
                     Attachment::default(),
                     &stop,
@@ -930,6 +985,7 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
             report(
                 &target,
                 "fixture-key",
+                None,
                 basic(),
                 Attachment::default(),
                 &AtomicBool::new(false),
@@ -1003,6 +1059,7 @@ fn app_mode_and_protected_image_travel_independently_and_acknowledge_separately(
             report(
                 &target,
                 "fixture-key",
+                None,
                 basic(),
                 Attachment::fixture(app, screen),
                 &AtomicBool::new(false),
@@ -1156,7 +1213,7 @@ fn isolated_server_import_round_trip() {
     let stop = AtomicBool::new(false);
     let password = std::env::var("NEKO_COMPAT_FIXTURE").expect("missing isolated fixture");
     assert!(password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit()));
-    health(target, &stop).expect("service and database ready");
+    health(target, &stop, || true).expect("service and database ready");
     let key = zeroize::Zeroizing::new(
         pair(
             target,
@@ -1184,6 +1241,7 @@ fn isolated_server_import_round_trip() {
         let image = report(
             target,
             &key,
+            None,
             Basic {
                 away: false,
                 battery: Some(86),
@@ -1247,7 +1305,15 @@ fn isolated_server_import_manual() {
         ..basic()
     };
     assert_eq!(
-        report(target, &key, later, Attachment::default(), &stop, || true),
+        report(
+            target,
+            &key,
+            None,
+            later,
+            Attachment::default(),
+            &stop,
+            || true
+        ),
         Ok(ImageStatus::None)
     );
 }

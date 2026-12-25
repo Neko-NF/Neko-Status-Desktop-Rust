@@ -24,6 +24,10 @@ impl Desktop {
         matches!(self.lab.status(), Status::Checking | Status::Candidate)
     }
     pub(super) fn leave_lab(&mut self, cx: &mut Context<Self>) {
+        if self.automatic.busy() {
+            self.cancel_automatic();
+            cx.notify();
+        }
         if self.page == Page::Account {
             self.close_account(cx);
         }
@@ -31,7 +35,7 @@ impl Desktop {
             self.transfer.dismiss();
             cx.notify();
         }
-        if self.connect.busy() {
+        if self.connect.busy() || self.connect.has_paired_test() {
             self.connect.abandon();
             cx.notify();
         }

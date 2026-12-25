@@ -15,6 +15,7 @@ use transport::{Reply, Request};
 use zeroize::Zeroize;
 
 pub(crate) use cooldown::Cooldown;
+pub(crate) static READINESS: Cooldown = Cooldown::new();
 pub(crate) static REGISTRATION: Cooldown = Cooldown::new();
 pub(crate) fn pairing_delay(account: bool) -> &'static Cooldown {
     static KEY: Cooldown = Cooldown::new();
@@ -104,8 +105,12 @@ fn active(stop: &AtomicBool) -> Result<(), Error> {
 
 /// Explicit, anonymous readiness check. A positive reply confirms neither
 /// the identity of the user nor a device binding or a successful report.
-pub fn health(origin: &str, stop: &AtomicBool) -> Result<(), Error> {
-    let reply = Request::Health.dispatch(origin, stop, || true)?;
+pub fn health(
+    origin: &str,
+    stop: &AtomicBool,
+    current: impl FnOnce() -> bool,
+) -> Result<(), Error> {
+    let reply = Request::Health.dispatch(origin, stop, current)?;
     if !reply.positive() || !reply["error"].is_null() || conflict(&reply) || !reply.ready {
         return Err(Error::Unconfirmed);
     }
@@ -364,6 +369,7 @@ enum ReportContent {
 pub fn report(
     target: &str,
     key: &str,
+    expected_device: Option<i32>,
     basic: Basic,
     extra: Attachment,
     stop: &AtomicBool,
@@ -374,7 +380,7 @@ pub fn report(
         key,
         basic,
         ReportContent::Scheduled(extra),
-        None,
+        expected_device,
         stop,
         on_dispatch,
     )

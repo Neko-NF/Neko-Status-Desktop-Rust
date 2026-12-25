@@ -65,6 +65,15 @@ pub(super) enum Request<'a> {
         client_id: &'a str,
     },
     Me(&'a str),
+    EditProfile {
+        access: &'a str,
+        username: Option<&'a str>,
+        email: Option<&'a str>,
+    },
+    EditAvatar {
+        access: &'a str,
+        avatar: &'a str,
+    },
     ChangePassword {
         access: &'a str,
         current: &'a str,
@@ -183,6 +192,7 @@ impl Request<'_> {
         match self {
             Self::SignIn { .. } => Some(Operation::Login),
             Self::Me(_) => Some(Operation::Me),
+            Self::EditProfile { .. } | Self::EditAvatar { .. } => Some(Operation::Edit),
             Self::ChangePassword { .. } => Some(Operation::Password),
             Self::Refresh { .. } => Some(Operation::Refresh),
             Self::Logout(_) => Some(Operation::Logout),
@@ -220,6 +230,29 @@ impl Request<'_> {
             Self::Me(access) => client
                 .get(format!("{target}/api/auth/me"))
                 .bearer_auth(access),
+            Self::EditAvatar { access, avatar } => post(
+                client
+                    .put(format!("{target}/api/auth/profile"))
+                    .bearer_auth(access),
+                [("avatar", avatar)],
+            )?,
+            Self::EditProfile {
+                access,
+                username,
+                email,
+            } => {
+                let put = client
+                    .put(format!("{target}/api/auth/profile"))
+                    .bearer_auth(access);
+                match (username, email) {
+                    (Some(name), Some(address)) => {
+                        post(put, [("username", name), ("email", address)])?
+                    }
+                    (Some(name), None) => post(put, [("username", name)])?,
+                    (None, Some(address)) => post(put, [("email", address)])?,
+                    (None, None) => return Err(Error::Invalid),
+                }
+            }
             Self::ChangePassword {
                 access,
                 current,
@@ -312,6 +345,7 @@ impl Request<'_> {
         let cooldown = match self {
             Self::Login { .. } | Self::DeviceKey { .. } => Some(super::pairing_delay(true)),
             Self::Register { .. } => Some(&super::REGISTRATION),
+            Self::Health => Some(&super::READINESS),
             // A response may reach this layer after the UI revoked the
             // grant. Retain server limits independently of its receipts.
             Self::Validate { .. } | Self::Report { .. } => Some(super::pairing_delay(false)),
@@ -468,11 +502,15 @@ async fn read(
     if response.url() != url || (300..400).contains(&status) {
         return Err(Error::Unconfirmed);
     }
-    if status == 401
-        && let ResponseKind::Account(operation) = kind
+    if let ResponseKind::Account(operation) = kind
+        && (status == 401 || (operation == Operation::Edit && status == 409))
     {
         let mut reply = read_json(response, 4096).await?;
-        reply.refusal = Some(operation.refusal(&reply).ok_or(Error::Unconfirmed)?);
+        reply.refusal = Some(
+            operation
+                .refusal(status, &reply)
+                .ok_or(Error::Unconfirmed)?,
+        );
         return Ok(reply);
     }
     if matches!(status, 401 | 403) {
@@ -539,20 +577,29 @@ async fn read(
     Ok(reply)
 }
 
-// Ignore avatar and preferences without constructing a Value tree.
+// Retain nullable fields without constructing a preferences tree.
 // Typed fields reject repeated id/username keys, including escaped aliases.
 #[derive(Deserialize)]
 pub(super) struct User {
     pub(super) id: i32,
     pub(super) username: Option<String>,
-    pub(super) email: Option<String>,
+    #[serde(default, deserialize_with = "nullable_text")]
+    pub(super) email: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_text")]
+    pub(super) avatar: Option<Option<String>>,
     pub(super) role: Option<String>,
+}
+
+// Missing data must never acknowledge removal of an email or avatar.
+fn nullable_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 impl Drop for User {
     fn drop(&mut self) {
         self.username.zeroize();
         self.email.zeroize();
+        self.avatar.zeroize();
     }
 }
 

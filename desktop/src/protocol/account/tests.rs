@@ -483,3 +483,6 @@ fn isolated_server_import_account() {
         .logout(&stop, || true)
         .expect("final logout");
 }
+
+mod avatar;
+mod profile;

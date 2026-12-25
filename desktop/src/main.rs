@@ -2,6 +2,8 @@
 //! GPUI only owns the visible surface. The Windows resident owns live samples.
 mod account;
 mod account_view;
+mod automatic;
+mod avatar;
 mod background;
 mod chart;
 mod conflict;
@@ -15,6 +17,7 @@ mod migration;
 #[path = "../../src/monitor.rs"]
 mod monitor;
 mod motion;
+mod network_info;
 mod overview;
 mod pairing;
 mod palette;
@@ -38,6 +41,7 @@ mod sharing;
 #[cfg(any(windows, test))]
 mod startup;
 mod system_accent;
+mod system_view;
 mod vault;
 
 use design::*;
@@ -71,6 +75,7 @@ enum Page {
     Settings,
     Notices,
     Account,
+    System,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -82,6 +87,7 @@ enum Intent {
     ToggleTheme,
     Details,
     RecoverSettings,
+    SystemInfo,
     Minute,
     Five,
     Back,
@@ -119,6 +125,10 @@ enum Intent {
     SaveRules,
     CloseRules,
     ReviewShare,
+    ReviewStartup,
+    SaveStartup,
+    CancelStartup,
+    ForgetStartup,
     AllowBase,
     AllowApp,
     AllowTitle,
@@ -142,6 +152,7 @@ enum Intent {
     RetryPair,
     LoginMethod,
     TestServer,
+    StopTest,
     Continue,
     Verify,
     AcceptDevice,
@@ -149,6 +160,12 @@ enum Intent {
     ForgetDevice,
     RemoveDevice,
     EditSite,
+    ServerList,
+    AddServer,
+    ReviewServer,
+    RemoveServer,
+    ConfirmServerRemoval,
+    SaveServer,
     Editor,
     Notes,
     Untitled,
@@ -191,6 +208,18 @@ enum Intent {
     AccountAddress,
     SubmitAccount,
     RefreshProfile,
+    EditProfile,
+    UseServerValue,
+    KeepDraftValue,
+    EditAvatar,
+    ChooseAvatar,
+    RotateAvatar,
+    ResetAvatar,
+    ZoomInAvatar,
+    ZoomOutAvatar,
+    ApplyAvatar,
+    AdjustAvatar,
+    RemoveAvatar,
     RenewLogin,
     ChangePassword,
     SignOut,
@@ -252,6 +281,8 @@ struct Desktop {
     clicks: ClickGuard,
     user: account_view::Panel,
     picture: picture::Panel,
+    automatic: automatic::Panel,
+    device_info: system_view::Panel,
     scheme: Scheme,
     prefs: Preferences,
     ink: Ink,
@@ -315,6 +346,8 @@ impl Desktop {
         let keys = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         let (page, focus) = if demo && flag("--demo") && flag("--demo-privacy") {
             (Page::Privacy, Privacy)
+        } else if demo && flag("--demo") && flag("--demo-system") {
+            (Page::System, Back)
         } else if demo && flag("--demo") && flag("--demo-settings") {
             (Page::Settings, Settings)
         } else {
@@ -454,11 +487,9 @@ impl Desktop {
             Layout::Split
         };
         cx.observe_window_visibility(window, |s, v, w, cx| {
+            s.sync_system(w, v.is_visible(), cx);
             if !v.is_visible() {
-                s.restore_account_focus(w, cx);
-                s.picture_blur(w, cx);
-                s.restore_import_focus(w, cx);
-                s.leave_lab(cx);
+                s.on_blur(w, cx);
             }
         })
         .detach();
@@ -474,10 +505,7 @@ impl Desktop {
             if !w.is_window_active() {
                 s.shortcut_down = false;
                 s.shortcut_release = None;
-                s.restore_account_focus(w, cx);
-                s.picture_blur(w, cx);
-                s.restore_import_focus(w, cx);
-                s.leave_lab(cx);
+                s.on_blur(w, cx);
             } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled) {
                 s.refresh_theme(w, cx, false);
             } else {
@@ -490,10 +518,12 @@ impl Desktop {
             weak.upgrade()
                 .is_none_or(|view| view.update(cx, |s, cx| s.should_close(w, cx)))
         });
-        let app = Self {
+        let mut app = Self {
             clicks: ClickGuard::default(),
             user: Default::default(),
             picture: Default::default(),
+            automatic: Default::default(),
+            device_info: Default::default(),
             host,
             connect: Default::default(),
             trial: Default::default(),
@@ -539,6 +569,7 @@ impl Desktop {
             return_focus: Home,
         };
         app.apply(window, cx);
+        app.prepare_automatic(window, cx);
         if app.host.borrow().snapshot().active {
             Self::observe_reports(cx);
         }
@@ -618,7 +649,39 @@ impl Desktop {
             theme.ring = rgb(p.focus).into();
         });
     }
+    fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.host.borrow_mut().cancel_unstarted();
+        if self.page == Page::Privacy
+            && (self.automatic.busy() || self.connect.busy() || self.connect.testing())
+        {
+            // The focused control disappears below. Retain keyboard navigation
+            // on return, without activating a hidden window.
+            self.keys[Privacy as usize].focus(w, cx);
+        }
+        self.restore_account_focus(w, cx);
+        self.picture_blur(w, cx);
+        self.restore_import_focus(w, cx);
+        if !w.is_visible() || !self.hide_avatar_source(cx) {
+            self.leave_lab(cx);
+        }
+    }
+
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.automatic.busy() && !matches!(id, CancelStartup | SaveStartup | ForgetStartup) {
+            self.cancel_automatic();
+            if matches!(id, Back | Pause) {
+                self.keys[Privacy as usize].focus(w, cx);
+                cx.notify();
+                return;
+            }
+            if !matches!(
+                id,
+                Home | Privacy | Settings | Notices | AccountPage | ToggleTheme
+            ) {
+                cx.notify();
+                return;
+            }
+        }
         if self.picture.open() {
             if !matches!(
                 id,
@@ -651,6 +714,12 @@ impl Desktop {
                 }
             }
         }
+        if matches!(
+            id,
+            EditRules | OpenPicture | ReviewShare | ReviewStartup | ForgetDevice | ServerList
+        ) {
+            self.connect.clear_test();
+        }
         let mut focus = id;
         if matches!(
             id,
@@ -672,12 +741,15 @@ impl Desktop {
             return;
         }
         match id {
+            CancelStartup | SaveStartup | ForgetStartup => return self.automatic_action(id, w, cx),
             OpenPicture | CancelPicture | SendPicture | ConfirmPicture | BackToPicture
             | ZoomPicture | PictureLater | PictureKey => return self.picture_action(id, w, cx),
             AccountPage | ResumeAccount => return self.open_account(w, cx),
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
-            | SubmitAccount | RefreshProfile | RenewLogin | ChangePassword | SignOut
-            | RemoveLogin | ConfirmAccount | CancelAccount => {
+            | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
+            | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
+            | CancelAccount | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar
+            | ZoomInAvatar | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
@@ -716,11 +788,12 @@ impl Desktop {
             | NextRules | AddRule | DropRule | SaveRules | CloseRules => {
                 return self.rule_action(id, w, cx);
             }
-            ReviewShare | AllowBase | AllowApp | AllowTitle | AllowScreen | StartShare
-            | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod
+            ReviewShare | ReviewStartup | AllowBase | AllowApp | AllowTitle | AllowScreen
+            | StartShare | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod
             | RegisterMethod | SubmitRegistration | LoginExisting | ChooseName | RetryPair
-            | TestServer | Continue | Verify | AcceptDevice | CancelDevice | ForgetDevice
-            | RemoveDevice | EditSite => {
+            | TestServer | StopTest | Continue | Verify | AcceptDevice | CancelDevice
+            | ForgetDevice | RemoveDevice | EditSite | ServerList | AddServer | ReviewServer
+            | RemoveServer | ConfirmServerRemoval | SaveServer => {
                 return self.connection_action(id, w, cx);
             }
             Editor | Notes | Untitled | UnknownApp => {
@@ -728,6 +801,14 @@ impl Desktop {
             }
             Start | Cancel | Confirm | Forget => return self.pair_action(id, w, cx),
             Home => self.page = Page::Overview,
+            SystemInfo => {
+                if self.page != Page::Overview {
+                    return;
+                }
+                self.page = Page::System;
+                self.return_focus = SystemInfo;
+                focus = Back;
+            }
             Back => {
                 self.page = Page::Overview;
                 focus = if self.return_focus == Details && self.host.borrow().snapshot().active {
@@ -737,6 +818,7 @@ impl Desktop {
                 };
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
+                self.refresh_automatic();
                 if self.page == Page::Overview {
                     self.return_focus = if matches!(id, Details | RecoverSettings) {
                         id
@@ -856,6 +938,7 @@ impl Desktop {
             return;
         }
         let action = match (key.modifiers.control, key.key.as_str()) {
+            (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
             (true, ".") if self.picture.open() => CancelPicture,
             (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
@@ -867,6 +950,17 @@ impl Desktop {
             }
             (false, "escape") if self.ask_close => CancelClose,
             _ if self.ask_close => return,
+            (false, key) if self.page == Page::System && self.device_info.scroll_key(key) => {
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            (false, key) if self.page == Page::Account && self.avatar_key(key, w, cx) => {
+                w.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             (true, "w") => {
                 cx.stop_propagation();
                 if !self.tray && self.prefs.close == preferences::CloseAction::Tray {
@@ -892,6 +986,8 @@ impl Desktop {
             (true, "1") => Home,
             (true, "2") => Privacy,
             (true, "3") => AccountPage,
+            (true, "4") if self.page == Page::Overview => SystemInfo,
+            (false, "escape") if self.connect.servers_open() => CancelDevice,
             (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
             (true, "t") => ToggleTheme,
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
@@ -902,6 +998,7 @@ impl Desktop {
                 CancelPicker
             }
             (false, "escape") if self.page == Page::Privacy && self.connect.editing() => CloseRules,
+            (false, "escape") if self.page == Page::Privacy && self.connect.testing() => StopTest,
             (false, "escape") if self.page == Page::Privacy && self.connect.busy() => CancelDevice,
             (false, "escape") if self.page != Page::Overview => Back,
             _ => return,
@@ -917,13 +1014,14 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let p = self.ink;
-        let handle = self.keys[id as usize].clone();
+        let handle = self.keys[if id == StopTest { TestServer } else { id } as usize].clone();
         let bound_grant = matches!(id, RetryNow | WithdrawApp | WithdrawTitle | WithdrawScreen)
             .then(|| self.host.borrow().snapshot().grant_id);
         let primary = matches!(
             id,
             Details
                 | ConfirmPicture
+                | SaveStartup
                 | RecoverSettings
                 | Start
                 | Confirm
@@ -931,6 +1029,7 @@ impl Desktop {
                 | Continue
                 | Verify
                 | SubmitAccount
+                | ApplyAvatar
                 | ConfirmAccount
                 | EnterServer
                 | SubmitRegistration
@@ -941,6 +1040,8 @@ impl Desktop {
                 | StartShare
                 | CommitImport
                 | SaveRules
+                | ReviewServer
+                | SaveServer
                 | AddSelected
                 | KeepRunning
                 | Pause
@@ -1017,6 +1118,19 @@ impl Desktop {
                 if matches!(
                     id,
                     OpenPicture
+                        | ServerList
+                        | AddServer
+                        | ReviewServer
+                        | RemoveServer
+                        | ConfirmServerRemoval
+                        | SaveServer
+                        | CancelDevice
+                        | TestServer
+                        | StopTest
+                        | CancelStartup
+                        | SaveStartup
+                        | ForgetStartup
+                        | ReviewStartup
                         | PictureLater
                         | PictureKey
                         | SendPicture
@@ -1039,7 +1153,7 @@ impl Desktop {
                             s.retry_motion = Some(Instant::now());
                         }
                     } else {
-                        s.host.borrow_mut().revoke(
+                        let narrowed = s.host.borrow_mut().revoke(
                             grant_id,
                             match id {
                                 WithdrawApp => privacy::Withdrawal::App,
@@ -1048,6 +1162,7 @@ impl Desktop {
                                 _ => return,
                             },
                         );
+                        s.after_withdrawal(narrowed);
                     }
                     let next = if s.host.borrow().snapshot().active {
                         Pause
@@ -1119,7 +1234,7 @@ impl Desktop {
             (AccountPage, Page::Account, Icon::Account, "账号"),
             (Settings, Page::Settings, Icon::Settings, "设置"),
         ] {
-            let on = self.page == page;
+            let on = self.page == page || (id == Home && self.page == Page::System);
             nav = nav.child(
                 self.button(id, name, on, cx)
                     .when(small, |e| e.px(px(6.)))
@@ -1160,7 +1275,7 @@ impl Desktop {
             )
     }
 
-    fn secondary(&self, area: f32, w: &mut Window, cx: &Context<Self>) -> Div {
+    fn secondary(&self, area: f32, tall: f32, w: &mut Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let narrow = area < 580.;
         let now = self.now();
@@ -1169,6 +1284,7 @@ impl Desktop {
             Page::Account => "账号",
             Page::Privacy => "上报与隐私",
             Page::Notices => "本机提醒",
+            Page::System => "网络与系统信息",
             _ => "设置",
         };
         let line = |name: &'static str, value: &'static str| {
@@ -1204,7 +1320,8 @@ impl Desktop {
             .px(px(if narrow { 14. } else { 24. }))
             .py(px(12.));
         match self.page {
-            Page::Account => return self.account_body(body, box_area, narrow, w, cx),
+            Page::System => return self.system_body(body, area, tall),
+            Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
             Page::Settings => {
                 if self.ask_close {
                     return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
@@ -1280,6 +1397,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_system(w, w.is_visible(), cx);
         if self.ask_close {
             return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
         }
@@ -1308,7 +1426,7 @@ impl Render for Desktop {
         let body = if self.page == Page::Overview {
             self.overview(area, tall, w, cx)
         } else {
-            self.secondary(area, w, cx)
+            self.secondary(area, tall, w, cx)
         };
         div()
             .flex()
@@ -1336,6 +1454,7 @@ impl Render for Desktop {
             .child(nav)
             .child(
                 col()
+                    .id(("startup-stage", self.automatic.scroll_step()))
                     .min_h_0()
                     .flex_1()
                     .when(report.active && self.page != Page::Overview, |e| {

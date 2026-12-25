@@ -1,5 +1,6 @@
 //! Session changes invalidate outstanding forms even if GPUI was suspended.
 //! The shell thread interrupts a request directly, without waiting for a redraw.
+mod visibility;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -9,12 +10,14 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 struct Gate {
     current: Weak<AtomicBool>,
     account: Weak<AtomicBool>,
+    probe: Weak<AtomicBool>,
     closing: bool,
 }
 
 static REQUEST: Mutex<Gate> = Mutex::new(Gate {
     current: Weak::new(),
     account: Weak::new(),
+    probe: Weak::new(),
     closing: false,
 });
 
@@ -35,29 +38,40 @@ pub fn registered(available: bool) {
 pub fn interrupt() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
     let slot = REQUEST.lock().unwrap_or_else(|p| p.into_inner());
-    for request in [&slot.current, &slot.account] {
+    for request in [&slot.current, &slot.account, &slot.probe] {
         if let Some(stop) = request.upgrade() {
             stop.store(true, Ordering::Release);
         }
     }
 }
 
-// Do not replace the active sharing token while managing a login.
-pub fn watch_account(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
-    let Ok(mut slot) = REQUEST.lock() else {
+// Login and anonymous readiness requests must never take ownership of
+// each other's cancellation signal or that of an active report.
+fn watch_separate(
+    stop: &Arc<AtomicBool>,
+    epoch: u64,
+    select: fn(&mut Gate) -> &mut Weak<AtomicBool>,
+) -> bool {
+    let Ok(mut gate) = REQUEST.lock() else {
         return false;
     };
-    if slot.closing
-        || generation() != epoch
-        || slot
-            .account
-            .upgrade()
-            .is_some_and(|s| !s.load(Ordering::Acquire))
-    {
+    if gate.closing || generation() != epoch {
         return false;
     }
-    slot.account = Arc::downgrade(stop);
+    let slot = select(&mut gate);
+    if slot.upgrade().is_some_and(|s| !s.load(Ordering::Acquire)) {
+        return false;
+    }
+    *slot = Arc::downgrade(stop);
     true
+}
+
+pub fn watch_account(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
+    watch_separate(stop, epoch, |g| &mut g.account)
+}
+
+pub fn watch_probe(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
+    watch_separate(stop, epoch, |g| &mut g.probe)
 }
 
 pub fn watch(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
@@ -83,8 +97,10 @@ pub fn close_for_tray_exit(exit: &Arc<AtomicBool>) -> Option<Arc<AtomicBool>> {
         return None;
     }
     slot.closing = true;
-    if let Some(stop) = slot.account.upgrade() {
-        stop.store(true, Ordering::Release);
+    for request in [&slot.account, &slot.probe] {
+        if let Some(stop) = request.upgrade() {
+            stop.store(true, Ordering::Release);
+        }
     }
     let previous = slot.current.upgrade();
     slot.current = Arc::downgrade(exit);
@@ -178,6 +194,44 @@ pub fn available() -> bool {
             && used == 16
             && name[7] == 0
             && String::from_utf16_lossy(&name[..7]).eq_ignore_ascii_case("default")
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PaintedArea {
+    edges: [f32; 4],
+    scale: f32,
+    viewport: [f32; 2],
+}
+
+impl PaintedArea {
+    pub(crate) fn read(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, w: &gpui_kit::Window) -> Self {
+        let size = w.viewport_size();
+        Self {
+            edges: [
+                bounds.left().into(),
+                bounds.top().into(),
+                bounds.right().into(),
+                bounds.bottom().into(),
+            ],
+            scale: w.scale_factor(),
+            viewport: [size.width.into(), size.height.into()],
+        }
+    }
+
+    pub(crate) fn fits(self, window: Foreground) -> bool {
+        visibility::fits(window.handle(), self.edges, self.scale, self.viewport)
+    }
+}
+
+pub(crate) fn screen_on() -> bool {
+    #[cfg(all(windows, not(test)))]
+    {
+        crate::power_status::read().screen == Some("on")
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        false
     }
 }
 

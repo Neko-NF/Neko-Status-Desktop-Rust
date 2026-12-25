@@ -2,16 +2,14 @@
 //! Windows user, whereas the resident single-instance guard is per session.
 //! A transient kernel object serializes cooperating writers across sessions.
 //! WinCred still cannot compare-and-swap against unrelated applications.
-use super::AccountError;
 use sha2::{Digest, Sha256};
 use std::{
     fmt::Write,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{
-        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, SetLastError,
-    },
+    Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, SetLastError},
     Security::{
         GetLengthSid, GetTokenInformation, IsValidSid, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
         TOKEN_USER, TokenUser,
@@ -19,18 +17,11 @@ use windows_sys::Win32::{
     System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken},
 };
 
-pub(super) struct Handle(HANDLE);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: created only for an owned, successfully opened handle.
-        unsafe { CloseHandle(self.0) };
-    }
-}
+pub(super) type Handle = OwnedHandle;
 
 // No usernames in object names. Never use a shared fallback if the process
 // token cannot be queried or the object cannot be created.
-fn user_lock_name() -> Option<Vec<u16>> {
+fn user_lock_name(slot: &str) -> Option<Vec<u16>> {
     #[repr(C)]
     struct Buffer {
         token: TOKEN_USER,
@@ -43,7 +34,8 @@ fn user_lock_name() -> Option<Vec<u16>> {
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
         return None;
     }
-    let token = Handle(raw);
+    // SAFETY: unique non-null handle returned by OpenProcessToken.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut buf = Buffer {
         token: TOKEN_USER::default(),
         sid_space: [0; SECURITY_MAX_SID_SIZE as usize],
@@ -53,7 +45,7 @@ fn user_lock_name() -> Option<Vec<u16>> {
     // variable-length SID. Both output pointers stay valid across the call.
     if unsafe {
         GetTokenInformation(
-            token.0,
+            token.as_raw_handle(),
             TokenUser,
             (&raw mut buf).cast(),
             size_of::<Buffer>() as u32,
@@ -80,26 +72,27 @@ fn user_lock_name() -> Option<Vec<u16>> {
     }
     // SAFETY: the byte range was checked against the returned buffer size.
     let key = Sha256::digest(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), n) });
-    let mut name = String::from("Global\\NekoDesktop.Account.v1.");
+    let mut name = format!("Global\\NekoDesktop.{slot}.v1.");
     for byte in key {
         write!(&mut name, "{byte:02x}").ok()?;
     }
     Some(name.encode_utf16().chain([0]).collect())
 }
 
-pub(super) fn acquire() -> Result<Handle, AccountError> {
-    let name = user_lock_name().ok_or(AccountError::Busy)?;
+pub(super) fn acquire(slot: &str) -> Result<Handle, ()> {
+    let name = user_lock_name(slot).ok_or(())?;
     // SAFETY: name is terminated and lives through the call. We use the
     // object's lifetime, not thread ownership: contention never blocks.
     unsafe {
         SetLastError(ERROR_SUCCESS);
         let raw = CreateMutexW(null(), 0, name.as_ptr());
         if raw.is_null() {
-            return Err(AccountError::Busy);
+            return Err(());
         }
-        let handle = Handle(raw);
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            return Err(AccountError::Busy);
+        let existing = GetLastError() == ERROR_ALREADY_EXISTS;
+        let handle = OwnedHandle::from_raw_handle(raw);
+        if existing {
+            return Err(());
         }
         Ok(handle)
     }
