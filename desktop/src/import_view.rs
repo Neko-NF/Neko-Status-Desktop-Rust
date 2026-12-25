@@ -371,6 +371,9 @@ impl Desktop {
                 let next = file.portable.apply(self.prefs);
                 let seconds = file.interval.unwrap_or(self.interval);
                 if rules == self.profile.rules && next == self.prefs && seconds == self.interval {
+                    if file.ignored == [migration::MISSING_FONT] {
+                        return Err("旧版字体在本机不可用，其他设置与本机相同。");
+                    }
                     if !file.ignored.is_empty() {
                         return Err("部分旧设置格式不受支持。其余设置与本机相同，未导入。");
                     }
@@ -522,9 +525,26 @@ impl Desktop {
                         p.text,
                     )),
             )
-            .child(row().gap(dp(8.)).flex_wrap().child(text(review.label,14.,p.accent))
-                .when(!undo,|e|e.child(self.button(ChooseSource,"重新选择",false,cx).child("重新选择").a11y_disabled(false))))
-            .when(review.backup, |e|e.child(text("这是备份，请核对最近添加的排除项是否齐全。",14.,p.warning)))
+            .child(
+                row()
+                    .gap(dp(8.))
+                    .flex_wrap()
+                    .child(text(review.label, 14., p.accent))
+                    .when(!undo, |e| {
+                        e.child(
+                            self.button(ChooseSource, "重新选择", false, cx)
+                                .child("重新选择")
+                                .a11y_disabled(false),
+                        )
+                    }),
+            )
+            .when(review.backup, |e| {
+                e.child(text(
+                    "这是备份，请核对最近添加的排除项是否齐全。",
+                    14.,
+                    p.warning,
+                ))
+            })
             .child(text(
                 if undo {
                     "将恢复下列设置。手动添加或移除的排除项会保留。"
@@ -574,8 +594,16 @@ impl Desktop {
                 ))
             })
             .when(
-                undo && self.prefs == review.next && self.interval == review.seconds && self.profile.rules == review.rules,
-                |e| e.child(text("当前设置和导入前相同。确认还原后将清除这次导入记录。", 14., p.text)),
+                undo && self.prefs == review.next
+                    && self.interval == review.seconds
+                    && self.profile.rules == review.rules,
+                |e| {
+                    e.child(text(
+                        "当前设置和导入前相同。确认还原后将清除这次导入记录。",
+                        14.,
+                        p.text,
+                    ))
+                },
             )
             .when(self.prefs.mode != review.next.mode, |e| {
                 e.child(line(
@@ -584,7 +612,8 @@ impl Desktop {
                 ))
             })
             .when(
-                self.prefs.night != review.next.night || (self.prefs.mode != review.next.mode && review.next.mode == Mode::Scheduled),
+                self.prefs.night != review.next.night
+                    || (self.prefs.mode != review.next.mode && review.next.mode == Mode::Scheduled),
                 |e| {
                     e.child(line(
                         "深色时间段",
@@ -601,6 +630,16 @@ impl Desktop {
                     && review.next.night.start == review.next.night.end,
                 |e| e.child(text("深色时段起止相同，将全天使用浅色。", 13., p.warning)),
             )
+            .when(self.prefs.font != review.next.font, |e| {
+                e.child(line(
+                    "界面字体",
+                    format!(
+                        "{}  →  {}",
+                        self.prefs.font.label(),
+                        review.next.font.label()
+                    ),
+                ))
+            })
             .when(self.prefs.scale != review.next.scale, |e| {
                 e.child(line(
                     "界面缩放",
@@ -692,13 +731,16 @@ impl Desktop {
                 )
                 .child(text("更改间隔不会开启截图。", 13., p.quiet))
             })
-            .when(self.interval != review.seconds && review.seconds >= 300, |e| {
-                e.child(text(
-                    "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
-                    13.,
-                    p.warning,
-                ))
-            })
+            .when(
+                self.interval != review.seconds && review.seconds >= 300,
+                |e| {
+                    e.child(text(
+                        "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
+                        13.,
+                        p.warning,
+                    ))
+                },
+            )
             .when(self.profile.rules != review.rules, |e| {
                 e.child(line(
                     "排除名单",

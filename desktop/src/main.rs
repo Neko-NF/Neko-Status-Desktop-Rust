@@ -105,6 +105,7 @@ enum Intent {
     ScaleDown,
     ScaleUp,
     ScaleReset,
+    FontReset,
     Blue,
     Iris,
     Graphite,
@@ -288,6 +289,7 @@ struct Desktop {
     device_info: system_view::Panel,
     scheme: Scheme,
     prefs: Preferences,
+    fonts: settings::font::Fonts,
     ink: Ink,
     field: Entity<InputState>,
     invalid: bool,
@@ -535,6 +537,7 @@ impl Desktop {
             wait: None,
             candidate_seen: None,
             prefs,
+            fonts: Default::default(),
             ink,
             persist,
             field,
@@ -571,6 +574,7 @@ impl Desktop {
             keys,
             return_focus: Home,
         };
+        app.sync_font(window, cx);
         app.apply(window, cx);
         app.prepare_automatic(window, cx);
         if app.host.borrow().snapshot().active {
@@ -633,6 +637,7 @@ impl Desktop {
             cx,
         );
         KitTheme::update(cx, |theme| {
+            theme.font_family = self.fonts.active.family.clone();
             theme.primary = rgb(p.accent).into();
             theme.background = rgb(p.base).into();
             theme.foreground = rgb(p.text).into();
@@ -837,8 +842,9 @@ impl Desktop {
                     }
                     _ => Page::Privacy,
                 };
-                #[cfg(windows)]
                 if self.page == Page::Settings {
+                    self.sync_font(w, cx);
+                    #[cfg(windows)]
                     self.refresh_startup();
                 }
                 if matches!(id, Details | RecoverSettings) {
@@ -858,6 +864,7 @@ impl Desktop {
                 self.refresh_theme(w, cx, true);
             }
             ScaleDown | ScaleUp | ScaleReset => self.change_scale(id, w, cx),
+            FontReset => return self.reset_font(w, cx),
             Auto | Light | Dark | Scheduled | ApplyNight | Blue | Iris | Graphite | Lavender
             | Apricot | Sakura | Ocean | WindowsAccent | Apply | Reset => {
                 self.change_settings(id, w, cx)
@@ -1150,6 +1157,7 @@ impl Desktop {
                         | ScaleDown
                         | ScaleUp
                         | ScaleReset
+                        | FontReset
                         | PreviewSettings
                         | ChooseSource
                         | CancelImport
@@ -1209,10 +1217,9 @@ impl Desktop {
             w.request_animation_frame();
         }
         let demo = self.fixed.is_some();
-        let brand = row()
-            .gap(dp(7.))
-            .child(logo(p.accent))
-            .when(!small, |e| e.child(bold("Neko", 22., p.text)));
+        let brand = row().gap(dp(7.)).child(logo(p.accent)).when(!small, |e| {
+            e.child(bold("Neko", 22., p.text).font_family(UI_FONT))
+        });
         let mut nav = if side {
             col()
                 .w(dp(184.))
@@ -1452,7 +1459,7 @@ impl Render for Desktop {
             .flex()
             .when(!side, |e| e.flex_col())
             .size_full()
-            .font_family(UI_FONT)
+            .font(self.fonts.active.clone())
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
             .capture_any_mouse_down(cx.listener(|s, e, w, cx| {

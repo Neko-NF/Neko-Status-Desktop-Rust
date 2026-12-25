@@ -38,6 +38,42 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn imported_font_and_scale_reopen_and_undo_together_without_importing_grants() {
+    use crate::preferences::{UiFont, UiScale};
+    let dir = Fixture::new();
+    let mut profile = dir.open();
+    let prior = Preferences {
+        font: UiFont::try_from("Noto Sans SC".to_string()).unwrap(),
+        scale: UiScale::try_from(90).unwrap(),
+        ..profile.prefs
+    };
+    assert!(profile.save(prior, 10));
+    let before = fs::read(dir.0.join(SETTINGS)).unwrap();
+    fs::create_dir_all(dir.old().parent().unwrap()).unwrap();
+    let old = r#"{"uiFont":"宋体","uiScale":125,"enableReport":true,"enableScreenshot":true}"#;
+    fs::write(dir.old(), old).unwrap();
+    let font = UiFont::try_from("SimSun".to_owned()).unwrap();
+    let preview = crate::migration::inspect_with_fonts(&dir.0, &[font]).unwrap();
+    let predicted = preview.portable.apply(prior);
+    assert_eq!(predicted.font, font);
+    assert_eq!(predicted.scale.percent(), 125);
+    assert!(profile.import(&preview, || false).is_err());
+    assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), before);
+    profile.import(&preview, || true).unwrap();
+    let mut next = dir.open();
+    assert_eq!(next.prefs, predicted);
+    assert!(
+        !fs::read_to_string(dir.0.join(SETTINGS))
+            .unwrap()
+            .contains("enable")
+    );
+    assert_eq!(next.rollback_settings().unwrap().0, prior);
+    next.undo(|| true).unwrap();
+    assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), before);
+    assert_eq!(fs::read_to_string(dir.old()).unwrap(), old);
+}
+
+#[test]
 fn zoom_import_reopens_at_the_selected_stop_and_undo_restores_the_entire_profile() {
     let dir = Fixture::new();
     let mut profile = dir.open();

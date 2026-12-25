@@ -129,7 +129,7 @@ pub enum Icon {
 }
 impl Icon {
     // Original paths on a 24-unit grid. Bell has its own provenance and motion.
-    pub fn draw(self, color: u32, side: f32) -> Svg {
+    pub fn svg(self) -> String {
         let path = match self {
             Self::Timer => "M9 2h6M12 2v3M18 7l2-2M20 13a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM12 9v4l3 2",
             Self::Check => "M4 12l5 5L20 6",
@@ -161,11 +161,14 @@ impl Icon {
             Self::Back => "M20 12H5m6-6-6 6 6 6",
             Self::Monitor => "M4 4h16q2 0 2 2v10H2V6q0-2 2-2ZM12 16v4m-5 0h10",
         };
-        let data = format!(
+        format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="{path}" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
-        );
+        )
+    }
+
+    pub fn draw(self, color: u32, side: f32) -> Svg {
         svg()
-            .data(data.as_bytes())
+            .data(self.svg().as_bytes())
             .size(dp(side))
             .text_color(rgb(color))
             .flex_none()

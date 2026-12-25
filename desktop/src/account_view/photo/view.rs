@@ -331,7 +331,7 @@ impl Desktop {
                         );
                 } else {
                     controls = controls
-                        .child(note("拖动或用方向键移动图片，滚轮缩放。"))
+                        .child(note("拖动或按方向键移动，滚轮缩放。"))
                         .child(
                             actions()
                                 .when_else(

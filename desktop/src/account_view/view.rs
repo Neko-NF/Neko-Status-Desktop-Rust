@@ -97,9 +97,14 @@ impl Desktop {
         if let Some(photo) = &self.user.avatar
             && let Status::Known(who) = host.account.status()
         {
-            return body
-                .max_w(dp(720.))
-                .child(self.avatar_view(panel, photo, who, narrow, tall, cx));
+            return body.max_w(dp(720.)).child(self.avatar_view(
+                panel,
+                photo,
+                who,
+                narrow && (!short_crop || w.viewport_size().width.as_f32() / ui_factor(w) < 480.),
+                tall,
+                cx,
+            ));
         }
         if let Some(editor) = &self.user.editor
             && matches!(self.user.confirm, None | Some((SubmitAccount, _)))

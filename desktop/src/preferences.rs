@@ -2,7 +2,9 @@
 use crate::palette::{Accent, PRESETS, Scheme};
 use gpui_kit::WindowAppearance;
 use std::path::PathBuf;
+mod font;
 mod profile;
+pub use font::UiFont;
 mod scale;
 pub use profile::{Profile, Revisions};
 pub use scale::UiScale;
@@ -123,6 +125,7 @@ impl CloseAction {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
+    pub font: UiFont,
     pub scale: UiScale,
     pub close: CloseAction,
     pub screenshot: ScreenshotTiming,
@@ -138,6 +141,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            font: UiFont::default(),
             scale: UiScale::default(),
             close: CloseAction::default(),
             screenshot: ScreenshotTiming::default(),
@@ -283,6 +287,7 @@ impl Preferences {
             None => Accent::Preset(value.parse().ok()?),
         };
         let prefs = Self {
+            font: UiFont::default(),
             scale: UiScale::default(),
             close: CloseAction::default(),
             screenshot: ScreenshotTiming::default(),
@@ -334,6 +339,7 @@ mod tests {
                 Accent::Custom(0x001aff),
             ] {
                 let prefs = Preferences {
+                    font: UiFont::default(),
                     scale: UiScale::default(),
                     close: CloseAction::default(),
                     screenshot: ScreenshotTiming::default(),

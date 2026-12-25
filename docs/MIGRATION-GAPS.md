@@ -14,7 +14,7 @@
 |07、08、12|S v2/status/report 需要 multipart 的 data.deviceKey，保存前删除。相同 appName 且相隔不足 10 分钟可合并。缺图或媒体可能沿用旧值。devices 用小于 5 分钟，widget/status 用 15 分钟。|空库确认仅应用的名称，图像停发后旧图可留存。核对显示分组和真实屏幕、电池缺测。状态成功不推断图片成功。校验 lifecycle 事件回显，断网和撤销后不补传，不承诺立即离线或删除旧图。独立 device/meta 不得绕过停发。|
 |09–11|16×10 保护图仍可看出背景布局。只开图也须本地读前台程序名。已支持窗口列表。有名单且本轮允许截图时另核对主屏相交进程。透明、遮挡、瞬态和跨屏有误判风险。定时只用保护图，清晰图须手动预览最终 PNG 并再次确认，旧授权和截图不导入。S 保留上次图片，取消不能撤回在途请求。|GPUI 合成小窗复验了查看中途滚走不能解锁。每次检查只看到当时的遮挡，无法证明帧已真正呈现或捕获检查间隙的变化。Windows 上核对主屏、预览键盘焦点、缩放裁切、虚拟桌面切换、快捷键冲突、失焦、最终像素、单次确认、遮挡与整张跳过。验证定时和自动仅发送保护图，独立间隔生效，失败不回落原图。|
 |13–15、37|已加入 WTS 注册重试、托盘退出先停及终止错误引导，新增托盘与显示监听重试，开机启动项回读，需核实登录和托盘失效退路。旧版延迟自动上报涉及持久权限。|托盘先撤权再退出，监测可恢复，失败引向配对或重开。测单次截图短于采样周期时托盘提示是否及时更新，以及 Explorer、休眠、弱网、429、改密、到期、无托盘与登录项冲突。逐项记住上报默认关闭。确认仅在目标、账号或设备身份、规则和授权一致时才可显示倒计时。倒计时中不联网、无敏感采集。不可见、取消、过期或撤销均不启动。|
-|16、19–21|已可预览不同来源，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先补窗口行为、字体、缩放、通知和更新偏好。|
+|16、19–21|已可预览不同来源，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先补窗口行为、通知和更新偏好，实测 Windows 字形和混合 DPI。|
 |18|本机只看 Windows 标明已连接的硬件以太网、无线局域网和移动宽带。未实测驱动误标、桥接和虚拟化直通。旧版无独立网速偏好。|对齐任务管理器单位和时间窗，分开验证零流量、缺样本、睡眠、换卡、禁用再启用、驱动无响应和后台开销。|
 |22、23|缺正式安装、可信更新和独立验收。|按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、坏包拒绝、断电后回退和干净卸载。|
 
@@ -33,13 +33,13 @@
 - v2 安装与便携同用 `%APPDATA%\Neko Next Electron\profile.v1.json` 和 `.bak`。开发版 `Neko Next Electron Dev`、隔离根 `NEKO_NEXT_HOME` 和 `legacy` 不作为普通导入源。Windows 检测到旧隔离变量时，普通启动终止，避免误开模拟或连接本机常驻。见 `client/host/main.ts:20–35,396–397`、`store.ts:445–452`。v2 备份可能无地址、无凭据。勿把其它同名 profile 或浏览器缓存当设置。
 - Rust `desktop/src/migration/sources.rs` 在 Windows 普通模式响应预览。按 v2、四个 v1 目录，每个主文件在备份前，列举最多十份可打开文件的来源和修改时间。仅列举时不读正文。参照 [VS Code 配置预览](https://code.visualstudio.com/docs/configure/profiles)，先选一份，再核对与当前设置的差异。只解析所选文件，不拼接多份或自动改选。旧文件只读。v2 限 128 KiB，v1 限 4 MiB，验证 UTF-8、重复键、深度、普通文件和路径，拒绝硬链接及重解析点。
 - 为防旧版恢复主文件后继续导入更旧的备份，预览和提交还核对排在前面各路径的缺失、错误或元数据状态，复算可读且未超限文件的字节摘要。预览不占用文件，确认时用 [FILE_SHARE_READ](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) 持有所选来源，直到本机替换完成。没有跨目录事务。核实本机磁盘较慢或十份配置接近上限时同步提交的耗时。
-- Rust `desktop/src/preferences.rs`、`preferences/profile.rs` 写 `%LOCALAPPDATA%\NekoStatusDesktopRust\settings-v1`，格式为 `version=1`、`active`、`undo`，两组值均含 `appearance`（模式、深色时段、主题色、备用色、高对比与减动）、`interval`、`rules`，可选 `screenshot`（timed、seconds，仅频率）与 `close`。仅无新文件时读旧 Rust `appearance-v1`。暂存、同步、回读、复查、同目录替换和目标回读完成才更新内存。导入前值与当前值同文件，能撤回一次导入，无法靠它修复整份损坏文件。WinCred 用户级 `Neko-NF/NekoStatusDesktopRust/device-v1` 另存经确认的服务源和设备密钥，分享授权只在内存。用户勾选「记住登录」时，独立的 `account-v1` 保存版本、服务源、UID、登录实例、续期到期时间和刷新令牌及校验值，密码和访问令牌不落盘。不从旧配置恢复，导入和回退不改这两项。
+- Rust `desktop/src/preferences.rs`、`preferences/profile.rs` 写 `%LOCALAPPDATA%\NekoStatusDesktopRust\settings-v1`，格式为 `version=1`、`active`、`undo`，两组值均含 `appearance`（模式、深色时段、主题色、备用色、高对比与减动）、`interval`、`rules`，可选 `screenshot`（timed、seconds，仅频率）、`close`、`font`（已选家族）与 `scale`（百分比）。默认字体和 100% 不写扩展键。仅无新文件时读旧 Rust `appearance-v1`。暂存、同步、回读、复查、同目录替换和目标回读完成才更新内存。导入前值与当前值同文件，能撤回一次导入，无法靠它修复整份损坏文件。WinCred 用户级 `Neko-NF/NekoStatusDesktopRust/device-v1` 另存经确认的服务源和设备密钥，分享授权只在内存。用户勾选「记住登录」时，独立的 `account-v1` 保存版本、服务源、UID、登录实例、续期到期时间和刷新令牌及校验值，密码和访问令牌不落盘。不从旧配置恢复，导入和回退不改这两项。
 
 | main 键与默认或含义 | rewrite-v2 对应项 | Rust 行为与剩余工作 |
 | --- | --- | --- |
 | `themeMode` 默认 light，`darkModeStart` 18:00、`darkModeEnd` 07:00 | `prefs.theme` 默认 system | 明暗、system 可导入。v1 auto 以本地时间定时深色，可跨午夜。时段未填按旧版默认，格式异常时提示并保留本机值。已保存时段可手动切换后恢复。 |
 | `seedColor` 默认 #0ea5e9、`customSeedColor` 默认空，历史启动页还读 `themeColor` | 无 | 当前色优先 seedColor，缺失时兼顾 themeColor，独立保留备用自定义色。预览原始 RGB，显示时修正对比度。无效项不覆盖本机值。 |
-| `uiScale` 100、`uiFont` 空 | `prefs.reduced` 默认 false | 缩放档 75/90/100/110/125/150/175/200%，字体为已安装家族。缺可恢复的本机控件、字体回退和 DPI 验收。v2 reduced 已映射 still。 |
+| `uiScale` 100、`uiFont` 空 | `prefs.reduced` 默认 false | 只接受旧控件的 75/90/100/110/125/150/175/200%。字体为空恢复系统默认，其他值须匹配本机家族，可识别常见中文别名。不支持的值提示并保留当前选择，缺项不覆盖。确认前复核来源。若之后字体卸载，回落到默认并保留原选择。v2 reduced 映射 still。 |
 | `reportInterval` 10 秒、`reportIntervalMode` auto/custom | `prefs.interval` 默认 10，允许 5/10/15/30/60/120/300 | v1 整数 5–3600 秒，v2 按其七档校验。预设和输入共用秒值，授权及调度使用所存间隔。达到 300 秒警告离线窗口。两代未发现可迁移的本机采样键，Rust 仍每 5 秒采样。 |
 | `privacyRules` 空数组 | `excluded` 空数组 | 合并首个拼写、同名去重，最多 64 个合法 exe，每项最多 128 个 UTF-16 单元。不能安全匹配的规则或溢出应拒绝整批并给出原因。v1 能归一化路径或无后缀名称，Rust 拒绝这些变体。撤回时保留手工规则。 |
 | `enableIncognito` false、`incognitoScope` screenshot/title/both、`blurAllScreenshots` false | 授权范围仅内存 | 不继承授权。v1 读配置时清除隐身开关，截图模糊失败可能保留原图。Rust 前台命中排除名单时跳过附加读取，默认不采集，需解释背景窗口仍可能出现在色块中。 |

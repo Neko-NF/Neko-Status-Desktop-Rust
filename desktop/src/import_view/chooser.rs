@@ -99,7 +99,12 @@ enum Found {
 }
 
 impl Request {
-    fn run(self, demo: bool, live: impl Fn() -> bool) -> Result<Found, &'static str> {
+    fn run(
+        self,
+        demo: bool,
+        fonts: &[preferences::UiFont],
+        live: impl Fn() -> bool,
+    ) -> Result<Found, &'static str> {
         match self {
             Self::Discover if demo => Ok(Found::Options(vec![
                 Choice::Example { backup: false },
@@ -115,7 +120,7 @@ impl Request {
                 ))
             }
             Self::Read(Choice::Existing(source)) if !demo => Ok(Found::Preview(
-                Some(source.preview_while(live)?),
+                Some(source.preview_while(fonts, live)?),
                 source.backup,
             )),
             Self::Read(Choice::Example { backup }) if demo => Ok(Found::Preview(None, backup)),
@@ -208,6 +213,7 @@ impl Desktop {
         self.transfer.review = None;
         self.transfer.notice = None;
         self.transfer.reading = true;
+        let fonts = self.fonts.families.clone();
         let started = Instant::now();
         self.keys[CancelImport as usize].focus(w, cx);
         self.transfer.task = Some(cx.spawn_in(w, async move |weak, cx| {
@@ -227,7 +233,7 @@ impl Desktop {
                     if !live() {
                         return Err(EXPIRED);
                     }
-                    request.run(demo, live)
+                    request.run(demo, &fonts, live)
                 })
                 .await;
             drop(reading);

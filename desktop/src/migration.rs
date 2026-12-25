@@ -21,6 +21,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 type Bytes = Zeroizing<Vec<u8>>;
 const READ: &str = "旧配置无法安全读取。请检查文件类型、大小和权限。";
 const RULES: &str = "旧排除名单无效或合并后超过 64 项，未导入。";
+pub const MISSING_FONT: &str = "界面字体（本机不可用）";
 const PROFILE: usize = 128 * 1024;
 const LEGACY: usize = 4 * 1024 * 1024;
 
@@ -47,6 +48,7 @@ const SOURCES: [(&str, [&str; 2]); 5] = [
 
 #[derive(PartialEq, Default)]
 pub struct Portable {
+    pub font: Option<crate::preferences::UiFont>,
     pub scale: Option<crate::preferences::UiScale>,
     pub screenshot: Option<crate::preferences::ScreenshotTiming>,
     pub close: Option<crate::preferences::CloseAction>,
@@ -61,6 +63,7 @@ impl Portable {
     pub fn apply(&self, current: Preferences) -> Preferences {
         let accent = self.seed.map(Accent::Custom).unwrap_or(current.accent);
         Preferences {
+            font: self.font.unwrap_or(current.font),
             scale: self.scale.unwrap_or(current.scale),
             close: self.close.unwrap_or(current.close),
             screenshot: self.screenshot.unwrap_or(current.screenshot),
@@ -80,7 +83,7 @@ impl Portable {
 #[derive(PartialEq)]
 pub struct Preview {
     pub source: &'static str,
-    pub portable: Portable,
+    pub portable: Box<Portable>,
     pub interval: Option<u32>,
     pub ignored: Vec<&'static str>,
     pub rules: Vec<String>,
@@ -146,11 +149,19 @@ fn legacy_directory() -> Result<PathBuf> {
 // Profile tests with a single known fixture do not choose by precedence.
 #[cfg(test)]
 pub(crate) fn inspect(base: &Path) -> Result<Preview> {
+    inspect_with_fonts(base, &[])
+}
+
+#[cfg(test)]
+pub(crate) fn inspect_with_fonts(
+    base: &Path,
+    fonts: &[crate::preferences::UiFont],
+) -> Result<Preview> {
     let choices = sources::list(base)?;
     let [source] = choices.as_slice() else {
         return Err("请选择一份旧配置。");
     };
-    source.preview()
+    source.preview_while(fonts, || true)
 }
 
 fn linked(meta: &Metadata) -> bool {

@@ -219,6 +219,9 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
         });
     let screenshot = timing(row);
     let portable = Portable {
+        font: value(row, "uiFont")
+            .filter(|s| s.len() <= crate::preferences::UiFont::MAX_JSON_BYTES)
+            .and_then(|s| from_str(s).ok()),
         scale: value(row, "uiScale").and_then(|s| from_str(s).ok()),
         screenshot,
         close,
@@ -248,6 +251,10 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
         (
             row.contains_key("closeAction") && close.is_none(),
             "关闭方式",
+        ),
+        (
+            row.contains_key("uiFont") && portable.font.is_none(),
+            "界面字体",
         ),
         (
             row.contains_key("uiScale") && portable.scale.is_none(),

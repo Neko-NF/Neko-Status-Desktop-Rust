@@ -155,8 +155,13 @@ impl Desktop {
             }
             return;
         }
-        if panel.task.is_some() {
-            return;
+        if let Some(task) = &panel.task {
+            if !task.is_ready() {
+                return;
+            }
+            // The page can be opened again between the worker noticing it
+            // was dismissed and the next layout. Start with new baselines.
+            *panel = Panel::default();
         }
         panel.task = Some(cx.spawn_in(w, async move |weak, cx| {
             let mut source = reader();

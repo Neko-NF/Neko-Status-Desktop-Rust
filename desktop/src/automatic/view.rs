@@ -107,13 +107,15 @@ impl Desktop {
 
     fn scope_details(&self, panel: Div, scope: Scope, minutes: u32) -> Div {
         let p = self.ink;
-        let label = format!(
-            "{} · 每 {} 秒 · {minutes} 分钟",
-            scope.label(),
-            self.profile.interval
-        );
+        let duration = format!("每 {} 秒 · {minutes} 分钟", self.profile.interval);
         panel
-            .child(bold(label, 14., p.text))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(dp(8.))
+                    .child(bold(scope.label(), 14., p.text))
+                    .child(bold(duration, 14., p.text).flex_none()),
+            )
             .when(scope.screen, |e| {
                 let interval =
                     settings::screenshot::frequency(self.profile.prefs.screenshot.interval());

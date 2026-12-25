@@ -1,5 +1,6 @@
 //! Appearance and accent are independent. Save the user's seed, never the derived palette.
 use super::*;
+pub(crate) mod font;
 mod scale;
 pub(crate) mod screenshot;
 const SWATCHES: [Intent; 7] = [Blue, Iris, Graphite, Lavender, Apricot, Sakura, Ocean];
@@ -24,6 +25,7 @@ impl Desktop {
     }
 
     pub(super) fn refresh_theme(&mut self, w: &mut Window, cx: &mut Context<Self>, save: bool) {
+        self.sync_font(w, cx);
         self.scheme = self.prefs.resolve(w.appearance());
         self.ink = self.scheme.ink(self.prefs.accent);
         self.apply(w, cx);
@@ -272,6 +274,8 @@ impl Desktop {
             })
             .child(divider())
             .child(self.scale_control(w, cx))
+            .child(divider())
+            .child(self.font_control(narrow, cx))
             .child(divider())
             .child(contrast)
             .child(divider())

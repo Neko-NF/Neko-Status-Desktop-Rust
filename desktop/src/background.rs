@@ -147,7 +147,7 @@ impl Desktop {
             });
         col()
             .size_full()
-            .font_family(UI_FONT)
+            .font(self.fonts.active.clone())
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
             .p(dp(16.))

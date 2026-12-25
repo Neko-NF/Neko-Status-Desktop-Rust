@@ -32,6 +32,8 @@ struct Values {
     // Preserve the canonical bytes of profiles from before close preferences.
     #[serde(default, skip_serializing_if = "CloseAction::is_tray")]
     close: CloseAction,
+    #[serde(default, skip_serializing_if = "super::UiFont::is_default")]
+    font: super::UiFont,
     #[serde(default, skip_serializing_if = "super::UiScale::is_default")]
     scale: super::UiScale,
     #[serde(default, skip_serializing_if = "super::ScreenshotTiming::is_default")]
@@ -44,6 +46,7 @@ impl Values {
     fn new(prefs: Preferences, interval: u32, rules: Vec<String>) -> Result<Self> {
         let values = Self {
             appearance: prefs.encode().ok_or(FAILED)?,
+            font: prefs.font,
             scale: prefs.scale,
             close: prefs.close,
             screenshot: prefs.screenshot,
@@ -62,6 +65,7 @@ impl Values {
             return Err(CHANGED);
         }
         let mut prefs = Preferences::parse(&self.appearance).ok_or(CHANGED)?;
+        prefs.font = self.font;
         prefs.scale = self.scale;
         prefs.close = self.close;
         prefs.screenshot = self.screenshot;

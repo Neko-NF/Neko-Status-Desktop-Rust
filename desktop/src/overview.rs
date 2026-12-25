@@ -359,7 +359,8 @@ impl Desktop {
         };
         let measure = |label: &str, size: f32, weight: FontWeight| {
             let style = TextStyle {
-                font_family: UI_FONT.into(),
+                font_family: self.fonts.active.family.clone(),
+                font_fallbacks: self.fonts.active.fallbacks.clone(),
                 font_weight: weight,
                 ..window.text_style()
             };
