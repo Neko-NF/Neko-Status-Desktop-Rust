@@ -10,7 +10,7 @@ use std::{
     ptr::{null, null_mut},
     sync::mpsc,
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
@@ -62,7 +62,15 @@ impl Drop for Guard {
             if !worker.is_finished() {
                 unsafe { PostMessageW(self.sink as HWND, WM_NULL, 0, 0) };
             }
-            let _ = worker.join();
+            // Explorer can hang during Shell_NotifyIcon. Never leave the
+            // GUI's synchronous quit callback waiting indefinitely on the shell.
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -86,10 +94,10 @@ pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), Star
                 }
             };
             let mut tray = tray::Tray::new(owner.sink, owner.icon, no_tray);
-            let _ = tx.try_send(Event::Tray(tray.active));
             sample(&tx);
+            report_tray(owner.sink, &tx, tray.active);
             if ready.send(Ok(owner.sink as usize)).is_ok() {
-                dispatch(&mut tray, &tx);
+                dispatch(owner.sink, &mut tray, &tx);
             }
             // Drop the shell registration and menu before their owner and icon.
             drop(tray);
@@ -283,7 +291,22 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     isize::from(msg == WM_POWERBROADCAST)
 }
 
-fn dispatch(tray: &mut tray::Tray, tx: &Sender<Event>) {
+fn report_tray(sink: HWND, tx: &Sender<Event>, active: bool) {
+    if DEMO.get() {
+        // Allow a synthetic probe to distinguish legitimate fallback from
+        // premature process exit. Never put live readings in a window title.
+        let title = if active {
+            w!("Neko.Demo.Tray")
+        } else {
+            w!("Neko.Demo.Fallback")
+        };
+        // SAFETY: our hidden window on this thread and a static UTF-16 string.
+        unsafe { SetWindowTextW(sink, title) };
+    }
+    let _ = tx.force_send(Event::Tray(active));
+}
+
+fn dispatch(sink: HWND, tray: &mut tray::Tray, tx: &Sender<Event>) {
     let mut msg = MSG::default();
     let mut open = false;
     let mut active = tray.active;
@@ -309,7 +332,7 @@ fn dispatch(tray: &mut tray::Tray, tx: &Sender<Event>) {
             }
             if active != tray.active {
                 active = tray.active;
-                let _ = tx.force_send(Event::Tray(active));
+                report_tray(sink, tx, active);
             }
             open |= pending.open;
             if let Some((wp, lp)) = pending.menu {

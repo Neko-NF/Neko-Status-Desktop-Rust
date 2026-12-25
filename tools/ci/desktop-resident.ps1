@@ -69,14 +69,19 @@ function Test-Resident([bool]$Disabled) {
         }
         Invoke-SecondLaunch $options
         if ((Get-DemoWindow $app) -ne $window) { throw 'Second launch replaced the window.' }
+        $registered = [NekoResidentProbe]::FindWindow($cls,'Neko.Demo.Tray') -eq $sink
+        if (!$registered -and [NekoResidentProbe]::FindWindow($cls,'Neko.Demo.Fallback') -ne $sink) {
+            throw 'Cannot determine shell registration status.'
+        }
+        if ($Disabled -and $registered) { throw 'Unexpected tray registration.' }
         if (!(Test-Owner $app $window) -or !$app.CloseMainWindow()) { throw 'Close failed.' }
-        if ($app.WaitForExit(2500)) {
-            if ($app.ExitCode -ne 0) { throw 'No-tray exit failed.' }
+        if (!$registered) {
+            if (!$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'No-tray exit failed.' }
             if ($Disabled) { Write-Host 'Forced no-tray minimize, second launch, restore and exit passed.' }
             else { Write-Warning 'Session has no usable tray. Only fallback behavior was exercised.' }
             return
         }
-        if ($Disabled) { throw 'No-tray close left a hidden process.' }
+        if ($app.WaitForExit(2500)) { throw 'Registered tray process exited with its window.' }
         if ([NekoResidentProbe]::IsWindow($window)) { throw 'Closed GPUI window was retained.' }
         Invoke-SecondLaunch $options
         $reopened = Get-DemoWindow $app

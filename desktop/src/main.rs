@@ -561,6 +561,9 @@ impl Desktop {
                     Some(_) if self.history.warming_up() => {
                         ("正在计算 CPU 用量", "首个读数需要两次有效采样。")
                     }
+                    Some(s) if s.cpu.is_none() && s.memory.is_none() && s.power.is_none() => {
+                        ("本次采样失败", "没有获得有效读数。下次采样会自动重试。")
+                    }
                     Some(s) if s.cpu.is_none() || s.memory.is_none() || s.power.is_none() => {
                         ("部分读数不可用", "缺少的读数不会按零显示。")
                     }

@@ -10,10 +10,9 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
-        let compact = width < 560. && !split;
+        let compact = !split && (width < 560. || height < 150.);
         let show_art = self.scheme != Scheme::Contrast
-            && (split && height >= width * 0.45 + 346.
-                || !split && width >= 600. && height >= 120.);
+            && (split && height >= width * 0.45 + 346. || !split && width >= 640. && !compact);
         let mut hero = col()
             .relative()
             .bg(rgb(p.banner))
@@ -166,7 +165,7 @@ impl Desktop {
         let now = self.now();
         let p = self.ink;
         let dense = width < 580.;
-        let short = height < 300.;
+        let short = height < 380.;
         let current = self.history.current(now);
         let value = |m| {
             current.and_then(|s| s.value(m)).map_or_else(
@@ -421,8 +420,9 @@ impl Desktop {
         let narrow = width < 560.;
         let hero_h = if narrow {
             76.
-        } else if height < 420. {
-            126.
+        } else if height < 510. {
+            // Protect the graph when snapped to half a laptop screen.
+            86.
         } else {
             (height * 0.30)
                 .clamp(154., 216.)

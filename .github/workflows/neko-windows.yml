@@ -168,6 +168,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Exercise GPUI resident and no-tray recovery
-        if: steps.probe.outputs.views == 'true'
+        if: steps.probe.outputs.result == 'captured' || steps.probe.outputs.result == 'capture-unavailable'
         timeout-minutes: 2
         run: ./tools/ci/desktop-resident.ps1 -Exe "$PWD/out/desktop/neko-desktop.exe"
