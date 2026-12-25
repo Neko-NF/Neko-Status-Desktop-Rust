@@ -26,15 +26,26 @@ use zeroize::Zeroizing;
 
 const EXIT_WAIT: Duration = Duration::from_millis(1200);
 
+/// In-memory display text only. No service response, credential or sampled
+/// content is copied into a history item.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HistoryItem {
+    pub heading: String,
+    pub timing: String,
+    pub detail: String,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub active: bool,
+    pub can_retry: bool,
     pub status: &'static str,
     pub detail: String,
     pub receipt: String,
     pub scope: Scope,
     pub grant_id: uuid::Uuid,
     pub delivery: String,
+    pub history: Vec<HistoryItem>,
 }
 
 #[derive(Default)]
@@ -231,6 +242,10 @@ impl Sharing {
 
     pub fn snapshot(&self) -> Snapshot {
         lock(&self.state).snapshot()
+    }
+
+    pub fn retry(&mut self, id: uuid::Uuid) -> bool {
+        lock(&self.state).retry(id)
     }
 
     pub fn pause(&mut self) {

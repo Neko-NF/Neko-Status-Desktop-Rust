@@ -15,6 +15,9 @@
 - [PR #8](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/8) 已合入 cc5e868。[Windows PR CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51811656403) 桌面 86 项、根项目 4 项通过。已核对原生菜单四种范围、跨进程配对与解除。
 - [附加分享与排除名单](../desktop/README.md#附加内容与排除名单) 在 Ctrl+2 里试用。选择设备状态后再独立开启标题、保护图，核对风险后开始模拟，双击撤回标题不会连带撤回保护图。核对名单可添加、移除和保留导入后的手工编辑。普通 Windows 在每轮验证后才尝试按授权读取，状态和图片回执分开。开发只用合成窗口和回环服务，真实桌面与服务验收仍未完成。
 
+- [PR #9](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/9) 已合入 2dd7e2c。[Windows 优化演练](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51813435237) 的评估包与内部演练包 EXE 相同，复核过 6 个文件、484 项依赖与 299 份文本。演练包不参与发布。另看[默认分支](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51815028475)真实结论。
+- [断网与最近报告](../desktop/README.md#断网与最近报告) 通过 Ctrl+2 体验。一般等待可提前重试，限流不能提前。历史仅保留内存中最近 12 条。已在 Linux 独立网络命名空间用原始 server-import 1d1303e、临时空库与合成身份走通账号换钥、设备配对、五轮不同范围、退出和库内副作用。凭据管理与桌面在 Windows 上单独验证，尚未把同一份 Windows 正式候选连接到受支持服务。
+
 ## 验证与缺口
 
 Linux X11 软件 Vulkan 运行真 GPUI，复看三布局、七套明暗主题、HEX 与重启、键盘、高对比、动效和配对。按 100%、125%、150%、175%、200% 分别启动，测试分屏尺寸、最大化与还原。Wine 隔离运行 Win32 合成窗口，以 Windows 客户区复核相同数据和尺寸。修复 Win32 扩窗残影、连击意外确认、解除配对延迟、次按钮按下文字、插画解码、曲线混色、极窄页脚、滚动焦点与最大化留白。动作与复核记录在 PR。Windows 探针区分图形初始化、窗口内容与交互验收，检查日志和实际图片。Linux 上的 Wine 缺少 icuuc.dll，未用它冒充 GPUI Windows 验证。

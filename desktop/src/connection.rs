@@ -288,6 +288,8 @@ impl Desktop {
                     .borrow_mut()
                     .start(minutes, epoch, window, &self.profile, optional)
                 {
+                    self.history_open = false;
+                    self.retry_motion = None;
                     Self::observe_reports(cx);
                     focus = Pause;
                 } else {
@@ -693,20 +695,25 @@ impl Desktop {
                     }
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };
-                panel.child(note(status)).child(
-                    actions()
-                        .when(done && !report.active, |e| {
-                            e.child(button(ReviewShare, "核对分享范围"))
-                        })
-                        .child(button(
-                            ForgetDevice,
-                            if state == State::RemovalFailed {
-                                "重试移除"
-                            } else {
-                                "解除配对"
-                            },
-                        )),
-                )
+                panel
+                    .when(done && !report.active && !report.history.is_empty(), |e| {
+                        e.child(bold(format!("仅本机 · {}", report.status), 14., p.text))
+                    })
+                    .child(note(status))
+                    .child(
+                        actions()
+                            .when(done && !report.active, |e| {
+                                e.child(button(ReviewShare, "核对分享范围"))
+                            })
+                            .child(button(
+                                ForgetDevice,
+                                if state == State::RemovalFailed {
+                                    "重试移除"
+                                } else {
+                                    "解除配对"
+                                },
+                            )),
+                    )
             }
             Step::Account { site, user } => panel
                 .child(destination(site, p))

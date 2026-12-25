@@ -169,6 +169,62 @@ impl Bell {
     }
 }
 
+// A single pulse follows the original SVG trace when a retry is accepted.
+// The pulse signals an attempt only. Confirmation is always a separate receipt.
+fn trace(ms: f32) -> (f32, f32) {
+    const PATH: [(f32, f32, f32); 6] = [
+        (0., 2., 13.),
+        (55., 6., 13.),
+        (145., 9., 4.),
+        (275., 14., 20.),
+        (355., 17., 13.),
+        (420., 21., 13.),
+    ];
+    for [(from, x, y), (to, end_x, end_y)] in PATH.array_windows::<2>() {
+        if ms <= *to {
+            let t = ((ms - from) / (to - from)).clamp(0., 1.);
+            return (x + t * (end_x - x), y + t * (end_y - y));
+        }
+    }
+    (21., 13.)
+}
+
+pub fn activity(
+    start: Option<Instant>,
+    color: u32,
+    line: u32,
+    w: &mut gpui::Window,
+    cx: &gpui::App,
+) -> Div {
+    let ms = start.map_or(421., |t| t.elapsed().as_secs_f32() * 1000.);
+    let (x, y) = if ms < 420. && !cx.reduce_motion() && w.is_visible() {
+        w.request_animation_frame();
+        trace(ms)
+    } else {
+        (21., 13.)
+    };
+    let layer = |data: &[u8], color| {
+        svg()
+            .data(data)
+            .absolute()
+            .inset_0()
+            .size(px(24.))
+            .text_color(rgb(color))
+    };
+    div()
+        .size(px(24.))
+        .relative()
+        .flex_none()
+        .child(layer(
+            include_bytes!("../assets/icons/activity-trace.svg"),
+            line,
+        ))
+        .child(
+            layer(include_bytes!("../assets/icons/activity-point.svg"), color)
+                .with_transformation(Transformation::translate(point(px(x - 21.), px(y - 13.)))),
+        )
+}
+
 // Original two-layer lock. One short lift on verification and a damped
 // closure on acceptance. Never animate the text or the hit target.
 pub fn lock(
@@ -221,6 +277,21 @@ pub fn lock(
 mod tests {
     use super::{Bell, Pose};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn retry_traces_each_vertex_then_settles() {
+        for (ms, x, y) in [
+            (0., 2., 13.),
+            (55., 6., 13.),
+            (145., 9., 4.),
+            (275., 14., 20.),
+            (355., 17., 13.),
+            (420., 21., 13.),
+            (500., 21., 13.),
+        ] {
+            assert_eq!(super::trace(ms), (x, y));
+        }
+    }
 
     #[test]
     fn ring_and_delayed_slide_are_independent() {

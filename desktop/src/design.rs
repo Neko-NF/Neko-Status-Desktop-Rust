@@ -89,6 +89,8 @@ pub enum Icon {
     Cpu,
     Memory,
     Power,
+    Expand,
+    Collapse,
     Next,
     Back,
     Monitor,
@@ -116,6 +118,8 @@ impl Icon {
             Self::Power => {
                 "M4 6h12q2 0 2 2v8q0 2-2 2H4q-2 0-2-2V8q0-2 2-2ZM22 10v4M11 9l-3 4h4l-2 2"
             }
+            Self::Expand => "M6 9l6 6 6-6",
+            Self::Collapse => "M6 15l6-6 6 6",
             Self::Next => "M4 12h15m-6-6 6 6-6 6",
             Self::Back => "M20 12H5m6-6-6 6 6 6",
             Self::Monitor => "M4 4h16q2 0 2 2v10H2V6q0-2 2-2ZM12 16v4m-5 0h10",

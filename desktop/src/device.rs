@@ -38,6 +38,7 @@ struct Simulation {
     start: Instant,
     minutes: u32,
     paused: bool,
+    recovered: bool,
     scope: crate::privacy::Scope,
     id: uuid::Uuid,
 }
@@ -48,6 +49,7 @@ pub struct Device {
     sharing: crate::sharing::Sharing,
     rehearsal: Option<Simulation>,
     limited_demo: bool,
+    retry_demo: bool,
     identity: Option<Identity>,
     state: State,
 }
@@ -150,6 +152,9 @@ impl Device {
             revisions: Default::default(),
             rehearsal: None,
             limited_demo: crate::flag("--demo") && crate::flag("--demo-limited"),
+            retry_demo: crate::flag("--demo")
+                && crate::flag("--demo-retry")
+                && !crate::flag("--demo-limited"),
         }
     }
 
@@ -335,6 +340,7 @@ impl Device {
                 start: Instant::now(),
                 minutes,
                 paused: false,
+                recovered: false,
                 scope,
                 id: uuid::Uuid::new_v4(),
             });
@@ -347,19 +353,61 @@ impl Device {
             start,
             minutes,
             paused,
+            recovered,
             scope,
             id,
         }) = self.rehearsal
         {
             let active = !paused
                 && (minutes == 0 || start.elapsed() < Duration::from_secs(u64::from(minutes) * 60));
+            let mut history = Vec::new();
+            if self.retry_demo {
+                if recovered {
+                    history.push(crate::sharing::HistoryItem {
+                        heading: "#4 · 状态已确认".into(),
+                        timing: "14:06:12 发出 · 14:06:13 确认".into(),
+                        detail: "仅设备状态 · 重连首轮跳过附加内容".into(),
+                    });
+                }
+                for (heading, timing, detail) in [
+                    (
+                        "#3 · 结果未知",
+                        "14:06:04 发出",
+                        "状态 · 连接中断，报告可能送达",
+                    ),
+                    (
+                        "#2 · 状态已确认",
+                        "14:05:27 发出 · 14:05:28 确认",
+                        "仅设备状态",
+                    ),
+                    (
+                        "#1 · 状态已确认",
+                        "14:04:11 发出 · 14:04:12 确认",
+                        "仅设备状态",
+                    ),
+                ] {
+                    history.push(crate::sharing::HistoryItem {
+                        heading: heading.into(),
+                        timing: timing.into(),
+                        detail: detail.into(),
+                    });
+                }
+            }
             return crate::sharing::Snapshot {
                 active,
+                history,
+                can_retry: self.retry_demo && active && !recovered,
                 scope: if active { scope } else { Default::default() },
                 grant_id: id,
                 delivery: String::new(),
                 status: if paused {
                     "模拟已暂停"
+                } else if active && self.retry_demo {
+                    if recovered {
+                        "模拟已恢复"
+                    } else {
+                        "模拟断网"
+                    }
                 } else if active && self.limited_demo {
                     "模拟限流"
                 } else if active {
@@ -368,7 +416,9 @@ impl Device {
                     "演示已结束"
                 },
                 detail: "离线示例 · 无网络请求".into(),
-                receipt: if self.limited_demo {
+                receipt: if self.retry_demo && recovered {
+                    "示例 #4 状态已确认 · 仅设备状态"
+                } else if self.limited_demo || self.retry_demo {
                     "示例 #3 结果未知 · 上次确认已过期"
                 } else {
                     "未发送"
@@ -377,6 +427,20 @@ impl Device {
             };
         }
         self.sharing.snapshot()
+    }
+
+    pub fn retry(&mut self, id: uuid::Uuid) -> bool {
+        if self.rehearsal.is_some() {
+            if self.snapshot().can_retry
+                && let Some(sim) = &mut self.rehearsal
+                && sim.id == id
+            {
+                sim.recovered = true;
+                return true;
+            }
+            return false;
+        }
+        self.sharing.retry(id)
     }
 
     pub fn revoke(&mut self, id: uuid::Uuid, remove: crate::privacy::Scope) {

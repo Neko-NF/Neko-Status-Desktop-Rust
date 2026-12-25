@@ -538,3 +538,61 @@ fn exit_receipt_must_echo_the_exact_event() {
         );
     }
 }
+
+/// For the pinned, isolated server only. The harness creates an ephemeral
+/// fixture user, supplies a random test-only password, checks DB side effects
+/// and destroys the namespace afterwards. Never probe an existing listener.
+#[test]
+#[ignore = "requires a fresh offline server-import fixture"]
+fn isolated_server_import_round_trip() {
+    let target = "http://127.0.0.1:36172";
+    let stop = AtomicBool::new(false);
+    let password = std::env::var("NEKO_COMPAT_FIXTURE").expect("missing isolated fixture");
+    assert!(password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit()));
+    let key = zeroize::Zeroizing::new(
+        pair(
+            target,
+            Credentials::Account {
+                username: "NekoCompatLocal".into(),
+                password,
+            },
+            &stop,
+        )
+        .expect("exchange"),
+    );
+    let direct = zeroize::Zeroizing::new(
+        pair(target, Credentials::Key(key.to_string()), &stop).expect("key pair"),
+    );
+    assert!(*key == *direct);
+    for (title, screen) in [
+        (false, false),
+        (true, false),
+        (true, true),
+        (false, true),
+        (false, false),
+    ] {
+        validate(target, &key, &stop, || true).expect("binding");
+        let image = report(
+            target,
+            &key,
+            Basic {
+                away: false,
+                battery: 86,
+                charging: true,
+            },
+            Attachment::fixture(title, screen),
+            &stop,
+            || true,
+        )
+        .expect("report");
+        assert_eq!(
+            image,
+            if screen {
+                ImageStatus::Stored
+            } else {
+                ImageStatus::None
+            }
+        );
+    }
+    exit(target, &key, false, &stop, || true).expect("exit receipt");
+}
