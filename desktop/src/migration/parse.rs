@@ -1,6 +1,7 @@
 //! Borrow raw fields from the zeroizing input, only deserializing the public
 //! preferences. Unknown fields in a v1 file can include plaintext secrets.
-use super::{Mode, READ, RULES, Result, merge, valid_rules};
+use super::{Appearance, Mode, READ, RULES, Result, merge, valid_rules};
+use crate::preferences::{Night, REPORT_SECONDS};
 use serde_json::{from_str, value::RawValue};
 use std::collections::{HashMap, HashSet};
 
@@ -9,8 +10,9 @@ const FORMAT: &str = "旧配置格式不受支持。请核对原文件。";
 const AMBIGUOUS: &str = "旧配置存在重复字段或结构过于复杂，未读取备份。";
 
 pub(super) struct Settings {
-    pub theme: Option<Mode>,
+    pub appearance: Appearance,
     pub interval: Option<u32>,
+    pub ignored_preference: bool,
     pub rules: Vec<String>,
 }
 
@@ -73,21 +75,45 @@ fn value<'a>(row: &'a Object<'_>, field: &str) -> Option<&'a str> {
     row.get(field).map(|v| v.get())
 }
 
-fn theme(data: Option<&str>, v2: bool) -> Option<Mode> {
-    match from_str::<String>(data?).ok()?.as_str() {
+fn theme(row: &Object<'_>, v2: bool) -> Option<Mode> {
+    let name = value(row, if v2 { "theme" } else { "themeMode" })?;
+    match from_str::<String>(name).ok()?.as_str() {
         "dark" => Some(Mode::Dark),
         "light" => Some(Mode::Light),
         "system" => Some(Mode::System),
-        "auto" if !v2 => Some(Mode::System),
+        "auto" if !v2 => {
+            let start =
+                from_str::<String>(value(row, "darkModeStart").unwrap_or("\"18:00\"")).ok()?;
+            let end = from_str::<String>(value(row, "darkModeEnd").unwrap_or("\"07:00\"")).ok()?;
+            Some(Mode::Scheduled(Night::parse(&start, &end)?))
+        }
         _ => None,
     }
 }
 
-fn interval(data: Option<&str>) -> Option<u32> {
-    let seconds = from_str::<f64>(data?).ok()?;
-    [5, 10, 15, 30, 60, 120, 300]
-        .into_iter()
-        .find(|&v| f64::from(v) == seconds)
+fn color(raw: &str) -> Option<u32> {
+    let s = from_str::<String>(raw).ok()?;
+    let s = s.trim();
+    let s = s
+        .strip_prefix('#')
+        .or_else(|| s.strip_prefix("0x"))
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match s.len() {
+        3 => Some(s.bytes().fold(0, |n, b| {
+            n * 256 + (b as char).to_digit(16).unwrap_or_default() * 17
+        })),
+        6 => u32::from_str_radix(s, 16).ok(),
+        _ => None,
+    }
+}
+
+fn interval(row: &Object<'_>, name: &str) -> Option<u32> {
+    let seconds = from_str::<u32>(value(row, name)?).ok()?;
+    REPORT_SECONDS.contains(&seconds).then_some(seconds)
 }
 
 fn shape(row: &Object<'_>, fields: &[&str]) -> bool {
@@ -130,52 +156,45 @@ fn v2(row: &Object<'_>) -> Result<Settings> {
         return Err(RULES);
     }
     Ok(Settings {
-        theme: Some(theme(value(&prefs, "theme"), true).ok_or(FORMAT)?),
-        interval: Some(interval(value(&prefs, "interval")).ok_or(FORMAT)?),
+        appearance: Appearance {
+            theme: Some(theme(&prefs, true).ok_or(FORMAT)?),
+            reduced: Some(prefs["reduced"].get() == "true"),
+            ..Default::default()
+        },
+        interval: Some(
+            interval(&prefs, "interval")
+                .filter(|s| matches!(s, 5 | 10 | 15 | 30 | 60 | 120 | 300))
+                .ok_or(FORMAT)?,
+        ),
+        ignored_preference: false,
         rules,
     })
 }
 
 fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
-    let theme = theme(value(row, "themeMode"), false);
-    let interval = interval(value(row, "reportInterval"));
+    let seed = value(row, "seedColor").or_else(|| value(row, "themeColor"));
+    let swatch = value(row, "customSeedColor").filter(|s| *s != "\"\"");
+    let appearance = Appearance {
+        theme: theme(row, false),
+        seed: seed.and_then(color),
+        swatch: swatch.and_then(color),
+        reduced: None,
+    };
+    let interval = interval(row, "reportInterval");
+    let ignored_preference = (row.contains_key("themeMode") && appearance.theme.is_none())
+        || (seed.is_some() && appearance.seed.is_none())
+        || (swatch.is_some() && appearance.swatch.is_none())
+        || (row.contains_key("reportInterval") && interval.is_none());
     let incoming = value(row, "privacyRules").unwrap_or("[]");
     let rules = merge(&[], &from_str::<Vec<String>>(incoming).map_err(|_| RULES)?)?;
-    if theme.is_none() && interval.is_none() && rules.is_empty() {
+    if appearance == Appearance::default() && interval.is_none() && rules.is_empty() {
         // A recognized config with no portable values is authoritative. Do
         // not revive older exclusions or preferences from a different copy.
-        if [
-            "themeMode",
-            "reportInterval",
-            "privacyRules",
-            "deviceKey",
-            "_secure",
-            "serverMode",
-            "serverUrlLocal",
-            "serverUrlProd",
-            "enableActivityFeature",
-            "enableActivityPublishing",
-            "enableActivitySnapshots",
-            "enableActivityBackground",
-            "enableScreenshot",
-            "enableExperimentalStreamEntry",
-            "streamConfig",
-            "diagnosticsImprovementEnabled",
-            "enableExperimentalUiLabEntry",
-            "enableExperimentalCurveLoaders",
-            "uiAppearanceProfile",
-            "enableAutoStart",
-            "enableAutoServiceStart",
-        ]
-        .iter()
-        .any(|&key| row.contains_key(key))
-        {
-            return Err("旧配置没有可导入的主题、间隔或排除项。");
-        }
-        return Ok(None);
+        return Err("旧配置没有可导入的外观、5–3600 秒间隔或排除项。");
     }
     Ok(Some(Settings {
-        theme,
+        appearance,
+        ignored_preference,
         interval,
         rules,
     }))
@@ -185,14 +204,15 @@ pub(super) fn settings(bytes: &[u8], is_v2: bool) -> Result<Option<Settings>> {
     let text = std::str::from_utf8(bytes).map_err(|_| READ)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     check_structure(text)?;
-    // Only readable truncation or an unrecognized legacy format permits fallback.
+    // Only an incomplete JSON document permits fallback. A conflicting
+    // complete document must not silently resurrect an older set of rules.
     let root = match from_str::<&RawValue>(text) {
         Ok(root) => root,
-        Err(error) if !is_v2 || error.is_eof() => return Ok(None),
+        Err(error) if error.is_eof() => return Ok(None),
         Err(_) => return Err(FORMAT),
     };
     if !root.get().starts_with('{') {
-        return if is_v2 { Err(FORMAT) } else { Ok(None) };
+        return Err(FORMAT);
     }
     let row = from_str::<Object>(root.get()).map_err(|_| FORMAT)?;
     if is_v2 { v2(&row).map(Some) } else { v1(&row) }

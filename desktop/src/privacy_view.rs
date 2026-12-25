@@ -153,7 +153,13 @@ impl Desktop {
                 p.quiet,
             ));
         }
-        if !self.rehearse && !report.active && self.connect.can_edit_rules() {
+        if self.storage_unavailable() {
+            info = info.child(text(
+                "无法读取本机配置，排除名单未知。分享已禁用，请在设置中查看恢复方法。",
+                14.,
+                p.warning,
+            ));
+        } else if !self.rehearse && !report.active && self.connect.can_edit_rules() {
             info = info.child(div().h(px(1.)).bg(rgb(p.line))).child(
                 row()
                     .justify_between()
@@ -264,7 +270,7 @@ impl Desktop {
         }
         // While entering credentials or reviewing consent, keep simulated
         // switches out of the decision and the live state alongside it.
-        let (left, right) = if self.connect.busy() || report.active {
+        let (left, right) = if self.connect.busy() || report.active || self.storage_unavailable() {
             (left.children(history), info)
         } else {
             (

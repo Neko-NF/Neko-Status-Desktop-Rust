@@ -211,6 +211,7 @@ impl Desktop {
         match id {
             ReviewShare
                 if matches!(state, State::Paired { .. })
+                    && !self.storage_unavailable()
                     && !self.host.borrow().snapshot().active
                     && !self.connect.busy() =>
             {
@@ -636,6 +637,13 @@ impl Desktop {
                 }
                 panel
                     .child(text(notice, 13., p.quiet))
+                    .when(self.interval >= 300, |e| {
+                        e.child(text(
+                            "间隔达到 5 分钟，服务可能在下次报告前显示离线。",
+                            13.,
+                            p.warning,
+                        ))
+                    })
                     .child(note("收起后继续，主动退出时通知服务。CPU、内存仅留本机。"))
                     .child(fields)
                     .child(note(
@@ -702,7 +710,7 @@ impl Desktop {
                     .child(note(status))
                     .child(
                         actions()
-                            .when(done && !report.active, |e| {
+                            .when(done && !report.active && !self.storage_unavailable(), |e| {
                                 e.child(button(ReviewShare, "核对分享范围"))
                             })
                             .child(button(

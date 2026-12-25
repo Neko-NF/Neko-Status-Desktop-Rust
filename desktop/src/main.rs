@@ -136,6 +136,7 @@ enum Intent {
     Every60,
     Every120,
     Every300,
+    ApplyPeriod,
     PreviewSettings,
     CancelImport,
     CommitImport,
@@ -158,6 +159,8 @@ struct Desktop {
     fixed: Option<u64>,
     minutes: u8,
     interval: u32,
+    seconds: Entity<InputState>,
+    invalid_period: bool,
     profile: preferences::Profile,
     transfer: import_view::Transfer,
 
@@ -237,14 +240,29 @@ impl Desktop {
         let field = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("自定义 HEX")
-                .default_value(match prefs.accent {
-                    Accent::Custom(v) => format!("#{v:06X}"),
-                    _ => String::new(),
-                })
+                .default_value(prefs.color_input())
                 .validate(|s, _| {
                     s.len() <= 7 && s.chars().all(|v| v.is_ascii_hexdigit() || v == '#')
                 })
         });
+        let seconds = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("5–3600")
+                .default_value(profile.interval.to_string())
+        });
+        cx.subscribe_in(
+            &seconds,
+            window,
+            |s, _, evt: &gpui_kit::component::input::InputEvent, w, cx| {
+                if matches!(
+                    evt,
+                    gpui_kit::component::input::InputEvent::PressEnter { .. }
+                ) {
+                    s.change_interval(ApplyPeriod, w, cx);
+                }
+            },
+        )
+        .detach();
         cx.observe_window_appearance(window, |s, w, cx| {
             s.refresh_theme(w, cx, false);
         })
@@ -269,7 +287,8 @@ impl Desktop {
                 s.shortcut_release = None;
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
-            } else if s.prefs.accent == Accent::System {
+            } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled(_))
+            {
                 s.refresh_theme(w, cx, false);
             } else {
                 cx.set_reduce_motion(s.prefs.still || system_accent::reduce_motion());
@@ -310,6 +329,8 @@ impl Desktop {
             fixed,
             minutes: 5,
             interval: profile.interval,
+            seconds,
+            invalid_period: false,
             profile,
             transfer: Default::default(),
 
@@ -367,6 +388,10 @@ impl Desktop {
             self.fixed.unwrap_or_default()
         }
     }
+
+    fn storage_unavailable(&self) -> bool {
+        self.persist && !self.profile.available()
+    }
     fn apply(&self, w: &mut Window, cx: &mut Context<Self>) {
         cx.set_reduce_motion(self.prefs.still || system_accent::reduce_motion());
         let p = self.ink;
@@ -414,8 +439,8 @@ impl Desktop {
             PreviewSettings | CancelImport | CommitImport => {
                 return self.transfer_action(id, w, cx);
             }
-            Every5 | Every10 | Every15 | Every30 | Every60 | Every120 | Every300 => {
-                self.change_interval(id, cx)
+            Every5 | Every10 | Every15 | Every30 | Every60 | Every120 | Every300 | ApplyPeriod => {
+                self.change_interval(id, w, cx)
             }
             NormalTrial => self.trial.condition = privacy::preview::Condition::Normal,
             LockedTrial => self.trial.condition = privacy::preview::Condition::Locked,

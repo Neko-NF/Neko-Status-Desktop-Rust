@@ -38,6 +38,7 @@ impl Desktop {
                     return;
                 };
                 self.prefs.accent = Accent::Custom(seed);
+                self.prefs.swatch = Some(seed);
             }
             _ => {
                 if let Some(index) = SWATCHES.iter().position(|&item| item == id) {
@@ -181,6 +182,22 @@ impl Desktop {
         }
         let appearance = section()
             .child(choices)
+            .when_some(
+                match prefs.mode {
+                    Mode::Scheduled(night) => Some(night),
+                    _ => None,
+                },
+                |e, night| {
+                    e.child(text(
+                        format!(
+                            "按本地时间 {} 使用深色。选择其他模式可取消定时。",
+                            night.label()
+                        ),
+                        13.,
+                        p.quiet,
+                    ))
+                },
+            )
             .child(divider())
             .child(contrast)
             .child(divider())
@@ -207,6 +224,11 @@ impl Desktop {
         let layout = section().child(responsive("本次窗口布局").child(layouts));
         let reporting = self.report_preferences(section(), narrow, cx);
         let transfer = self.import_options(section(), cx);
+        let body = body.when_some(self.transfer.feedback(), |e, message| {
+            e.child(text(message, 14., p.text).bg(rgb(p.banner)).rounded(px(8.)).p(px(12.)).w_full())
+        }).when(self.storage_unavailable(), |e| {
+            e.child(text("无法读取本机设置。当前仅临时显示默认外观，分享已禁用。请检查 settings-v1 文件和目录权限，恢复备份后重开窗口。", 14., p.warning))
+        });
         let body = if wide {
             let group = || col().flex_1().gap(px(14.));
             body.max_w(px(1020.)).child(
@@ -226,7 +248,9 @@ impl Desktop {
                 .child(layout)
         };
         body.child(text(
-            if self.save_failed {
+            if self.storage_unavailable() {
+                "本机设置不可用，当前更改不能持久保存。"
+            } else if self.save_failed {
                 "设置未保存，请检查本机配置和写入权限。"
             } else if self.tray && self.persist {
                 "外观自动保存在本机。关闭窗口或按 Ctrl+W 收起至托盘，Ctrl+Q 退出。"

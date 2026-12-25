@@ -1,6 +1,10 @@
 //! Explicit import preview only. No startup reads, credential recovery, path
 //! supplied by the view, profile repair or writes to the Electron directories.
-use crate::{preferences::Mode, privacy::valid_rules};
+use crate::{
+    palette::Accent,
+    preferences::{Mode, Preferences},
+    privacy::valid_rules,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -31,11 +35,32 @@ const SOURCES: [(&str, [&str; 2]); 5] = [
     ("neko_status", ["v1 · neko_status", "v1 · neko_status 备份"]),
 ];
 
+#[derive(PartialEq, Default)]
+pub struct Appearance {
+    pub theme: Option<Mode>,
+    pub seed: Option<u32>,
+    pub swatch: Option<u32>,
+    pub reduced: Option<bool>,
+}
+
+impl Appearance {
+    pub fn apply(&self, current: Preferences) -> Preferences {
+        Preferences {
+            mode: self.theme.unwrap_or(current.mode),
+            accent: self.seed.map(Accent::Custom).unwrap_or(current.accent),
+            swatch: self.swatch.or(current.swatch),
+            still: self.reduced.unwrap_or(current.still),
+            contrast: current.contrast,
+        }
+    }
+}
+
 #[derive(PartialEq)]
 pub struct Preview {
     pub source: &'static str,
-    pub theme: Option<Mode>,
+    pub appearance: Appearance,
     pub interval: Option<u32>,
+    pub ignored_preference: bool,
     pub rules: Vec<String>,
     base: PathBuf,
     inspected: Vec<Option<[u8; 32]>>,
@@ -124,8 +149,9 @@ pub(crate) fn inspect(base: &Path) -> Result<Preview> {
             };
             return Ok(Preview {
                 source,
-                theme: fields.theme,
+                appearance: fields.appearance,
                 interval: fields.interval,
+                ignored_preference: fields.ignored_preference,
                 rules: fields.rules,
                 base: base.to_owned(),
                 inspected,

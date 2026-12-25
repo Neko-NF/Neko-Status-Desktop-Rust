@@ -42,8 +42,7 @@ impl Values {
     }
 
     fn validate(&self) -> Result<Preferences> {
-        if !matches!(self.interval, 5 | 10 | 15 | 30 | 60 | 120 | 300) || !valid_rules(&self.rules)
-        {
+        if !super::REPORT_SECONDS.contains(&self.interval) || !valid_rules(&self.rules) {
             return Err(CHANGED);
         }
         Preferences::parse(&self.appearance).ok_or(CHANGED)
@@ -115,6 +114,10 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub fn available(&self) -> bool {
+        self.storage.is_some()
+    }
+
     pub fn load(revisions: Revisions) -> Self {
         let mut profile = directory()
             .and_then(|dir| Self::open(dir).ok())
@@ -266,12 +269,8 @@ impl Profile {
             return Err("已经导入过旧配置。");
         }
         let prior = Values::new(self.prefs, self.interval, self.rules.clone())?;
-        let mut prefs = self.prefs;
-        if let Some(theme) = preview.theme {
-            prefs.mode = theme;
-        }
         let next = Values::new(
-            prefs,
+            preview.appearance.apply(self.prefs),
             preview.interval.unwrap_or(self.interval),
             preview.merged_rules(&self.rules)?,
         )?;

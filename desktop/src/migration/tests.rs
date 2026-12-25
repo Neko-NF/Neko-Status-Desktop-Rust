@@ -42,7 +42,8 @@ fn only_portable_settings_survive_and_original_bytes_stay_untouched() {
     );
     let review = inspect(&fixture.0).unwrap();
     assert_eq!(review.source, SOURCES[0].1[0]);
-    assert_eq!(review.theme, Some(Mode::Dark));
+    assert_eq!(review.appearance.theme, Some(Mode::Dark));
+    assert_eq!(review.appearance.reduced, Some(true));
     assert_eq!(review.interval, Some(30));
     assert_eq!(review.rules, ["Notes.exe"]);
     assert!(review.current());
@@ -71,7 +72,14 @@ fn legacy_merges_first_spelling_and_backup_expires_when_a_primary_appears() {
     );
     let review = inspect(&fixture.0).unwrap();
     assert_eq!(review.source, SOURCES[1].1[1]);
-    assert_eq!(review.theme, Some(Mode::System));
+    assert_eq!(
+        review.appearance.theme,
+        Some(Mode::Scheduled(crate::preferences::Night {
+            start: 1080,
+            end: 420
+        }))
+    );
+    assert!(review.ignored_preference);
     assert_eq!(review.interval, None);
     assert_eq!(review.rules, ["NOTES.exe", "日记.exe"]);
     assert_eq!(
@@ -98,6 +106,10 @@ fn ambiguity_bad_rules_invalid_utf8_and_oversize_never_fall_back() {
         br#"{"privacyRules":["ok.exe","bad/path.exe"]}"#,
         br#"{"privacyRules":["\ud800.exe"]}"#,
         br#"{"privacyRules":null}"#,
+        br#"{"themeMode":"light"} {}"#,
+        br#"{"themeMode":_,}"#,
+        br#"[]"#,
+        br#"{}"#,
         b"\xff",
     ] {
         fixture.put(V1, data);

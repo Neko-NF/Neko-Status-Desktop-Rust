@@ -84,6 +84,7 @@ impl Desktop {
 
     pub(crate) fn rule_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Privacy
+            || self.storage_unavailable()
             || self.rehearse
             || !self.connect.can_edit_rules()
             || !w.is_window_active()
