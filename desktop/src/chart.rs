@@ -2,13 +2,18 @@
 use crate::{
     design::*,
     monitor::{History, Metric},
+    palette::Ink,
 };
 use gpui_kit::{prelude::*, *};
 
 pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> Div {
     let cpu = history.series(now, Metric::Cpu);
     let memory = history.series(now, Metric::Memory);
-    let unavailable = cpu.is_empty() && memory.is_empty();
+    let unavailable = !cpu
+        .iter()
+        .chain(&memory)
+        .flatten()
+        .any(|&(x, _)| (1. - x) * 5. <= f64::from(minutes) + 1e-6);
     let mut scale = col()
         .w(px(if dense { 30. } else { 44. }))
         .h_full()
@@ -31,7 +36,7 @@ pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> 
             for i in 0..=axis {
                 window.paint_quad(fill(
                     Bounds::new(map(0., i as f32 / axis as f32), size(px(w), px(1.))),
-                    rgb(ink.line),
+                    rgb(ink.divider),
                 ));
             }
             for (series, tint, square) in [(&memory, ink.memory, true), (&cpu, ink.accent, false)] {
@@ -60,11 +65,25 @@ pub fn plot(history: &History, now: u64, minutes: u8, ink: Ink, dense: bool) -> 
                         }
                         area.line_to(point(last.x, bottom));
                         area.close();
-                        if let Ok(fill) = area.build() {
+                        if !square && let Ok(fill) = area.build() {
                             window.paint_path(fill, rgba((tint << 8) | 16));
                         }
                         if let Ok(path) = line.build() {
                             window.paint_path(path, rgb(tint));
+                        }
+                    }
+                    if square {
+                        // Keep the memory line distinguishable even in grayscale.
+                        for &pt in vertices
+                            .iter()
+                            .rev()
+                            .step_by(if minutes == 1 { 3 } else { 10 })
+                            .skip(1)
+                        {
+                            window.paint_quad(fill(
+                                Bounds::centered_at(pt, size(px(5.), px(5.))),
+                                rgb(tint),
+                            ));
                         }
                     }
                     let dot = Bounds::centered_at(last, size(px(7.), px(7.)));

@@ -2,11 +2,12 @@ use super::*;
 
 impl Desktop {
     fn hero(&self, width: f32, height: f32, split: bool, cx: &Context<Self>) -> Div {
-        let p = self.scheme.ink();
+        let p = self.ink;
         let compact = width < 540. && !split;
         let demo = self.fixed.is_some();
-        let show_art =
-            self.scheme != Scheme::Contrast && (split || width >= 600. && height >= 120.);
+        let show_art = self.scheme != Scheme::Contrast
+            && (split && height >= width * 0.45 + 346.
+                || !split && width >= 600. && height >= 120.);
         let mut hero = col()
             .relative()
             .bg(rgb(p.banner))
@@ -19,20 +20,22 @@ impl Desktop {
             .w(px(width));
         if show_art {
             let art_width = if split {
-                width * 1.33
+                width - 2.
             } else {
-                (height * 500. / 180.).min(width - 210.)
+                ((height - 2.) * 500. / 180.).min(width - 210.)
             };
             hero = hero.child(
                 div()
                     .absolute()
                     .bottom_0()
-                    .right(px(if split { -art_width * 0.1 } else { 0. }))
+                    .right(px(1.))
                     .w(px(art_width))
-                    .h(px(art_width * 0.36))
+                    .h(px(art_width * if split { 0.45 } else { 0.36 }))
                     .child(
-                        img(self.art[usize::from(self.scheme == Scheme::Night)].clone())
-                            .size_full(),
+                        img(self.art
+                            [usize::from(self.scheme == Scheme::Night) + 2 * usize::from(split)]
+                        .clone())
+                        .size_full(),
                     ),
             );
         }
@@ -110,7 +113,7 @@ impl Desktop {
 
     fn metrics(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let now = self.now();
-        let p = self.scheme.ink();
+        let p = self.ink;
         let dense = width < 580.;
         let short = height < 300.;
         let current = self.history.current(now);
@@ -216,11 +219,23 @@ impl Desktop {
                     plugged
                         .as_deref()
                         .map(|s| match s {
+                            "已接电源"
+                                if width >= 480. && power.is_some_and(|p| p.battery.is_some()) =>
+                            {
+                                "电池 · 已接电源"
+                            }
+                            "未接电源"
+                                if width >= 480. && power.is_some_and(|p| p.battery.is_some()) =>
+                            {
+                                "电池 · 未接电源"
+                            }
                             "已接电源" => "已接电源",
                             "未接电源" => "未接电源",
                             _ => "电源",
                         })
                         .unwrap_or("电源")
+                } else if power.is_some_and(|p| p.battery.is_some()) {
+                    "电池"
                 } else {
                     "电源"
                 },
@@ -229,15 +244,43 @@ impl Desktop {
                 plugged,
             ));
         let time = current.map_or_else(|| "读数已过期".into(), |s| format!("采样于 {}", s.clock));
+        let legend = |name: &'static str, color: u32, round: bool| {
+            row()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .size(px(8.))
+                        .rounded(px(if round { 4. } else { 1. }))
+                        .bg(rgb(color)),
+                )
+                .child(text(name, if dense { 11. } else { 13. }, p.quiet))
+        };
+        let period = |intent: Intent, label: &'static str, selected: bool| {
+            self.button(intent, label, selected, cx)
+                .h(px(if dense { 24. } else { 29. }))
+                .px(px(if dense { 6. } else { 11. }))
+                .child(text(
+                    label,
+                    if dense { 11. } else { 13. },
+                    if selected { p.accent } else { p.quiet },
+                ))
+        };
         let heading = row()
             .justify_between()
-            .child(bold("使用趋势", if dense { 14. } else { 17. }, p.text))
             .child(
-                self.button(Range, "切换趋势时间范围", false, cx)
+                row()
+                    .gap(px(if dense { 9. } else { 16. }))
+                    .when(!dense, |e| e.child(bold("使用趋势", 17., p.text)))
+                    .child(legend("CPU", p.accent, true))
+                    .child(legend("内存", p.memory, false)),
+            )
+            .child(
+                row()
+                    .p(px(2.))
+                    .rounded(px(10.))
                     .bg(rgb(p.base))
-                    .border_color(rgb(p.line))
-                    .h(px(if dense { 27. } else { 32. }))
-                    .child(text(format!("近 {} 分钟", self.minutes), 13., p.text)),
+                    .child(period(Minute, "1 分钟", self.minutes == 1))
+                    .child(period(Five, "5 分钟", self.minutes == 5)),
             );
         col()
             .flex_1()
@@ -285,6 +328,7 @@ impl Desktop {
             28.
         };
         let width = (width - 2. * pad).clamp(292., 1400.);
+        let top = pad.max((height - 880.) * 0.5);
         let height = (height - 2. * pad).clamp(300., 880.);
         let split = self.layout == Layout::Split && width >= 850. && height >= 476.;
         let gap = if height < 420. { 10. } else { 20. };
@@ -315,6 +359,6 @@ impl Desktop {
         } else {
             col().child(hero).child(metrics)
         };
-        content.gap(px(gap)).w(px(width)).my(px(pad))
+        content.gap(px(gap)).w(px(width)).my(px(top))
     }
 }

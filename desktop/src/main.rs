@@ -8,18 +8,25 @@ mod monitor;
 mod motion;
 mod overview;
 mod pairing;
+mod palette;
 mod placement;
+mod preferences;
 #[cfg(windows)]
 #[path = "../../src/win/sensors.rs"]
 mod sensors;
+mod settings;
+mod system_accent;
 
 use design::*;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
     component::{Theme as KitTheme, ThemeMode, switch::Switch},
     prelude::*,
     *,
 };
 use monitor::{History, Metric};
+use palette::{Accent, Ink, PRESETS, Scheme};
+use preferences::{Mode, Preferences};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -48,7 +55,8 @@ enum Intent {
     Notices,
     ToggleTheme,
     Details,
-    Range,
+    Minute,
+    Five,
     Back,
     Sidebar,
     Split,
@@ -56,25 +64,45 @@ enum Intent {
     Start,
     Cancel,
     Confirm,
+    Auto,
+    Light,
+    Dark,
+    Blue,
+    Iris,
+    Graphite,
+    Lavender,
+    Apricot,
+    Sakura,
+    Ocean,
+    WindowsAccent,
+    Apply,
+    Reset,
     Forget,
 }
 use Intent::*;
 
 struct Desktop {
     scheme: Scheme,
+    prefs: Preferences,
+    ink: Ink,
+    field: Entity<InputState>,
+    invalid: bool,
+    persist: bool,
+    save_failed: bool,
     layout: Layout,
     page: Page,
     history: History,
     fixed: Option<u64>,
     minutes: u8,
-    still: bool,
+
     hovered: bool,
     bell: motion::Bell,
-    art: [Arc<Image>; 2],
-    keys: [FocusHandle; 15],
+    art: [Arc<Image>; 4],
+    keys: [FocusHandle; Forget as usize + 1],
     lab: pairing::Lab,
     rehearse: bool,
     wait: Option<Task<()>>,
+    candidate_seen: Option<Instant>,
     return_focus: Intent,
 }
 
@@ -90,14 +118,19 @@ impl Desktop {
         #[cfg(windows)]
         if !demo {
             sensors::sample(&mut history);
-            cx.spawn(async move |weak, cx| {
+            cx.spawn_in(window, async move |weak, cx| {
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(monitor::INTERVAL))
                         .await;
                     if weak
-                        .update(cx, |s, cx| {
+                        .update_in(cx, |s, w, cx| {
                             sensors::sample(&mut s.history);
+                            if s.prefs.accent == Accent::System
+                                && s.scheme.ink(Accent::System) != s.ink
+                            {
+                                s.refresh_theme(w, cx, false);
+                            }
                             cx.notify();
                         })
                         .is_err()
@@ -110,19 +143,56 @@ impl Desktop {
         }
         let keys = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         keys[Home as usize].focus(window, cx);
-        let scheme = if flag("--contrast") {
-            Scheme::Contrast
-        } else if flag("--dark") {
-            Scheme::Night
+        let persist = !flag("--demo")
+            && !flag("--pair-lab")
+            && (cfg!(windows)
+                || (cfg!(target_os = "linux") && std::env::var_os("XDG_STATE_HOME").is_some()));
+        let mut prefs = if persist {
+            Preferences::load()
         } else {
-            Scheme::Day
+            Preferences::default()
         };
+        if flag("--dark") {
+            prefs.mode = Mode::Dark;
+        }
+        if flag("--light") {
+            prefs.mode = Mode::Light;
+        }
+        if flag("--still") {
+            prefs.still = true;
+        }
+        if flag("--contrast") {
+            prefs.contrast = true;
+        }
+        if let Some(n) = std::env::args_os()
+            .find_map(|a| a.to_str()?.strip_prefix("--accent=")?.parse::<usize>().ok())
+            .filter(|&n| n < PRESETS.len())
+        {
+            prefs.accent = Accent::Preset(n);
+        }
+        let scheme = prefs.resolve(window.appearance());
+        let ink = scheme.ink(prefs.accent);
+        let field = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("自定义 HEX")
+                .default_value(match prefs.accent {
+                    Accent::Custom(v) => format!("#{v:06X}"),
+                    _ => String::new(),
+                })
+                .validate(|s, _| {
+                    s.len() <= 7 && s.chars().all(|v| v.is_ascii_hexdigit() || v == '#')
+                })
+        });
+        cx.observe_window_appearance(window, |s, w, cx| {
+            s.refresh_theme(w, cx, false);
+        })
+        .detach();
         let layout = if flag("--sidebar") {
             Layout::Sidebar
-        } else if flag("--split") {
-            Layout::Split
-        } else {
+        } else if flag("--workbench") {
             Layout::Workbench
+        } else {
+            Layout::Split
         };
         cx.observe_window_visibility(window, |s, v, _, cx| {
             if !v.is_visible() {
@@ -133,6 +203,8 @@ impl Desktop {
         cx.observe_window_activation(window, |s, w, cx| {
             if !w.is_window_active() {
                 s.leave_lab(cx);
+            } else if s.prefs.accent == Accent::System {
+                s.refresh_theme(w, cx, false);
             }
         })
         .detach();
@@ -140,16 +212,23 @@ impl Desktop {
             rehearse: flag("--pair-lab"),
             lab: Default::default(),
             wait: None,
+            candidate_seen: None,
+            prefs,
+            ink,
+            persist,
+            field,
+            invalid: false,
+            save_failed: false,
             scheme,
             layout,
             page: Page::Overview,
             history,
             fixed,
             minutes: 5,
-            still: flag("--still"),
+
             hovered: false,
             bell: Default::default(),
-            art: [window_art(false), window_art(true)],
+            art: std::array::from_fn(|i| window_art(i % 2 != 0, i >= 2)),
             keys,
             return_focus: Home,
         };
@@ -168,7 +247,7 @@ impl Desktop {
         }
     }
     fn apply(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let p = self.scheme.ink();
+        let p = self.ink;
         KitTheme::change(
             if self.scheme == Scheme::Day {
                 ThemeMode::Light
@@ -182,6 +261,19 @@ impl Desktop {
             theme.primary = rgb(p.accent).into();
             theme.background = rgb(p.base).into();
             theme.foreground = rgb(p.text).into();
+            theme.tokens.switch = Hsla::from(rgb(p.muted)).into();
+            theme.tokens.switch_thumb = Hsla::from(rgb(p.on_accent)).into();
+            theme.primary_foreground = rgb(p.on_accent).into();
+            theme.muted_foreground = rgb(p.quiet).into();
+            theme.input = rgb(p.muted).into();
+            theme.border = rgb(p.line).into();
+            theme.popover = rgb(p.surface_elevated).into();
+            theme.popover_foreground = rgb(p.text).into();
+            theme.selection = rgba((p.accent << 8) | 55).into();
+            theme.danger = rgb(p.danger).into();
+            theme.success = rgb(p.success).into();
+            theme.warning = rgb(p.warning).into();
+            theme.info = rgb(p.info).into();
             theme.ring = rgb(p.focus).into();
         });
     }
@@ -199,7 +291,7 @@ impl Desktop {
             }
             Privacy | Settings | Notices | Details => {
                 if self.page == Page::Overview {
-                    self.return_focus = id;
+                    self.return_focus = if id == Details { Details } else { Home };
                 }
                 self.page = match id {
                     Settings => Page::Settings,
@@ -213,15 +305,22 @@ impl Desktop {
                     focus = Back;
                 }
             }
-            ToggleTheme => {
-                self.scheme = if self.scheme == Scheme::Day {
-                    Scheme::Night
-                } else {
-                    Scheme::Day
-                };
-                self.apply(w, cx);
+            ToggleTheme if self.prefs.contrast => {
+                self.prefs.contrast = false;
+                self.refresh_theme(w, cx, true);
             }
-            Range => self.minutes = if self.minutes == 5 { 1 } else { 5 },
+            ToggleTheme => {
+                self.prefs.mode = if self.scheme == Scheme::Day {
+                    Mode::Dark
+                } else {
+                    Mode::Light
+                };
+                self.refresh_theme(w, cx, true);
+            }
+            Auto | Light | Dark | Blue | Iris | Graphite | Lavender | Apricot | Sakura | Ocean
+            | WindowsAccent | Apply | Reset => self.change_settings(id, w, cx),
+            Minute => self.minutes = 1,
+            Five => self.minutes = 5,
             Sidebar => self.layout = Layout::Sidebar,
             Split => self.layout = Layout::Split,
             Workbench => self.layout = Layout::Workbench,
@@ -261,9 +360,9 @@ impl Desktop {
         selected: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let p = self.scheme.ink();
+        let p = self.ink;
         let handle = self.keys[id as usize].clone();
-        let primary = id == Details;
+        let primary = matches!(id, Details | Start | Confirm | Apply);
         let foreground = if primary {
             p.on_accent
         } else if selected {
@@ -288,26 +387,37 @@ impl Desktop {
             .border_1()
             .border_color(transparent_black())
             .when(primary, |e| e.bg(rgb(p.accent)))
-            .when(selected, |e| e.bg(rgb(p.selected)))
+            .when(selected, |e| {
+                e.aria_selected(true)
+                    .bg(rgb(p.selected))
+                    .border_color(rgb(p.accent))
+            })
             .hover(move |s| {
                 if primary {
-                    s.opacity(0.86)
+                    s.bg(rgb(p.primary_hover))
                 } else {
                     s.bg(rgb(p.selected)).text_color(rgb(p.accent))
                 }
             })
-            .active(|s| s.opacity(0.7))
-            .focus_visible(move |e| e.border_color(rgb(p.focus)))
-            .on_click(cx.listener(move |s, _, w, cx| s.act(id, w, cx)))
-            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
-                if !e.is_held
-                    && !e.keystroke.modifiers.control
-                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                {
-                    s.act(id, w, cx);
-                    cx.stop_propagation();
+            .active(move |s| {
+                if primary {
+                    s.bg(rgb(p.primary_pressed))
+                } else {
+                    s.bg(rgb(p.selected))
+                        .border_color(rgb(p.accent))
+                        .text_color(rgb(p.text))
                 }
-            }))
+            })
+            .focus_visible(move |e| {
+                if primary {
+                    e.border_2().border_color(rgb(p.on_accent)).shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), rgb(p.focus).into()).spread_radius(px(2.)),
+                    ])
+                } else {
+                    e.border_2().border_color(rgb(p.focus))
+                }
+            })
+            .on_click(cx.listener(move |s, _, w, cx| s.act(id, w, cx)))
     }
     fn navigation(
         &mut self,
@@ -316,13 +426,13 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let p = self.scheme.ink();
+        let p = self.ink;
         let focus = self.keys[Notices as usize].is_focused(w);
         let now = Instant::now();
         self.bell.set_active(self.hovered || focus, now);
         let (icon, animating) = self.bell.render(
             now,
-            self.still || cx.reduce_motion() || !w.is_visible(),
+            self.prefs.still || cx.reduce_motion() || !w.is_visible(),
             p.text,
             20.,
         );
@@ -349,7 +459,7 @@ impl Desktop {
                 .border_b_1()
         }
         .flex_none()
-        .bg(rgb(p.surface))
+        .bg(rgb(if side { p.sidebar } else { p.surface }))
         .border_color(rgb(p.line))
         .gap(px(if small { 2. } else { 6. }))
         .child(
@@ -372,7 +482,9 @@ impl Desktop {
                     .child(name),
             );
         }
-        let toggle = if self.scheme == Scheme::Day {
+        let toggle = if self.prefs.contrast {
+            ("退出高对比度", Icon::Sun)
+        } else if self.scheme == Scheme::Day {
             ("切换深色", Icon::Moon)
         } else {
             ("切换浅色", Icon::Sun)
@@ -402,7 +514,7 @@ impl Desktop {
     }
 
     fn secondary(&self, narrow: bool, cx: &Context<Self>) -> Div {
-        let p = self.scheme.ink();
+        let p = self.ink;
         let now = self.now();
         let current = self.history.current(now);
         let title = match self.page {
@@ -428,7 +540,10 @@ impl Desktop {
                         .child(Icon::Back.draw(p.text, 18.))
                         .child("返回"),
                 )
-                .child(bold(title, 22., p.text)),
+                .child(bold(title, if narrow { 18. } else { 22. }, p.text))
+                .when(narrow && self.fixed.is_some(), |e| {
+                    e.child(text("演示", 12., p.quiet))
+                }),
         );
         let box_area = col()
             .w_full()
@@ -439,73 +554,7 @@ impl Desktop {
             .px(px(if narrow { 14. } else { 24. }))
             .py(px(12.));
         match self.page {
-            Page::Settings => {
-                let mut layouts = if narrow { col() } else { row() }.gap(px(8.));
-                for (id, layout, label) in [
-                    (Workbench, Layout::Workbench, "轻量工作台"),
-                    (Split, Layout::Split, "分栏控制中心"),
-                    (Sidebar, Layout::Sidebar, "侧边导航"),
-                ] {
-                    layouts = layouts.child(
-                        self.button(id, label, self.layout == layout, cx)
-                            .child(label),
-                    );
-                }
-                let toggle = |label: &'static str| {
-                    row()
-                        .h(px(54.))
-                        .justify_between()
-                        .child(text(label, 14., p.text))
-                };
-                let switch = |label: &'static str, check: bool| {
-                    Switch::new(label)
-                        .accessibility_label(label)
-                        .checked(check)
-                        .color(rgb(p.accent))
-                };
-                body = body
-                    .child(
-                        box_area
-                            .gap(px(2.))
-                            .child(toggle("深色外观").child(
-                                switch("深色外观", self.scheme != Scheme::Day).on_change(
-                                    cx.listener(|s, val: &bool, w, cx| {
-                                        s.scheme = if *val { Scheme::Night } else { Scheme::Day };
-                                        s.apply(w, cx);
-                                        cx.notify();
-                                    }),
-                                ),
-                            ))
-                            .child(toggle("高对比度").child(
-                                switch("高对比度", self.scheme == Scheme::Contrast).on_change(
-                                    cx.listener(|s, val: &bool, w, cx| {
-                                        s.scheme = if *val {
-                                            Scheme::Contrast
-                                        } else {
-                                            Scheme::Night
-                                        };
-                                        s.apply(w, cx);
-                                        cx.notify();
-                                    }),
-                                ),
-                            ))
-                            .child(toggle("减少动态效果").child(
-                                switch("减少动态效果", self.still).on_change(cx.listener(
-                                    |s, val: &bool, _, cx| {
-                                        s.still = *val;
-                                        cx.notify();
-                                    },
-                                )),
-                            ))
-                            .child(text("主窗口布局", 14., p.text).mt(px(8.)))
-                            .child(layouts.mt(px(8.)).mb(px(6.))),
-                    )
-                    .child(text(
-                        "外观仅在本次运行生效。小窗自动使用精简导航。",
-                        13.,
-                        p.quiet,
-                    ));
-            }
+            Page::Settings => return self.settings(body, narrow, cx),
             Page::Notices => {
                 let (heading, reason) = match current {
                     None => ("读数已过期", "已隐藏旧值。下一次采样成功后恢复显示。"),
@@ -558,7 +607,7 @@ impl Render for Desktop {
         let width = viewport.width.as_f32();
         let height = viewport.height.as_f32();
         let side = self.layout == Layout::Sidebar && width >= 950. && height >= 540.;
-        let p = self.scheme.ink();
+        let p = self.ink;
         let small = width < 580.;
         let nav = self.navigation(side, small, w, cx);
         let area = width - if side { 184. } else { 0. };
@@ -604,28 +653,71 @@ impl Render for Desktop {
     }
 }
 
-fn main() {
-    let demo = !cfg!(windows) || flag("--demo") || flag("--pair-lab");
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        let mut options = placement::options(cx, !demo);
-        if let Some(bar) = &mut options.titlebar {
-            bar.title = Some(
-                if demo {
-                    "Neko Desktop · 演示"
-                } else {
-                    "Neko Desktop"
-                }
-                .into(),
+fn startup_failure(cx: &mut App) {
+    #[cfg(not(windows))]
+    eprintln!("无法打开 Neko 窗口，请检查图形设备。");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        let message: Vec<_> = "无法打开 GPUI 窗口。请检查图形设备，或退出并使用原托盘版本。"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        // SAFETY: static title and terminated UTF-16 message stay alive during the call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                windows_sys::w!("Neko Desktop"),
+                MB_ICONERROR,
             );
         }
-        let task = gpui_kit::open_window(options, cx, move |w, cx| {
-            cx.new(|cx| Desktop::new(demo, w, cx))
-        });
+    }
+    cx.quit();
+}
+
+fn open_desktop(cx: &mut App) {
+    let demo = !cfg!(windows) || flag("--demo") || flag("--pair-lab");
+    gpui_kit::init(cx);
+    let mut options = placement::options(cx, !demo);
+    if let Some(bar) = &mut options.titlebar {
+        bar.title = Some(
+            if demo {
+                "Neko Desktop · 演示"
+            } else {
+                "Neko Desktop"
+            }
+            .into(),
+        );
+    }
+    let task = gpui_kit::open_window(options, cx, move |w, cx| {
+        cx.new(|cx| Desktop::new(demo, w, cx))
+    });
+    cx.spawn(async move |cx| {
+        if task.await.is_err() {
+            cx.update(startup_failure);
+        }
+    })
+    .detach();
+}
+
+fn main() {
+    let app = gpui_kit::application();
+    #[cfg(not(windows))]
+    app.run(open_desktop);
+    #[cfg(windows)]
+    // The default GPUI Windows startup panics if graphics initialization fails.
+    // Attach explicitly so that failing Direct3D can leave a visible recovery path.
+    app.with_windowing(WindowingRequest::Headless).run(|cx| {
+        let graphics =
+            cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
         cx.spawn(async move |cx| {
-            if task.await.is_err() {
-                eprintln!("无法打开 Neko 窗口，请检查图形设备。");
-                cx.update(|cx| cx.quit());
+            if graphics.await.is_ok() {
+                cx.update(open_desktop);
+            } else if flag("--demo") && flag("--ci-probe") {
+                std::process::exit(77);
+            } else {
+                cx.update(startup_failure);
             }
         })
         .detach();

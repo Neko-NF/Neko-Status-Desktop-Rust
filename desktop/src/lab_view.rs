@@ -27,6 +27,7 @@ impl Desktop {
         }
         match id {
             Start if !self.pending() && self.lab.status() != Status::Paired => {
+                self.candidate_seen = None;
                 self.lab.start();
                 self.wait = Some(cx.spawn(async move |weak, cx| {
                     loop {
@@ -36,6 +37,13 @@ impl Desktop {
                         if !weak
                             .update(cx, |s, cx| {
                                 if s.lab.poll() {
+                                    s.candidate_seen =
+                                        (s.lab.status() == Status::Candidate).then(Instant::now);
+                                    cx.notify();
+                                } else if s.candidate_seen.is_some_and(|seen| {
+                                    seen.elapsed() >= Duration::from_millis(600)
+                                }) {
+                                    s.candidate_seen = None;
                                     cx.notify();
                                 }
                                 s.pending()
@@ -47,7 +55,9 @@ impl Desktop {
                     }
                 }));
             }
-            Confirm if self.lab.status() == Status::Candidate => self.lab.confirm(),
+            Confirm if self.lab.status() == Status::Candidate && self.candidate_seen.is_none() => {
+                self.lab.confirm()
+            }
             Cancel if self.pending() => self.leave_lab(cx),
             Forget if self.lab.status() == Status::Paired => self.lab.cancel(),
             _ => return,
@@ -56,7 +66,7 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn pairing_panel(&self, cx: &Context<Self>) -> Div {
-        let p = self.scheme.ink();
+        let p = self.ink;
         let status = self.lab.status();
         let message = match status {
             Status::Local => "仅在本机生成测试身份，通过临时回环服务演练登录、换钥和注销。",
@@ -68,19 +78,26 @@ impl Desktop {
         };
         let action = |id, label: &'static str| {
             self.button(id, label, false, cx)
-                .bg(rgb(p.selected))
+                .when(!matches!(id, Start | Confirm), |e| e.bg(rgb(p.surface)))
                 .child(label)
         };
-        let mut buttons = row().gap(px(12.));
+        let mut buttons = row().gap(px(12.)).h(px(36.));
         match status {
             Status::Paired => buttons = buttons.child(action(Forget, "解除模拟配对")),
             Status::Checking | Status::Candidate => {
-                buttons = buttons.child(action(Cancel, "取消"));
-                if status == Status::Candidate {
+                buttons = buttons.child(action(Cancel, "取消").w(px(108.)).justify_center());
+                if status == Status::Candidate && self.candidate_seen.is_none() {
                     buttons = buttons.child(action(Confirm, "确认模拟配对"));
                 }
             }
-            _ => buttons = buttons.child(action(Start, "开始本机演练")),
+            _ => {
+                buttons = buttons.child(
+                    action(Start, "开始本机演练")
+                        .w(px(108.))
+                        .justify_center()
+                        .px(px(5.)),
+                )
+            }
         }
         col()
             .w_full()

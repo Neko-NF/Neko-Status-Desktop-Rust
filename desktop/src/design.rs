@@ -2,75 +2,6 @@
 use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Default, PartialEq)]
-pub enum Scheme {
-    #[default]
-    Day,
-    Night,
-    Contrast,
-}
-
-#[derive(Clone, Copy)]
-pub struct Ink {
-    pub base: u32,
-    pub surface: u32,
-    pub banner: u32,
-    pub text: u32,
-    pub quiet: u32,
-    pub line: u32,
-    pub accent: u32,
-    pub on_accent: u32,
-    pub selected: u32,
-    pub memory: u32,
-    pub focus: u32,
-}
-
-impl Scheme {
-    pub fn ink(self) -> Ink {
-        match self {
-            Self::Day => Ink {
-                base: 0xF7F9F8,
-                surface: 0xFFFFFF,
-                banner: 0xE5F2EB,
-                text: 0x172E2D,
-                quiet: 0x536967,
-                line: 0xDFE7E4,
-                accent: 0x086C60,
-                on_accent: 0xFFFFFF,
-                selected: 0xDBEEE7,
-                memory: 0x7861B0,
-                focus: 0x2454C0,
-            },
-            Self::Night => Ink {
-                base: 0x10191F,
-                surface: 0x17242B,
-                banner: 0x1D3540,
-                text: 0xEEF6F2,
-                quiet: 0xABC1C5,
-                line: 0x30424B,
-                accent: 0x7CDECA,
-                on_accent: 0x062D29,
-                selected: 0x224842,
-                memory: 0xBEA4FB,
-                focus: 0xFFDB91,
-            },
-            Self::Contrast => Ink {
-                base: 0,
-                surface: 0,
-                banner: 0,
-                text: 0xffffff,
-                quiet: 0xffffff,
-                line: 0xffffff,
-                accent: 0x52fff0,
-                on_accent: 0,
-                selected: 0x003346,
-                memory: 0xffdc49,
-                focus: 0xffdf3d,
-            },
-        }
-    }
-}
-
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
 }
@@ -95,28 +26,40 @@ pub fn logo(color: u32) -> Svg {
         .text_color(rgb(color))
 }
 
-pub fn window_art(night: bool) -> Arc<Image> {
+pub fn window_art(night: bool, split: bool) -> Arc<Image> {
     // A single editable scene. Cool the glass and foliage at dusk; keep fur warm.
     let mut source = include_str!("../assets/brand/window.svg").to_string();
+    // GPUI renders SVG at 2×. Match the largest logical artwork size, including 200% DPI.
+    if split {
+        source = source
+            .replace("0 0 500 180", "100 0 400 180")
+            .replace(r#"width="600" height="216""#, r#"width="400" height="180""#)
+            .replace("id=\"mist\"", "id=\"mist\" x2=\"0\" y2=\"1\"")
+            .replace("offset=\".38\"", "offset=\".32\"")
+            .replace(
+                "x=\"0\" y=\"0\" width=\"500\" height=\"180\" rx=\"14\"",
+                "x=\"100\" y=\"-20\" width=\"400\" height=\"200\" rx=\"18\"",
+            );
+    }
     if night {
         for (day, evening) in [
-            ("C5E4DD", "132839"),
-            ("FFF2D2", "547893"),
-            ("FFF7DC", "577597"),
+            ("C9D9F4", "1E2437"),
+            ("F9E9DE", "6A7FA8"),
+            ("FFF6E5", "577597"),
             ("FFDA87", "FFEBB4"),
             ("FFF8DE", "66839D"),
-            ("AAC8BA", "38546E"),
-            ("85AC9E", "29445B"),
-            ("598F81", "20394C"),
-            ("387566", "142A39"),
-            ("366D66", "112535"),
-            ("77988A", "0C1F2A"),
+            ("B8C1D9", "424E72"),
+            ("8F9FC5", "2E3956"),
+            ("697EA5", "283050"),
+            ("435B88", "1B213E"),
+            ("435A78", "171F34"),
+            ("7C87A4", "0C1F2A"),
             ("F2E6C8", "344C5B"),
             ("E0BF92", "273339"),
             ("F4DEB7", "40606A"),
             ("B88461", "1B2A36"),
-            ("2A6655", "081E29"),
-            ("5C9167", "224456"),
+            ("374D79", "10172F"),
+            ("677AA4", "364065"),
             ("FFF8E7", "DFE0D8"),
             ("EBD4B6", "AFA9B3"),
             ("EEAE63", "CC915C"),
