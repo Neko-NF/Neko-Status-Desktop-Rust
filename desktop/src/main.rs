@@ -161,6 +161,7 @@ enum Intent {
     Every300,
     ApplyPeriod,
     PreviewSettings,
+    ChooseSource,
     CancelImport,
     CommitImport,
     AskOnClose,
@@ -507,7 +508,10 @@ impl Desktop {
             self.leave_lab(cx);
         }
         if self.page == Page::Settings
-            && !matches!(id, CommitImport | CancelImport | PreviewSettings)
+            && !matches!(
+                id,
+                CommitImport | CancelImport | PreviewSettings | ChooseSource
+            )
         {
             self.transfer.dismiss();
         }
@@ -521,7 +525,7 @@ impl Desktop {
             EnableStartup | DisableStartup | RefreshStartup | SystemStartup => {
                 return self.startup_action(id, w, cx);
             }
-            PreviewSettings | CancelImport | CommitImport => {
+            PreviewSettings | ChooseSource | CancelImport | CommitImport => {
                 return self.transfer_action(id, w, cx);
             }
             Every5 | Every10 | Every15 | Every30 | Every60 | Every120 | Every300 | ApplyPeriod => {
@@ -1121,7 +1125,7 @@ impl Render for Desktop {
                                 self.page as usize
                                     // Reopen at the live controls on start, or the
                                     // stopped state even when reading older reports.
-                                    + 16 * self.connect.scroll_step()
+                                    + 16 * (self.connect.scroll_step() + self.transfer.scroll_step())
                                     + 8 * usize::from(self.page == Page::Privacy && report.active)
                                     + 4 * usize::from(
                                         self.transfer.busy() || self.connect.editing(),

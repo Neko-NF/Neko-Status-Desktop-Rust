@@ -190,6 +190,18 @@ fn every_existing_slot_can_be_reviewed_in_isolation() {
     }
     let choices = sources::list(&fixture.0).unwrap();
     assert_eq!(choices.len(), MAX_SOURCES);
+    let checks = std::cell::Cell::new(0);
+    assert!(
+        choices
+            .last()
+            .unwrap()
+            .preview_while(|| {
+                checks.set(checks.get() + 1);
+                checks.get() <= 4
+            })
+            .is_err()
+    );
+    assert_eq!(checks.get(), 5);
     for (slot, source) in choices.into_iter().enumerate() {
         assert_eq!(source.label, SOURCES[slot / 2].1[slot % 2]);
         assert_eq!(source.backup, slot % 2 == 1);

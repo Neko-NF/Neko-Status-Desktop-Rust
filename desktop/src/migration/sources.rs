@@ -101,13 +101,23 @@ impl Source {
         Ok(file)
     }
 
-    pub fn preview(&self) -> Result<Preview> {
+    pub(super) fn preview(&self) -> Result<Preview> {
+        self.preview_while(|| true)
+    }
+
+    pub fn preview_while(&self, valid: impl Fn() -> bool) -> Result<Preview> {
+        let check = || valid().then_some(()).ok_or(CHANGED);
         let slot = self.earlier.len();
-        let bytes = contents(self.open_selected()?, self.stamp.size, limit(slot))?;
+        check()?;
+        let file = self.open_selected()?;
+        check()?;
+        let bytes = contents(file, self.stamp.size, limit(slot))?;
+        check()?;
         let fields = parse::settings(&bytes, slot < 2)?
             .ok_or("这份旧配置不完整。请核对原文件或选择其他来源。")?;
         let mut inspected = Vec::with_capacity(slot + 1);
         for (index, expected) in self.earlier.iter().enumerate() {
+            check()?;
             // Preserve the earlier-source checks without parsing or merging
             // any unselected file. A repaired primary invalidates a review.
             let digest = match locate(&self.base, index) {
@@ -117,6 +127,7 @@ impl Source {
                     if stamp.size > limit(index) as u64 {
                         None
                     } else {
+                        check()?;
                         Some(Sha256::digest(&*contents(file, stamp.size, limit(index))?).into())
                     }
                 }
@@ -124,6 +135,7 @@ impl Source {
             };
             inspected.push(digest);
         }
+        check()?;
         inspected.push(Some(Sha256::digest(&*bytes).into()));
         Ok(Preview {
             source: self.label,
