@@ -1,5 +1,7 @@
 # 08　从一次断网读懂现有客户端
 
+[回到手册](../README.md) · [上一章　桌面交互](07-experience.md)
+
 接手时，可以先在自己的电脑上看一遍“发出了，为什么还没有确认”。下面的操作都在 [Electron 参考仓库](https://github.com/Neko-NF/Neko-Status-Desktop/tree/1d770f1161d2be620b69c6d985b819b446501766/client) 进行。新仓库仅保存交接资料，未来 Rust 客户端可以自行选择技术栈，无需沿用 Node、Chromium 或 Electron。
 
 ## 在本机走一圈

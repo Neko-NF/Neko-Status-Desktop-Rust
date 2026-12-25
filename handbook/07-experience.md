@@ -1,6 +1,6 @@
 # 07　桌面交互与视觉设计
 
-[回到手册](../README.md) · [上一章　常驻架构](06-architecture.md)
+[回到手册](../README.md) · [上一章　常驻架构](06-architecture.md) · [下一章　上手与排查](08-field-guide.md)
 
 用户正要共享屏幕，打开 Neko 只想确认两件事。**现在还允许发图吗？怎样只关掉截图，继续分享设备状态？** 最能说明这套界面取舍的是[撤回前](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/evidence/window/withdraw-screen-focus-light-344.png)和[撤回后](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/evidence/window/withdraw-screen-done-light-344.png)的两张小窗原图。焦点框圈住截图那一行的“撤回”。操作后，同一行写着“关闭”，应用标题仍可单独撤回。底部提醒“已停发新截图，旧图可能仍可见。”
 
@@ -15,6 +15,12 @@
 - **核对分享。** [首页](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/client/web/home.ts#L24-L72)让截图排在授权清单第一行，长地址可以展开。[短窗先收掉曲线](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/client/web/style.css#L579-L612)，底部保留最近一次结果和停发入口。内容宽度达到 860 像素后，[右侧并排显示记录](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/docs/rewrite/evidence/window/read-current-light-1280.png)，左侧操作顺序不变。
 
 用户在翻旧记录时，新回执可能随时到达。[记录列表](https://github.com/Neko-NF/Neko-Status-Desktop/blob/0e9e93d49ddc97e302670d1816f9d3e97e7994e6/client/web/home.ts#L101-L135)保留已有行，向顶部插入新行。用户已向下滚动时，列表会补偿插入造成的位移，尽可能让正在读的内容停在原处。
+
+### 按下确认时，还能看到什么
+
+在试算里关掉截图、打开标题，然后回到[344 × 401 的授权页](https://github.com/Neko-NF/Neko-Status-Desktop/blob/f845d14ceb67ffa985a97e117bce302f52d5ff91/docs/rewrite/evidence/window/choose-screen-focus-light-344.png)。真正的开关可能已经滚出视口。底部摘要仍要显示本轮真正会发送的项目、排除数量和停止时间。[风险说明](https://github.com/Neko-NF/Neko-Status-Desktop/blob/f845d14ceb67ffa985a97e117bce302f52d5ff91/docs/rewrite/evidence/window/consent-default-light.png)在勾选前也应清晰，禁用态只减弱控件本身。更改排除名单后，即使只选设备状态，也要明确这次操作是否会写入或清空名单。
+
+避免把连续输入解释成跨页授权。在小窗口里，“处理配对”和下一页的“移除本机配对”可能落在屏幕同一位置。[现有交互](https://github.com/Neko-NF/Neko-Status-Desktop/blob/f845d14ceb67ffa985a97e117bce302f52d5ff91/client/web/app.ts)识别跨页双击、同一位置的连续触控与按键自动重复，保留用户主动暂停的快捷路径。这也适用于列表删掉第一行后第二行移上来的情况。
 
 ## 异常时写清楚哪一步发生了
 
