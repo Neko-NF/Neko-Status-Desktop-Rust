@@ -60,6 +60,8 @@ Electron 的 `Engine` 是状态的唯一写入者。重写时可按下表理解�
 
 **截图另有检查。** 只有本轮已授权截图并通过验证，才在复制前后比对主屏和窗口布局。与选择器不同，需纳入相交的工具浮窗和从属窗口。若有排除规则，本地通过进程路径短暂核对其程序名，不读取背景标题。主屏有排除窗口或本程序、前台主要在副屏、不能确认窗口或布局改变则跳过。参见 [DWM 属性](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute) 和 [PowerToys 的 UWP 宿主处理](https://github.com/microsoft/PowerToys/blob/22ea44f880ac3d029b34fdf1a5d8bc9ece492ed4/src/common/utils/process_path.h#L28-L68)。配置了排除规则且前台为无法辨认实际应用的 ApplicationFrameHost 时，跳过全部附加内容，甚至不查询标题长度。若它位于主屏背景，仅跳过图像。
 
+[旧版状态循环](https://github.com/Neko-NF/Neko-Status-Desktop/blob/83349259253ccdaaab290e7cbca887b918c30f71/src/main/status-service.js#L316-L354)按上报判断图像是否到期。[ShareX 自动捕获](https://github.com/ShareX/ShareX/blob/89571fcf9c709debaf7e9e8cdd52db3ddcd2391a/ShareX/TaskHelpers.cs#L905-L922)区分启停和频率。Rust 的[定时截图](../desktop/src/sharing/timing.rs)沿用上报节拍，首轮可以尝试，间隔从上次尝试结束起算。排除、失败和未知回执不重试。若取图之前就是 Neko 占用主屏，等收起后再由下一次正常上报检查。已复制后发现窗口变化必须丢图并计算间隔。仅停发应用或标题不重置截图计时。
+
 **局限。** 前后检查不能形成原子快照。遮挡可能误拦，瞬态窗口、通知、镜像内容及浏览器内页仍可能留下配色与布局。需要完全阻断画面时关闭截图或暂停分享。
 
 ### 保护图的可复现规格

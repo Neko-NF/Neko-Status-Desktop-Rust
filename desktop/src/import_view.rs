@@ -108,7 +108,7 @@ fn period(input: &str) -> Option<u32> {
 
 impl Desktop {
     fn sync_period(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.invalid_period = false;
+        self.period_error = None;
         self.seconds.update(cx, |input, cx| {
             input.set_value(self.interval.to_string(), w, cx)
         });
@@ -130,10 +130,12 @@ impl Desktop {
                 .find(|(action, _, _)| *action == id)
                 .map(|v| v.1)
         };
-        self.invalid_period = requested.is_none();
+        self.period_error = requested
+            .is_none()
+            .then_some("请输入 5 到 3600 之间的整数。");
         if let Some(seconds) = requested {
             if self.persist && !self.profile.save(self.prefs, seconds) {
-                self.save_failed = true;
+                self.period_error = Some("上报间隔未保存。请检查文件权限后重试。");
             } else {
                 self.interval = seconds;
                 self.sync_period(w, cx);
@@ -199,13 +201,13 @@ impl Desktop {
             .child(times)
             .child(custom)
             .child(text(
-                match (self.invalid_period, demo) {
-                    (true, _) => "请输入 5 到 3600 之间的整数。",
-                    (false, true) => "演示期间不会上报。",
-                    (false, false) => "可设 5–3600 秒，下次开始上报时生效。",
-                },
+                self.period_error.unwrap_or(if demo {
+                    "演示期间不会上报。"
+                } else {
+                    "可设 5–3600 秒，下次开始上报时生效。"
+                }),
                 13.,
-                if self.invalid_period {
+                if self.period_error.is_some() {
                     p.danger
                 } else {
                     p.quiet
@@ -515,7 +517,7 @@ impl Desktop {
                 },
                 |e, labels| {
                     e.child(text(
-                        format!("无法识别{labels}，将保留本机设置。"),
+                        format!("未导入{labels}，将保留本机设置。"),
                         13.,
                         p.warning,
                     ))
@@ -609,11 +611,25 @@ impl Desktop {
                     "截图间隔",
                     format!(
                         "{}  →  {}",
-                        settings::screenshot::preview(self.prefs.screenshot),
-                        settings::screenshot::preview(review.next.screenshot)
+                        settings::screenshot::frequency(self.prefs.screenshot.interval()),
+                        settings::screenshot::frequency(review.next.screenshot.interval())
                     ),
                 ))
-                .child(text("仅更改间隔，不会开启截图。", 13., p.quiet))
+                .when(
+                    !review.next.screenshot.timed
+                        && self.prefs.screenshot.seconds != review.next.screenshot.seconds,
+                    |e| {
+                        e.child(line(
+                            "备用定时间隔",
+                            format!(
+                                "{}  →  {}",
+                                settings::screenshot::duration(self.prefs.screenshot.seconds),
+                                settings::screenshot::duration(review.next.screenshot.seconds)
+                            ),
+                        ))
+                    },
+                )
+                .child(text("更改间隔不会开启截图。", 13., p.quiet))
             })
             .when(review.seconds >= 300, |e| {
                 e.child(text(

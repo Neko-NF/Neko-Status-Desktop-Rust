@@ -72,7 +72,15 @@ impl Grant {
                 let attempt = collect(self.scope);
                 // Count exclusions and failures too. Measure after collection:
                 // slow owner checks must not make actual captures closer.
-                *last = Some(Instant::now());
+                // Consent is given while our own window is foreground.
+                // A pre-copy refusal for that window can wait until the
+                // next ordinary report without using up a long interval.
+                if !attempt
+                    .as_ref()
+                    .is_some_and(|(_, sent)| sent.waiting_for_hide)
+                {
+                    *last = Some(Instant::now());
+                }
                 attempt
             }
             Err(reason) => {

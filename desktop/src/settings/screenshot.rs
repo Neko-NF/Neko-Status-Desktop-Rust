@@ -1,5 +1,5 @@
 use super::*;
-use crate::preferences::{SCREENSHOT_SECONDS, ScreenshotTiming};
+use crate::preferences::SCREENSHOT_SECONDS;
 
 const PERIODS: [(Intent, u32, &str); 4] = [
     (Screenshot10, 10, "10 秒"),
@@ -23,8 +23,13 @@ fn unit(seconds: u32) -> (Intent, u32, &'static str) {
     }
 }
 
-fn duration(seconds: u32) -> String {
+pub(crate) fn duration(seconds: u32) -> String {
     let (_, scale, label) = unit(seconds);
+    let label = match scale {
+        60 => "分钟",
+        3600 => "小时",
+        _ => label,
+    };
     format!("{} {label}", seconds / scale)
 }
 
@@ -47,18 +52,10 @@ pub(crate) fn frequency(interval: Option<u32>) -> String {
     }
 }
 
-pub(crate) fn preview(timing: ScreenshotTiming) -> String {
-    if timing.timed {
-        frequency(timing.interval())
-    } else {
-        format!("自动（定时值 {}）", duration(timing.seconds))
-    }
-}
-
 pub(crate) struct TimingInput {
     pub field: Entity<InputState>,
     unit: Intent,
-    invalid: bool,
+    pub error: Option<&'static str>,
 }
 
 impl TimingInput {
@@ -69,14 +66,14 @@ impl TimingInput {
         Self {
             field,
             unit,
-            invalid: false,
+            error: None,
         }
     }
 
     pub fn sync(&mut self, seconds: u32, w: &mut Window, cx: &mut Context<Desktop>) {
         let (unit, scale, _) = unit(seconds);
         self.unit = unit;
-        self.invalid = false;
+        self.error = None;
         self.field.update(cx, |input, cx| {
             input.set_value((seconds / scale).to_string(), w, cx)
         });
@@ -104,7 +101,7 @@ impl Desktop {
             _ if !next.screenshot.timed => return,
             ScreenshotSeconds | ScreenshotMinutes | ScreenshotHours => {
                 self.image_time.unit = id;
-                self.image_time.invalid = false;
+                self.image_time.error = None;
                 cx.notify();
                 return;
             }
@@ -113,7 +110,8 @@ impl Desktop {
                     &self.image_time.field.read(cx).value(),
                     self.image_time.unit,
                 ) else {
-                    self.image_time.invalid = true;
+                    self.image_time.error =
+                        Some("请输入正整数，至少 10 秒。数值过大时请缩短间隔。");
                     cx.notify();
                     return;
                 };
@@ -127,7 +125,7 @@ impl Desktop {
             }
         }
         if self.persist && !self.profile.save(next, self.interval) {
-            self.save_failed = true;
+            self.image_time.error = Some("截图间隔未保存。请检查文件权限后重试。");
         } else {
             self.prefs = next;
             self.save_failed = false;
@@ -186,29 +184,21 @@ impl Desktop {
                         .child("应用间隔")
                         .a11y_disabled(false),
                 );
-            panel = panel
-                .child(times)
-                .child(custom)
-                .when(self.image_time.invalid, |e| {
-                    e.child(text(
-                        "请输入至少 10 秒的整数，数值过大时请缩短间隔。",
-                        13.,
-                        p.danger,
-                    ))
-                });
+            panel = panel.child(times).child(custom);
         }
         let detail = if timing.timed {
             format!(
-                "至少间隔 {}，随下一次上报发送隐私保护图。",
+                "当前至少间隔 {}。启用后随上报发送保护图。",
                 duration(timing.seconds)
             )
         } else {
-            format!(
-                "开启主屏截图后，随上报发送隐私保护图（每 {} 秒）。",
-                self.interval
-            )
+            format!("开启主屏截图后，每 {} 秒随上报发送保护图。", self.interval)
         };
-        panel.child(text(detail, 13., p.quiet))
+        panel
+            .when_some(self.image_time.error, |e, error| {
+                e.child(text(error, 13., p.danger))
+            })
+            .child(text(detail, 13., p.quiet))
     }
 }
 

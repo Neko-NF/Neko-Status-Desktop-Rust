@@ -262,7 +262,7 @@ struct Desktop {
     minutes: u8,
     interval: u32,
     seconds: Entity<InputState>,
-    invalid_period: bool,
+    period_error: Option<&'static str>,
     image_time: settings::screenshot::TimingInput,
     time_fields: [Entity<InputState>; 2],
     invalid_night: bool,
@@ -381,13 +381,21 @@ impl Desktop {
                 input,
                 window,
                 move |s, _, evt: &gpui_kit::component::input::InputEvent, w, cx| {
-                    if s.page == Page::Settings
-                        && !s.transfer.busy()
-                        && matches!(
-                            evt,
-                            gpui_kit::component::input::InputEvent::PressEnter { .. }
-                        )
-                    {
+                    use gpui_kit::component::input::InputEvent;
+                    if s.page != Page::Settings || s.transfer.busy() || s.ask_close {
+                        return;
+                    }
+                    if matches!(evt, InputEvent::Change) {
+                        let clear = match action {
+                            ApplyScreenshot => s.image_time.error.take(),
+                            ApplyPeriod => s.period_error.take(),
+                            _ => None,
+                        };
+                        if clear.is_some() {
+                            cx.notify()
+                        }
+                    }
+                    if matches!(evt, InputEvent::PressEnter { .. }) {
                         if action == ApplyScreenshot {
                             s.change_screenshot_timing(action, w, cx);
                         } else if action == ApplyPeriod {
@@ -477,7 +485,7 @@ impl Desktop {
             minutes: 5,
             interval: profile.interval,
             seconds,
-            invalid_period: false,
+            period_error: None,
             image_time,
             invalid_night: false,
             time_fields,
@@ -1249,7 +1257,7 @@ fn startup_failure(cx: &mut App) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
-        let message: Vec<_> = "无法打开 GPUI 窗口。请检查图形设备，或退出并使用原托盘版本。"
+        let message: Vec<_> = "无法打开 Neko 窗口。请检查显卡驱动，或切回本机桌面后重试。"
             .encode_utf16()
             .chain([0])
             .collect();
@@ -1307,6 +1315,14 @@ fn standalone(cx: &mut App) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::var_os("NEKO_NEXT_HOME").is_some() && !flag("--demo") && !flag("--pair-lab") {
+        // Do not touch a real resident or fall back to synthetic status.
+        if !startup::background() {
+            session::isolated_launch();
+        }
+        std::process::exit(2);
+    }
     let app = gpui_kit::application();
     #[cfg(not(windows))]
     app.run(standalone);
@@ -1316,11 +1332,7 @@ fn main() {
     {
         // A pairing rehearsal never participates in the resident app, even when
         // --tray is present. Standard demo probes keep the close-to-exit contract.
-        // Never connect an isolated Electron fixture to the normal Rust resident.
-        let host = if flag("--pair-lab")
-            || (flag("--demo") && !flag("--tray"))
-            || (std::env::var_os("NEKO_NEXT_HOME").is_some() && !flag("--demo"))
-        {
+        let host = if flag("--pair-lab") || (flag("--demo") && !flag("--tray")) {
             None
         } else {
             match resident::start(flag("--demo"), flag("--no-tray")) {
