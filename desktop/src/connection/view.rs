@@ -326,9 +326,10 @@ impl Desktop {
                     State::Locked => {
                         "凭据不可读或已更换。请用原 Windows 账户重开核对，或移除本机配对。"
                     }
-                    State::RemovalFailed => {
-                        "本次已停发。启动上报仍可能开启，请清除启动授权并重试移除配对。"
+                    State::RemovalFailed if self.automatic.configured() => {
+                        "本次已停发。启动上报仍可能开启，请先关闭启动上报，再重试移除配对。"
                     }
+                    State::RemovalFailed => "本次已停发。请重试移除本机配对。",
                     State::Paired { remembered: true } => "当前 Windows 账户已记住这台设备。",
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };

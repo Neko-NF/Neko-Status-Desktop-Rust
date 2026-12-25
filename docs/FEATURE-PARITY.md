@@ -5,6 +5,7 @@
 - M 指 [main/src/main](https://github.com/Neko-NF/Neko-Status-Desktop/tree/83349259253ccdaaab290e7cbca887b918c30f71/src/main)，P 指同版 src/renderer/js/pages 下对应的 .page.js，A 指 native/presence-agent/src，V 指 [rewrite-v2/client](https://github.com/Neko-NF/Neko-Status-Desktop/tree/493bd0a7699765d7c236e1fdf958360b15d21af4/client) 的 host/*.ts 或所列子目录。主导航、设置、弹层查 src/renderer/index.html 第 58–70、1039–1240、2020–2400、2534–2998 行。实际发行物及历史查决定页。
 - S 指授权 server-import 1d1303e 的 nekostatus/app/api 对应 route.ts，R 指 [desktop/src](../desktop/src) 下的 Rust 模块。初核基线为 32e2245，以下包含本轮已落地变化。原版源码或仅有计划不证明该能力有效。
 - MISSING 缺少，SCAFFOLD 只有骨架，DEMO_ONLY 仅演示，PARTIAL 部分路径可用，IMPLEMENTED 路径已实现待验，VERIFIED 实际用户路径验收通过，IMPROVED 已验收且有同条件改进证据。只有 Windows 同候选真实路径才可提升至后两种。多步骤以未闭合部分为准。
+- 14 只记录开机自启动的默认路径。另行开启 37 后，登录启动也要显示窗口和可取消倒计时，不能在托盘静默恢复上报。
 
 |编号|用户任务|旧版行为与定位|实现状态|当前实现、差距和证据|完成条件与下一步|
 |---|---|---|---|---|---|
@@ -22,7 +23,7 @@
 |11|P0 隐私规则、排除与撤销|P screenshot，M app-shell.js:515–623、system-utils.js:693。V privacy、engine:551。点窗口、选 EXE、快捷预设、手填、全局保护|PARTIAL|R connection/rules、privacy/native/picker 和 sharing。手填、多选窗口所属程序、名单撤销、单独停发标题/应用/截图。缺文件选择、直接点选窗口和旧路径兼容 · C、F、I|本地先检查进程，命中直接省略，按需点选不扫标题。试算与执行同规则，主窗/托盘停发，部分撤回保留原期限|
 |12|P0 元数据与退出|M ipc/api.ipc.js:70、main.js:1263、lifecycle-service.js:25、V engine:719。v1 启动可同步上报/截图开关，退出队列按当前密钥补发。V 只在活跃授权内尽力退出|PARTIAL|R sharing::exit、protocol::exit，独立 meta 未覆盖 · B|开关元数据另验实际服务存储和副作用，禁止启动附送。退出在有效时限内按原会话发送，断网不跨授权重放|
 |13|P0 托盘、切回与退出|M app-shell.js:337–460，v1 关闭可询问、隐藏、退出，托盘支持启停上报和代理单独暂停/退出。V main:244 仅开启窗口、暂停、退出|IMPLEMENTED|R resident、session、background。单实例、关窗三选项、托盘退出先停。丢失图标回前台并重试，Explorer 和睡眠待实测 · A、F、G|单实例、关窗释放、菜单即停、图标消失有退路，重开恢复读数，退出撤销本次授权。禁止无确认重新分享|
-|14|P0 Windows 登录启动|M ipc/service.ipc.js、main.js:1215，自启持 key 即启动上报，30 秒兜底覆盖停发意图。V startup.ts 精确核对 HKCU Run 路径和 --background|IMPLEMENTED|R startup、background、session 精确登记、回读、系统禁用提示、登录默认托盘，37 单独授权才显示倒计时。注销重登、移动目录、系统策略与卸载待验 · G|独立开关、只改自己精确匹配的项，回读检查占用/失败，勿写 StartupApproved，静默登录只做本机采样，37 倒计时和无托盘时显示窗口|
+|14|P0 Windows 登录启动|M ipc/service.ipc.js、main.js:1215，自启持 key 即启动上报，30 秒兜底覆盖停发意图。V startup.ts 精确核对 HKCU Run 路径和 --background|IMPLEMENTED|R startup、background、session 精确登记、回读、系统禁用提示、开机仅托盘。注销重登、移动目录、系统策略与卸载待验 · G|独立开关、只改自己精确匹配的项，回读检查占用/失败，勿写 StartupApproved，登录最多静默本机采样，无托盘显示窗口|
 |15|P0 弱网、限流、睡眠和故障恢复|M status-service.js:207–245,509、report-recovery-policy。V main:440、engine:273，恢复重试、不补发敏感数据|PARTIAL|R sharing、desktop_guard、resident。限流、锁屏、恢复、WTS 失败重试和终止错误引导，真实休眠未验 · F|瞬断与内部故障分开，429 不可早试，断点重采，锁屏、退出、时钟回拨均不得重放。watchdog 并回调度|
 |16|P0 配置只读导入、回退|M user-data-path.js、config-store.helpers.js、resilient-json-store.js，V store:399,451。v1 可自动覆盖/修复旧文件，v2 导入支持有限|PARTIAL|R migration、import_view、preferences/profile 可选 v2 和四个 v1 目录的主文件或备份，迁入定时、主题色、v2 减动、v1 关闭方式、上报和截图间隔、名单。缺部分偏好与 Windows 验收 · D、J、L|仅按需读取，逐字段前后值、忽略原因、预览期间源变更拒绝、确认原子写入、保留手改和可还原，不继承任何敏感授权|
 |17|P1 状态服务体检|M ipc/service.ipc.js:67，权限、进程、存储、延迟、重启策略。部分权限直接常量 granted，屏幕探测会取图|PARTIAL|R connection/probe 可查源站和数据库，Notices、conflict 等错误仍分散。缺统一可修复体检 · F|区分未检查、关闭、不可用、失败和正常，输出脱敏可复制。无截图授权时不取图，禁用能力不报错|

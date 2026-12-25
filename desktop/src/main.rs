@@ -1292,6 +1292,7 @@ impl Render for Desktop {
             .child(nav)
             .child(
                 col()
+                    .id(("startup-stage", self.automatic.scroll_step()))
                     .min_h_0()
                     .flex_1()
                     .when(report.active && self.page != Page::Overview, |e| {
@@ -1345,7 +1346,6 @@ impl Render for Desktop {
                                     // stopped state even when reading older reports.
                                     + 32 * (self.connect.scroll_step() + self.transfer.scroll_step() + self.user.scroll_step())
                                     + 512*self.picture.scroll_step()
-                                    + 4096*self.automatic.scroll_step()
                                     + 16 * usize::from(self.page == Page::Privacy && report.active)
                                     + 8 * usize::from(
                                         self.transfer.busy() || self.connect.editing(),
