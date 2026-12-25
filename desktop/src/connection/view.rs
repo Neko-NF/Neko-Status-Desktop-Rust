@@ -230,6 +230,7 @@ impl Desktop {
                         ),
                     |b| b.border_color(rgb(p.muted)),
                 )
+                .when(id == ServerList, |b| b.text_color(rgb(p.accent)))
                 .when(id == RemoveDevice, |b| {
                     b.text_color(rgb(p.danger)).border_color(rgb(p.danger))
                 })
@@ -266,6 +267,7 @@ impl Desktop {
         };
         let report = host.snapshot();
         let title = match self.connect.stage {
+            Step::Servers(ref list) => return self.server_panel(panel, list, cx),
             Step::Consent { startup: true, .. } => "启动后上报",
             Step::Consent { .. } => "设置上报内容",
             Step::Removing(_) => "移除本机配对",
@@ -290,9 +292,21 @@ impl Desktop {
         let icon = motion::lock(self.connect.animated, done, p.accent, w, cx);
         panel = panel.child(
             row()
-                .gap(px(10.))
-                .child(icon)
-                .child(bold(title, 18., p.text)),
+                .flex_wrap()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .child(icon)
+                        .child(bold(title, 18., p.text)),
+                )
+                .when(
+                    !preview
+                        && guard::monitor_ready()
+                        && matches!(self.connect.stage, Step::Closed | Step::Site { .. }),
+                    |e| e.child(button(ServerList, "常用服务器")),
+                ),
         );
         if preview {
             panel = panel.child(text("离线示例 · 请勿输入真实凭据", 13., p.accent));
@@ -308,6 +322,7 @@ impl Desktop {
             panel = panel.child(destination(site, p));
         }
         match &self.connect.stage {
+            Step::Servers(_) => panel,
             Step::Consent {
                 startup,
                 base,

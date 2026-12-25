@@ -156,6 +156,12 @@ enum Intent {
     ForgetDevice,
     RemoveDevice,
     EditSite,
+    ServerList,
+    AddServer,
+    ReviewServer,
+    RemoveServer,
+    ConfirmServerRemoval,
+    SaveServer,
     Editor,
     Notes,
     Untitled,
@@ -678,7 +684,7 @@ impl Desktop {
         }
         if matches!(
             id,
-            EditRules | OpenPicture | ReviewShare | ReviewStartup | ForgetDevice
+            EditRules | OpenPicture | ReviewShare | ReviewStartup | ForgetDevice | ServerList
         ) {
             self.connect.clear_test();
         }
@@ -754,7 +760,8 @@ impl Desktop {
             | StartShare | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod
             | RegisterMethod | SubmitRegistration | LoginExisting | ChooseName | RetryPair
             | TestServer | StopTest | Continue | Verify | AcceptDevice | CancelDevice
-            | ForgetDevice | RemoveDevice | EditSite => {
+            | ForgetDevice | RemoveDevice | EditSite | ServerList | AddServer | ReviewServer
+            | RemoveServer | ConfirmServerRemoval | SaveServer => {
                 return self.connection_action(id, w, cx);
             }
             Editor | Notes | Untitled | UnknownApp => {
@@ -969,6 +976,8 @@ impl Desktop {
                 | StartShare
                 | CommitImport
                 | SaveRules
+                | ReviewServer
+                | SaveServer
                 | AddSelected
                 | KeepRunning
                 | Pause
@@ -1032,6 +1041,13 @@ impl Desktop {
                 if matches!(
                     id,
                     OpenPicture
+                        | ServerList
+                        | AddServer
+                        | ReviewServer
+                        | RemoveServer
+                        | ConfirmServerRemoval
+                        | SaveServer
+                        | CancelDevice
                         | TestServer
                         | StopTest
                         | CancelStartup

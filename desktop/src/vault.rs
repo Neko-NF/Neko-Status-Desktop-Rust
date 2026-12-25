@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 pub(crate) mod account;
 #[cfg(all(windows, not(test)))]
 mod gate;
+pub(crate) mod servers;
 pub(crate) mod startup;
 #[cfg(windows)]
 mod win;

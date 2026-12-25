@@ -3,6 +3,7 @@
 mod probe;
 mod registration;
 mod rules;
+mod servers;
 mod view;
 use super::*;
 use crate::{
@@ -51,6 +52,7 @@ enum Step {
         remember: bool,
         remaining: u64,
     },
+    Servers(Box<servers::Manager>),
     Checking(Attempt, Option<Instant>, Method),
     Failed {
         site: String,
@@ -88,6 +90,7 @@ impl Form {
             Step::Registered(_) => 8,
             Step::Removing(_) => 9,
             Step::Consent { .. } => 10,
+            Step::Servers(ref list) => 11 + list.step(),
         }
     }
 
@@ -343,17 +346,47 @@ impl Desktop {
                 s.connect.error = None;
                 cx.notify();
             }
+            if matches!(evt, InputEvent::Change)
+                && let Step::Servers(list) = &mut s.connect.stage
+                && list.edits(field)
+            {
+                list.clear_notice();
+                cx.notify();
+            }
             if !matches!(evt, InputEvent::PressEnter { .. }) {
                 return;
             }
             match &s.connect.stage {
                 Step::Site { address, .. } if address == field => (),
                 Step::Account { user, .. } if user == field => (),
+                Step::Servers(list) if list.edits(field) => (),
                 _ => return,
             }
             s.connection_action(id, w, cx);
         })
         .detach();
+    }
+
+    fn site_form(
+        &mut self,
+        value: String,
+        method: Method,
+        epoch: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let check = probe::Check::for_address(&value);
+        let address = field("https://", false, value, w, cx);
+        self.next_on_enter(&address, Continue, w, cx);
+        address.update(cx, |v, cx| v.focus(w, cx));
+        self.connect.epoch = epoch;
+        self.connect.stage = Step::Site {
+            address,
+            method,
+            check,
+        };
+        self.watch_form(w, cx);
+        cx.notify();
     }
 
     pub(super) fn connection_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
@@ -376,6 +409,9 @@ impl Desktop {
         }
         let state = self.host.borrow().state();
         let ready = preview || guard::monitor_ready();
+        if id == ServerList || matches!(self.connect.stage, Step::Servers(_)) {
+            return self.server_action(id, w, cx);
+        }
         let mut focus = Back;
         match id {
             ReviewShare | ReviewStartup
@@ -652,19 +688,7 @@ impl Desktop {
                     _ => return,
                 };
                 self.host.borrow_mut().registration_pending = false;
-                let check = probe::Check::for_address(&value);
-                let address = field("https://", false, value, w, cx);
-                self.next_on_enter(&address, Continue, w, cx);
-                address.update(cx, |v, cx| v.focus(w, cx));
-                self.connect.epoch = epoch;
-                self.connect.stage = Step::Site {
-                    address,
-                    method,
-                    check,
-                };
-                self.watch_form(w, cx);
-                cx.notify();
-                return;
+                return self.site_form(value, method, epoch, w, cx);
             }
             Continue => {
                 let (site, user) = match &self.connect.stage {
