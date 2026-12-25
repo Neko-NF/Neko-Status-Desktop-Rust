@@ -10,6 +10,8 @@ using System.Runtime.InteropServices;
 public static class NekoWindow {
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
@@ -37,6 +39,24 @@ function Invoke-Button($App, $Id) {
     if ([NekoWindow]::SendMessageTimeoutW($button,0xf5,[UIntPtr]::Zero,[IntPtr]::Zero,2,3000,[ref]$result) -eq [IntPtr]::Zero) {
         throw 'BM_CLICK failed'
     }
+}
+# Check the app's work-area fitting first, then exercise a fixed client size.
+# Only resize the newly launched demo. PrintWindow also works beyond screen edges.
+function Set-TestSize($App, $Size) {
+    $handle = $App.MainWindowHandle
+    Assert-Window $App $handle
+    $outer = New-Object NekoWindow+Rect
+    $inner = New-Object NekoWindow+Rect
+    if (![NekoWindow]::GetWindowRect($handle,[ref]$outer) -or ![NekoWindow]::GetClientRect($handle,[ref]$inner)) { throw 'Cannot measure window' }
+    $dpi = [NekoWindow]::GetDpiForWindow($handle)
+    Write-Host "Startup $Size $($inner.right) x $($inner.bottom) at $dpi DPI"
+    $sizes = @{ compact=@(344,401); standard=@(520,716); wide=@(900,560) }
+    $width = [math]::Round($sizes[$Size][0] * $dpi / 96.0)
+    $height = [math]::Round($sizes[$Size][1] * $dpi / 96.0)
+    $w = $width + $outer.right - $outer.left - $inner.right
+    $h = $height + $outer.bottom - $outer.top - $inner.bottom
+    if (![NekoWindow]::SetWindowPos($handle,[IntPtr]::Zero,0,0,$w,$h,0x16)) { throw 'Resize failed' }
+    if (![NekoWindow]::GetClientRect($handle,[ref]$inner) -or $inner.right -ne $width -or $inner.bottom -ne $height) { throw 'Unexpected layout dimensions' }
 }
 function Save-View($App, $Name) {
     Start-Sleep -Milliseconds 350
@@ -75,6 +95,7 @@ foreach ($size in 'compact','standard','wide') {
             $app.Refresh()
         }
         Assert-Window $app $app.MainWindowHandle
+        Set-TestSize $app $size
         $light = Save-View $app "$size-light"
         Invoke-Button $app 0x8005
         $dark = Save-View $app "$size-dark"

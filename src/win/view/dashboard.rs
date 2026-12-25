@@ -108,7 +108,14 @@ impl Snapshot {
         let two = w >= 860;
         let margin = if tight { 14 } else { 24 };
         let inner = w - 2 * margin;
-        let head = if tight { 72 } else { 116 };
+        let short = h < 262;
+        let head = if short {
+            40
+        } else if tight {
+            72
+        } else {
+            116
+        };
         let y = margin;
         c.panel((-2, -2, w + 4, h + 4), 0, p.bg, p.bg);
         c.panel(
@@ -123,42 +130,61 @@ impl Snapshot {
         } else {
             "仅本机"
         };
-        c.text(
-            (left, y + head / 2 - 34, inner - 32, 42),
-            title,
-            if tight { 19 } else { 27 },
-            true,
-            p.text,
-            DT_LEFT,
-        );
-        c.text(
-            (left, y + head / 2 + 6, inner - 32, 26),
-            if tight {
-                "未连接服务，未分享数据"
-            } else {
-                "未连接服务，数据只留在本机。"
-            },
-            if tight { 13 } else { 15 },
-            false,
-            p.muted,
-            DT_LEFT,
-        );
-        if !p.hc {
-            illustration(
-                c,
-                w - margin - if tight { 51 } else { 82 },
-                y + head / 2 + 1,
-                tight,
-                self.dark,
-                p,
+        if short {
+            c.text(
+                (left, y, inner - 24, head),
+                &format!("{title} · 未分享"),
+                16,
+                true,
+                p.text,
+                DT_LEFT,
             );
+        } else {
+            c.text(
+                (left, y + head / 2 - 34, inner - 32, 42),
+                title,
+                if tight { 19 } else { 27 },
+                true,
+                p.text,
+                DT_LEFT,
+            );
+            c.text(
+                (left, y + head / 2 + 6, inner - 32, 26),
+                if tight {
+                    "未连接服务，未分享数据"
+                } else {
+                    "未连接服务，数据只留在本机。"
+                },
+                if tight { 13 } else { 15 },
+                false,
+                p.muted,
+                DT_LEFT,
+            );
+            if !p.hc {
+                illustration(
+                    c,
+                    w - margin - if tight { 51 } else { 82 },
+                    y + head / 2 + 1,
+                    tight,
+                    self.dark,
+                    p,
+                );
+            }
         }
-        let row = if tight { 40 } else { 60 };
+        let row = if short {
+            30
+        } else if tight {
+            40
+        } else {
+            60
+        };
         let top = y + head + row;
         let gaps = [Metric::Cpu, Metric::Memory]
             .into_iter()
             .any(|m| self.history.series(now, m).len() > 1);
-        let detail = if gaps && tight {
+        let detail = if short {
+            "本机读数"
+        } else if gaps && (tight || w < 480) {
             "近 5 分钟 · 断线为缺测"
         } else if gaps && w >= 480 {
             "近 5 分钟  ·  每 5 秒采样  ·  断线为缺测"
@@ -183,7 +209,13 @@ impl Snapshot {
             p.muted,
             DT_RIGHT,
         );
-        let foot = if tight { 44 } else { 66 };
+        let foot = if short {
+            32
+        } else if tight {
+            44
+        } else {
+            66
+        };
         let gap = if tight { 8 } else { 14 };
         let area = h - foot - top;
         let cw = if two { (inner - gap) / 2 } else { inner };
@@ -227,7 +259,13 @@ impl Snapshot {
         };
         let compact = h < 132 || w < 366;
         let pad = if compact { 13 } else { 19 };
-        let header = if compact { 37 } else { 62 };
+        let header = if h < 62 {
+            h
+        } else if compact {
+            37
+        } else {
+            62
+        };
         let current = self.history.current(now);
         let value = current.and_then(|s| s.value(metric));
         let reading = value.map_or_else(
