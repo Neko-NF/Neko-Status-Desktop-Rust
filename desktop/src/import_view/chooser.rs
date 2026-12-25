@@ -106,7 +106,7 @@ impl Request {
                 Choice::Example { backup: true },
             ])),
             Self::Discover => {
-                let choices = migration::sources()?;
+                let choices = migration::sources(&live)?;
                 if choices.is_empty() || choices.len() > migration::MAX_SOURCES {
                     return Err("找不到可安全预览的旧版配置。");
                 }
@@ -361,7 +361,10 @@ impl Desktop {
                             .child(text("预览", 14., p.accent))
                             .child(Icon::Next.draw(p.accent, 16.)),
                     )
-                    .on_click(cx.listener(move |s, _, w, cx| s.choose_source(i, w, cx)))
+                    .on_click(cx.listener(move |s, event, w, cx| {
+                        s.transfer.protect(event);
+                        s.choose_source(i, w, cx);
+                    }))
                     .a11y_disabled(false),
             );
         }

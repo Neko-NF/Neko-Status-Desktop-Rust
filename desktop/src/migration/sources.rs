@@ -31,14 +31,22 @@ pub struct Source {
     earlier: Vec<Result<Option<Stamp>>>,
 }
 
-pub fn sources() -> Result<Vec<Source>> {
-    list(&legacy_directory()?)
+pub fn sources(live: impl Fn() -> bool) -> Result<Vec<Source>> {
+    list_while(&legacy_directory()?, live)
 }
 
+#[cfg(test)]
 pub(super) fn list(base: &Path) -> Result<Vec<Source>> {
+    list_while(base, || true)
+}
+
+pub(super) fn list_while(base: &Path, live: impl Fn() -> bool) -> Result<Vec<Source>> {
     let mut earlier = Vec::new();
     let mut choices = Vec::new();
     for slot in 0..MAX_SOURCES {
+        if !live() {
+            return Err(CHANGED);
+        }
         let state = locate(base, slot).map(|v| v.map(|(_, stamp)| stamp));
         if let Ok(Some(stamp)) = state {
             choices.push(Source {
@@ -128,7 +136,12 @@ impl Source {
                         None
                     } else {
                         check()?;
-                        Some(Sha256::digest(&*contents(file, stamp.size, limit(index))?).into())
+                        // The contents of an unselected file may be locked
+                        // independently of its metadata. A later successful
+                        // read then invalidates the preview (None to Some).
+                        contents(file, stamp.size, limit(index))
+                            .ok()
+                            .map(|bytes| Sha256::digest(&*bytes).into())
                     }
                 }
                 _ => return Err(CHANGED),

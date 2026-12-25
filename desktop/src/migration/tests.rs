@@ -192,6 +192,14 @@ fn every_existing_slot_can_be_reviewed_in_isolation() {
     assert_eq!(choices.len(), MAX_SOURCES);
     let checks = std::cell::Cell::new(0);
     assert!(
+        sources::list_while(&fixture.0, || {
+            checks.set(checks.get() + 1);
+            checks.get() < 3
+        })
+        .is_err()
+    );
+    assert_eq!(checks.replace(0), 3);
+    assert!(
         choices
             .last()
             .unwrap()
@@ -302,4 +310,24 @@ fn the_confirmation_guard_locks_only_while_committing() {
     assert!(fs::rename(&file, fixture.0.join("moved")).is_err());
     drop(pin);
     assert!(writable());
+}
+
+// Windows denies reads through another handle while an exclusive byte-range
+// lock is held. An unrelated backup must still be independently selectable.
+#[cfg(windows)]
+#[test]
+fn locked_contents_only_block_the_selected_file() {
+    let fixture = Fixture::new();
+    let path = fixture.put(V2, V2_DATA);
+    fixture.put(&format!("{V2}.bak"), V2_DATA);
+    let guard = std::fs::File::open(path).unwrap();
+    guard.try_lock().unwrap();
+    let choices = sources::list(&fixture.0).unwrap();
+    assert_eq!(choices.len(), 2);
+    assert!(choices[0].preview().is_err());
+    let review = choices[1].preview().unwrap();
+    assert!(review.current());
+    guard.unlock().unwrap();
+    assert!(!review.current());
+    assert!(choices[0].preview().is_ok());
 }

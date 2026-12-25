@@ -810,7 +810,13 @@ impl Desktop {
                     e.border_2().border_color(rgb(p.focus))
                 }
             })
-            .on_click(cx.listener(move |s, _, w, cx| {
+            .on_click(cx.listener(move |s, event, w, cx| {
+                if matches!(
+                    id,
+                    PreviewSettings | ChooseSource | CancelImport | CommitImport
+                ) {
+                    s.transfer.protect(event);
+                }
                 if let Some(grant_id) = bound_grant {
                     if id == RetryNow {
                         if s.host.borrow_mut().retry(grant_id) {
@@ -1061,6 +1067,12 @@ impl Render for Desktop {
             .font_family(UI_FONT)
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
+            .capture_any_mouse_down(cx.listener(|s, e, w, cx| {
+                if s.transfer.repeated(e) {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_down(cx.listener(Self::capture_key))
             .capture_key_up(cx.listener(|s, e: &gpui::KeyUpEvent, w, cx| {
                 if e.keystroke.key == "enter" && s.shortcut_down {

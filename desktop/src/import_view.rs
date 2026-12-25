@@ -50,12 +50,36 @@ pub(super) struct Transfer {
     review: Option<Review>,
     choices: Option<chooser::Choices>,
     reading: bool,
+    last_click: Option<(Instant, Point<Pixels>)>,
     task: Option<Task<()>>,
     notice: Option<&'static str>,
     sample_before: Option<(Preferences, u32, usize)>,
 }
 
 impl Transfer {
+    // A second press must not land on the setting revealed by the first.
+    // Only protect the previous hit position, never keyboard navigation.
+    pub fn protect(&mut self, event: &gpui::ClickEvent) {
+        self.last_click = (!event.is_keyboard()).then(|| (Instant::now(), event.position()));
+    }
+
+    pub fn repeated(&mut self, event: &gpui::MouseDownEvent) -> bool {
+        if event.button != gpui::MouseButton::Left {
+            return false;
+        }
+        let Some((at, pos)) = self.last_click.take() else {
+            return false;
+        };
+        if (at.elapsed() < Duration::from_millis(600) || event.click_count > 1)
+            && (pos.x - event.position.x).as_f32().abs() <= 8.
+            && (pos.y - event.position.y).as_f32().abs() <= 8.
+        {
+            self.last_click = Some((Instant::now(), pos));
+            return true;
+        }
+        false
+    }
+
     pub(super) fn feedback(&self) -> Option<&'static str> {
         self.notice
     }
