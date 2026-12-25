@@ -3,6 +3,7 @@
 mod account;
 mod account_view;
 mod automatic;
+mod avatar;
 mod background;
 mod chart;
 mod conflict;
@@ -196,6 +197,18 @@ enum Intent {
     AccountAddress,
     SubmitAccount,
     RefreshProfile,
+    EditProfile,
+    UseServerValue,
+    KeepDraftValue,
+    EditAvatar,
+    ChooseAvatar,
+    RotateAvatar,
+    ResetAvatar,
+    ZoomInAvatar,
+    ZoomOutAvatar,
+    ApplyAvatar,
+    AdjustAvatar,
+    RemoveAvatar,
     RenewLogin,
     ChangePassword,
     SignOut,
@@ -607,7 +620,9 @@ impl Desktop {
         self.restore_account_focus(w, cx);
         self.picture_blur(w, cx);
         self.restore_import_focus(w, cx);
-        self.leave_lab(cx);
+        if !w.is_visible() || !self.hide_avatar_source(cx) {
+            self.leave_lab(cx);
+        }
     }
 
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
@@ -684,8 +699,10 @@ impl Desktop {
             | ZoomPicture | PictureLater | PictureKey => return self.picture_action(id, w, cx),
             AccountPage | ResumeAccount => return self.open_account(w, cx),
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
-            | SubmitAccount | RefreshProfile | RenewLogin | ChangePassword | SignOut
-            | RemoveLogin | ConfirmAccount | CancelAccount => {
+            | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
+            | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
+            | CancelAccount | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar
+            | ZoomInAvatar | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
@@ -861,6 +878,11 @@ impl Desktop {
             }
             (false, "escape") if self.ask_close => CancelClose,
             _ if self.ask_close => return,
+            (false, key) if self.page == Page::Account && self.avatar_key(key, w, cx) => {
+                w.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             (true, "w") => {
                 cx.stop_propagation();
                 if !self.tray && self.prefs.close == preferences::CloseAction::Tray {
@@ -926,6 +948,7 @@ impl Desktop {
                 | Continue
                 | Verify
                 | SubmitAccount
+                | ApplyAvatar
                 | ConfirmAccount
                 | EnterServer
                 | SubmitRegistration
@@ -1147,7 +1170,7 @@ impl Desktop {
             )
     }
 
-    fn secondary(&self, area: f32, w: &mut Window, cx: &Context<Self>) -> Div {
+    fn secondary(&self, area: f32, tall: f32, w: &mut Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let narrow = area < 580.;
         let now = self.now();
@@ -1191,7 +1214,7 @@ impl Desktop {
             .px(px(if narrow { 14. } else { 24. }))
             .py(px(12.));
         match self.page {
-            Page::Account => return self.account_body(body, box_area, narrow, w, cx),
+            Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
             Page::Settings => {
                 if self.ask_close {
                     return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
@@ -1264,7 +1287,7 @@ impl Render for Desktop {
         let body = if self.page == Page::Overview {
             self.overview(area, tall, w, cx)
         } else {
-            self.secondary(area, w, cx)
+            self.secondary(area, tall, w, cx)
         };
         div()
             .flex()

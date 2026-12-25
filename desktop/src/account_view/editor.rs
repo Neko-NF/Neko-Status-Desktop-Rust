@@ -8,17 +8,26 @@ pub(super) enum Mode {
     Login,
     Register,
     Password,
+    Profile,
 }
 
 pub(super) struct Editor {
     pub mode: Mode,
+    pub baseline: Option<protocol::account::Profile>,
+    pub conflicts: [bool; 2],
     pub inputs: Vec<(&'static str, Entity<InputState>)>,
     pub remember: bool,
     pub error: Option<(usize, &'static str)>,
 }
 
 impl Editor {
-    pub fn new(mode: Mode, first: String, w: &mut Window, cx: &mut Context<Desktop>) -> Self {
+    pub fn new(
+        mode: Mode,
+        first: String,
+        baseline: Option<&protocol::account::Profile>,
+        w: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) -> Self {
         let mut inputs = vec![];
         let mut entry = |label, hint, secret, value| {
             let index = inputs.len();
@@ -27,10 +36,13 @@ impl Editor {
                 let Some(editor) = &mut s.user.editor else {
                     return;
                 };
-                if editor
-                    .inputs
-                    .get(index)
-                    .is_none_or(|(_, input)| input != field)
+                if s.user.waiting
+                    || editor.conflict().is_some()
+                    || s.user.confirm.is_some()
+                    || editor
+                        .inputs
+                        .get(index)
+                        .is_none_or(|(_, input)| input != field)
                 {
                     return;
                 }
@@ -88,6 +100,11 @@ impl Editor {
                     entry("确认密码", "请再输入一次密码", true, String::new());
                 }
             }
+            Mode::Profile => {
+                entry("用户名", "2–32 个字符", false, first);
+                let email = baseline.and_then(|v| v.email.clone()).unwrap_or_default();
+                entry("电子邮箱（选填）", "name@example.com", false, email);
+            }
             Mode::Password => {
                 entry("当前密码", "请输入当前密码", true, String::new());
                 entry("新密码", "至少 6 位", true, String::new());
@@ -97,6 +114,8 @@ impl Editor {
         inputs[0].1.update(cx, |v, cx| v.focus(w, cx));
         Self {
             mode,
+            baseline: baseline.cloned(),
+            conflicts: [false; 2],
             inputs,
             remember: false,
             error: None,
@@ -109,10 +128,13 @@ impl Editor {
             Mode::Login => Operation::Login.seconds(site),
             Mode::Register => protocol::REGISTRATION.seconds(site),
             Mode::Password => Operation::Password.seconds(site),
+            Mode::Profile => Operation::Edit
+                .seconds(site)
+                .max(Operation::Me.seconds(site)),
         }
     }
 
-    fn get(&self, i: usize, cx: &App) -> Zeroizing<String> {
+    pub(super) fn get(&self, i: usize, cx: &App) -> Zeroizing<String> {
         Zeroizing::new(self.inputs[i].1.read(cx).value().to_string())
     }
 
@@ -190,7 +212,7 @@ impl Editor {
                 current: name,
                 next: password,
             },
-            Mode::Address => return None,
+            Mode::Address | Mode::Profile => return None,
         })
     }
 }

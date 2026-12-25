@@ -11,6 +11,9 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::{Uuid, Variant, Version};
 use zeroize::{Zeroize, Zeroizing};
 
+mod edit;
+pub use edit::{Edit, EditError, SaveError};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     NotSent(Error),
@@ -21,6 +24,8 @@ pub enum Fault {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Credentials,
+    NameTaken,
+    EmailTaken,
     CurrentPassword,
     AccessInvalid,
     AccessExpired,
@@ -34,6 +39,7 @@ pub enum Refusal {
 pub enum Operation {
     Login,
     Me,
+    Edit,
     Refresh,
     Password,
     Logout,
@@ -49,7 +55,7 @@ impl Operation {
             Self::Login => pairing_delay(true),
             Self::Me => &ME,
             Self::Refresh => &REFRESH,
-            Self::Password => &PASSWORD,
+            Self::Password | Self::Edit => &PASSWORD,
             Self::Logout => &LOGOUT,
         }
     }
@@ -58,13 +64,18 @@ impl Operation {
         self.cooldown().seconds(origin)
     }
 
-    // Only invoked on an HTTP 401 with a bounded JSON object. The pinned
-    // service uses the same status for authentication and the old password.
-    pub(super) fn refusal(self, reply: &Reply) -> Option<Refusal> {
+    pub(super) fn refusal(self, status: u16, reply: &Reply) -> Option<Refusal> {
         let message = reply["message"].as_str()?;
         let fields = reply.as_object()?;
         if reply["success"] != false || !text(message, 256) {
             return None;
+        }
+        if status != 401 {
+            return match (self, status, fields.len(), message) {
+                (Self::Edit, 409, 2, "该用户名已被使用") => Some(Refusal::NameTaken),
+                (Self::Edit, 409, 2, "该邮箱已被使用") => Some(Refusal::EmailTaken),
+                _ => None,
+            };
         }
         match (self, fields.len(), fields.get("code")) {
             (Self::Login, 2, None) if message == "用户名或密码错误" => {
@@ -73,7 +84,7 @@ impl Operation {
             (Self::Password, 2, None) if message == "当前密码错误" => {
                 Some(Refusal::CurrentPassword)
             }
-            (Self::Me | Self::Password, 3, Some(code)) => match code.as_str()? {
+            (Self::Me | Self::Password | Self::Edit, 3, Some(code)) => match code.as_str()? {
                 "AUTH_TOKEN_INVALID" => Some(Refusal::AccessInvalid),
                 "AUTH_TOKEN_EXPIRED" => Some(Refusal::AccessExpired),
                 _ => None,
@@ -94,6 +105,8 @@ pub struct Profile {
     pub id: i32,
     pub username: String,
     pub email: Option<String>,
+    pub email_known: bool,
+    pub avatar: crate::avatar::Current,
     pub admin: bool,
 }
 
@@ -181,11 +194,20 @@ fn profile(reply: &mut Reply, expected: Option<i32>) -> Result<Profile, Fault> {
     {
         return Err(UNKNOWN);
     }
-    let email = user.email.as_deref().is_some_and(|s| visible(s, 320));
+    let email_known = user
+        .email
+        .as_ref()
+        .is_some_and(|v| v.as_deref().is_none_or(|s| visible(s, 320)));
     Ok(Profile {
         id: user.id,
         username: user.username.take().ok_or(UNKNOWN)?,
-        email: if email { user.email.take() } else { None },
+        email: if email_known {
+            user.email.take().flatten()
+        } else {
+            None
+        },
+        email_known,
+        avatar: crate::avatar::Current::read(user.avatar.as_ref().map(|s| s.as_deref())),
         admin: user.role.as_deref() == Some("admin"),
     })
 }

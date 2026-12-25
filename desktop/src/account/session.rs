@@ -1,13 +1,14 @@
 use super::*;
 use crate::protocol::{
     self, Error,
-    account::{self, Fault, Refusal, Session},
+    account::{self, Fault, Refusal, SaveError, Session},
 };
 use crate::vault::account::{AccountError, AccountLoad};
 use Message::{Done, Problem};
 
 const RECHECK: &str = "本机登录记录已变更或无法读取。请重新检查。";
 const INTERRUPTED: &str = "操作已停止。请重新检查本机的登录状态。";
+const PROFILE_UNKNOWN: &str = "未确认保存结果。请先刷新个人信息，再决定是否修改。";
 const PASSWORD_UNKNOWN: &str = "未确认修改结果，密码可能已更改。请重新登录核实。";
 const NO_LOGOUT: &str = "本机已退出，未收到服务器的退出确认。";
 
@@ -20,6 +21,12 @@ impl Outcome {
                 if let State::Known(user) = &mut self.state {
                     user.profile = Some(profile);
                 }
+            }
+            Delivery::Profile(_) if job == Job::Remote(Operation::Edit) => {
+                if let State::Known(user) = &mut self.state {
+                    user.profile = None;
+                }
+                self.message = Some(Problem(PROFILE_UNKNOWN));
             }
             Delivery::Profile(_) => {
                 self.message = Some(Problem("已取消刷新，保留上次的个人信息。"))
@@ -46,6 +53,7 @@ impl Outcome {
     pub(super) fn interrupted(job: Job) -> Self {
         let message = match job {
             Job::Remote(Operation::Password) => PASSWORD_UNKNOWN,
+            Job::Remote(Operation::Edit) => PROFILE_UNKNOWN,
             Job::Register => "未确认注册结果，账号可能已创建。请先尝试登录。",
             Job::Remote(Operation::Logout) => "未确认退出结果。请检查本机的登录记录。",
             Job::Remote(Operation::Refresh) => "未确认续期结果。请检查本机记录，必要时重新登录。",
@@ -70,6 +78,8 @@ impl Outcome {
 
 fn failure(fault: Fault) -> &'static str {
     match fault {
+        Fault::Rejected(Refusal::NameTaken) => "用户名已被使用，请换一个。",
+        Fault::Rejected(Refusal::EmailTaken) => "电子邮箱已被使用，请换一个。",
         Fault::Rejected(Refusal::Credentials) => "用户名或密码不正确，请重新输入。",
         Fault::Rejected(Refusal::CurrentPassword) => "当前密码不正确，请重新输入。",
         Fault::Rejected(Refusal::RefreshExpired | Refusal::Revoked | Refusal::RefreshInvalid) => {
@@ -277,7 +287,7 @@ impl Member {
                 match result {
                     Ok(profile) if valid() => Outcome {
                         state: State::Known(self),
-                        message: Some(Done("个人信息已更新。")),
+                        message: Some(Done("已从服务器刷新个人信息。")),
                         delivery: Delivery::Profile(profile),
                     },
                     Ok(_) => State::Known(self).finish(Problem("已取消刷新，保留上次的个人信息。")),
@@ -285,6 +295,71 @@ impl Member {
                         State::Known(self).finish(Problem("刷新失败，显示的是上次获取的个人信息。"))
                     }
                     Err(fault) => self.failure(fault),
+                }
+            }
+            Action::EditProfile { site, change } => {
+                let Some(access) = active else {
+                    return State::Known(self).finish(Problem("请重新验证登录。"));
+                };
+                if site != self.origin || self.profile.is_none() {
+                    return State::Known(self).finish(Problem("请先刷新个人信息。"));
+                }
+                let avatar = change.avatar_result();
+                let result = access.save_profile(&change, stop, || {
+                    valid() && self.material.current() && valid() && access.expires() > now()
+                });
+                if valid() && !self.material.current() {
+                    return State::Unopened
+                        .finish(Problem("本机登录记录有变化。请重新检查账号和个人信息。"));
+                }
+                match result {
+                    Ok(profile) => Outcome {
+                        state: State::Known(self),
+                        message: Some(avatar.map_or(Message::ProfileSaved, Done)),
+                        delivery: Delivery::Profile(profile),
+                    },
+                    Err(SaveError::Write(
+                        fault @ Fault::Rejected(why @ (Refusal::NameTaken | Refusal::EmailTaken)),
+                    )) => {
+                        let field = usize::from(why == Refusal::EmailTaken);
+                        State::Known(self).finish(Message::ProfileField(field, failure(fault)))
+                    }
+                    Err(SaveError::Write(Fault::Unconfirmed(_)) | SaveError::Readback(_)) => {
+                        if matches!(
+                            result,
+                            Err(SaveError::Readback(Fault::Rejected(
+                                Refusal::AccessInvalid | Refusal::AccessExpired
+                            )))
+                        ) {
+                            self.access = None;
+                            self.profile = None;
+                            return State::Known(self)
+                                .finish(Problem("未确认保存结果。请继续登录后核对个人信息。"));
+                        }
+                        self.profile = None;
+                        State::Known(self).finish(Problem(PROFILE_UNKNOWN))
+                    }
+                    Err(SaveError::Preflight(Fault::NotSent(Error::Conflict))) => {
+                        self.profile = None;
+                        State::Known(self).finish(Problem(if avatar.is_some() {
+                            "头像已变化，尚未提交。请先刷新个人信息。"
+                        } else {
+                            "个人信息已变化，尚未提交。请先刷新资料并核对更改。"
+                        }))
+                    }
+                    Err(SaveError::Preflight(Fault::Unconfirmed(_))) => {
+                        State::Known(self).finish(Problem(if avatar.is_some() {
+                            "无法核对当前头像，尚未提交更改。"
+                        } else {
+                            "无法核对个人信息，尚未提交更改。"
+                        }))
+                    }
+                    Err(SaveError::Write(Fault::NotSent(Error::Cancelled))) => {
+                        State::Known(self).finish(Problem("已取消，未提交更改。"))
+                    }
+                    Err(SaveError::Write(fault) | SaveError::Preflight(fault)) => {
+                        self.failure(fault)
+                    }
                 }
             }
             Action::Password { current, next } => {
@@ -392,6 +467,8 @@ mod tests {
             id: 7,
             username: name.into(),
             email: None,
+            email_known: true,
+            avatar: crate::avatar::Current::read(None),
             admin: false,
         }
     }
