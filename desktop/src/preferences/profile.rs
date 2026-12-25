@@ -302,6 +302,10 @@ impl Profile {
             preview.interval.unwrap_or(self.interval),
             preview.merged_rules(&self.rules)?,
         )?;
+        if !valid() {
+            return Err(STALE);
+        }
+        let _pin = preview.pin()?;
         self.commit(next, Some(prior), || preview.current(), valid)
     }
 

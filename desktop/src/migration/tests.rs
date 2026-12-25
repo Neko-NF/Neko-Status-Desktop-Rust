@@ -40,7 +40,7 @@ fn only_portable_settings_survive_and_original_bytes_stay_untouched() {
         &format!("{V2}.bak"),
         V2_DATA.replace("Notes.exe", "Retired.exe"),
     );
-    let review = inspect(&fixture.0).unwrap();
+    let review = sources::list(&fixture.0).unwrap()[0].preview().unwrap();
     assert_eq!(review.source, SOURCES[0].1[0]);
     assert_eq!(review.appearance.theme, Some(Mode::Dark));
     assert_eq!(review.appearance.reduced, Some(true));
@@ -56,7 +56,7 @@ fn only_portable_settings_survive_and_original_bytes_stay_untouched() {
         V2,
         V2_DATA.replace("\"version\":1", "\"version\":1,\"extra\":0"),
     );
-    assert!(inspect(&fixture.0).is_err());
+    assert!(sources::list(&fixture.0).unwrap()[0].preview().is_err());
 }
 
 #[test]
@@ -92,10 +92,18 @@ fn legacy_merges_first_spelling_and_backup_expires_when_a_primary_appears() {
     assert!(review.current());
     fixture.put(V1, "{");
     assert!(!review.current());
-    let review = inspect(&fixture.0).unwrap();
+    let choices = sources::list(&fixture.0).unwrap();
+    assert!(choices[0].preview().is_err());
+    let review = choices[1].preview().unwrap();
     fixture.put(V1, r#"{"reportInterval":120}"#);
     assert!(!review.current());
-    assert_eq!(inspect(&fixture.0).unwrap().interval, Some(120));
+    assert_eq!(
+        sources::list(&fixture.0).unwrap()[0]
+            .preview()
+            .unwrap()
+            .interval,
+        Some(120)
+    );
 }
 
 #[test]
@@ -114,12 +122,12 @@ fn ambiguity_bad_rules_invalid_utf8_and_oversize_never_fall_back() {
         b"\xff",
     ] {
         fixture.put(V1, data);
-        assert!(inspect(&fixture.0).is_err());
+        assert!(sources::list(&fixture.0).unwrap()[0].preview().is_err());
     }
     fixture.put(V1, vec![b' '; LEGACY + 1]);
-    assert!(inspect(&fixture.0).is_err());
+    assert!(sources::list(&fixture.0).unwrap()[0].preview().is_err());
     fixture.put(V2, vec![b' '; PROFILE + 1]);
-    assert!(inspect(&fixture.0).is_err());
+    assert!(sources::list(&fixture.0).unwrap()[0].preview().is_err());
     assert!(parse::settings("[".repeat(129).as_bytes(), false).is_err());
     assert!(parse::settings(",".repeat(65_537).as_bytes(), false).is_err());
 }
@@ -145,11 +153,141 @@ fn linked_file_or_directory_is_not_an_import_source() {
 }
 
 #[test]
-fn ambiguous_v2_root_cannot_fall_back_to_older_rules() {
+fn ambiguous_or_incomplete_primary_never_selects_a_backup_implicitly() {
     let fixture = Fixture::new();
     fixture.put(&format!("{V2}.bak"), V2_DATA);
-    fixture.put(V2, format!("{V2_DATA} {{}}"));
-    assert!(inspect(&fixture.0).is_err());
-    fixture.put(V2, "{\"version\":");
-    assert_eq!(inspect(&fixture.0).unwrap().source, SOURCES[0].1[1]);
+    for damaged in [format!("{V2_DATA} {{}}"), "{\"version\":".to_owned()] {
+        fixture.put(V2, damaged);
+        let choices = sources::list(&fixture.0).unwrap();
+        assert_eq!(choices.len(), 2);
+        assert!(!choices[0].backup);
+        assert!(choices[0].preview().is_err());
+        assert!(choices[1].backup);
+        let backup = choices[1].preview().unwrap();
+        assert_eq!(backup.source, SOURCES[0].1[1]);
+        assert!(backup.current());
+    }
+}
+
+#[test]
+fn every_existing_slot_can_be_reviewed_in_isolation() {
+    let fixture = Fixture::new();
+    for (index, (folder, _)) in SOURCES.iter().enumerate() {
+        for (copy, suffix) in ["", ".bak"].iter().enumerate() {
+            let slot = index * 2 + copy;
+            if index == 0 {
+                fixture.put(
+                    &format!("{V2}{suffix}"),
+                    V2_DATA.replace("Notes", &slot.to_string()),
+                );
+            } else {
+                fixture.put(
+                    &format!("{folder}/neko-config.json{suffix}"),
+                    format!(r#"{{"privacyRules":["{slot}.exe"],"deviceKey":"unused"}}"#),
+                );
+            }
+        }
+    }
+    let choices = sources::list(&fixture.0).unwrap();
+    assert_eq!(choices.len(), MAX_SOURCES);
+    for (slot, source) in choices.into_iter().enumerate() {
+        assert_eq!(source.label, SOURCES[slot / 2].1[slot % 2]);
+        assert_eq!(source.backup, slot % 2 == 1);
+        assert!(source.modified.is_some());
+        let review = source.preview().unwrap();
+        assert_eq!(review.source, source.label);
+        assert_eq!(review.rules, [format!("{slot}.exe")]);
+        assert_eq!(review.interval, (slot < 2).then_some(30));
+        assert!(review.current());
+    }
+}
+
+#[test]
+fn listing_never_enters_dev_agent_or_quarantine_folders() {
+    let fixture = Fixture::new();
+    for name in [
+        "Neko Next Electron Dev/profile.v1.json",
+        "NekoStatus Dev/neko-config.json",
+        "NekoStatus/presence-agent/profile.v1.json",
+        "legacy/neko-config.json",
+        "neko-status-desktop/neko-config.json.corrupt-123",
+        "Neko Next Electron/profile.v1.json.tmp",
+    ] {
+        fixture.put(name, V2_DATA);
+    }
+    assert!(sources::list(&fixture.0).is_err());
+    fixture.put(
+        "Neko Status/neko-config.json.bak",
+        r#"{"reportInterval":41}"#,
+    );
+    let choices = sources::list(&fixture.0).unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].label, SOURCES[3].1[1]);
+}
+
+#[test]
+fn replaced_sources_and_edits_with_restored_timestamps_expire_the_review() {
+    let fixture = Fixture::new();
+    let path = fixture.put(V2, V2_DATA);
+    fixture.put(V1, r#"{"themeMode":"light"}"#);
+    let choices = sources::list(&fixture.0).unwrap();
+    let v2 = choices[0].preview().unwrap();
+    let v1 = choices[1].preview().unwrap();
+    let timestamp = choices[0].modified.unwrap();
+    let restore_time = || {
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(timestamp)
+            .unwrap();
+    };
+    // Same byte length and timestamp, only an ignored endpoint changed.
+    fixture.put(
+        V2,
+        V2_DATA.replace("synthetic.invalid", "different.invalid"),
+    );
+    restore_time();
+    assert!(!v2.current());
+    assert!(!v1.current());
+    // A different file with the original bytes and time is still stale.
+    fs::rename(&path, fixture.0.join("previous")).unwrap();
+    fixture.put(V2, V2_DATA);
+    restore_time();
+    assert!(choices[0].preview().is_err());
+    assert!(!v2.current());
+    assert!(!v1.current());
+}
+
+#[test]
+fn hard_links_are_not_sources_and_do_not_hide_other_candidates() {
+    let fixture = Fixture::new();
+    let file = fixture.put(V2, V2_DATA);
+    let review = inspect(&fixture.0).unwrap();
+    fs::hard_link(file, fixture.0.join("other-name")).unwrap();
+    assert!(!review.current());
+    assert!(sources::list(&fixture.0).is_err());
+    fixture.put(V1, r#"{"themeMode":"dark"}"#);
+    let choices = sources::list(&fixture.0).unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(
+        choices[0].preview().unwrap().appearance.theme,
+        Some(Mode::Dark)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn the_confirmation_guard_locks_only_while_committing() {
+    let fixture = Fixture::new();
+    let file = fixture.put(V2, V2_DATA);
+    let review = inspect(&fixture.0).unwrap();
+    let writable = || OpenOptions::new().write(true).open(&file).is_ok();
+    assert!(writable());
+    let pin = review.pin().unwrap();
+    assert!(review.current());
+    assert!(!writable());
+    assert!(fs::rename(&file, fixture.0.join("moved")).is_err());
+    drop(pin);
+    assert!(writable());
 }
