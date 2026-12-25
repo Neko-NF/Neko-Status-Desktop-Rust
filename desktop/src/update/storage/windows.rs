@@ -104,7 +104,9 @@ pub(super) fn lock_local(root: &Path, target: &Path) -> Result<Vec<File>, Failur
     }
     let directory = handles.last().ok_or(Failure::Storage)?;
     let mut flags = 0;
-    // SAFETY: local folder held open above; only the flags output is requested.
+    let mut filesystem = [0u16; 261];
+    // SAFETY: the directory handle stays open. Both outputs are writable
+    // and the filesystem name buffer length is expressed in UTF-16 units.
     let ok = unsafe {
         GetVolumeInformationByHandleW(
             directory.as_raw_handle(),
@@ -113,11 +115,18 @@ pub(super) fn lock_local(root: &Path, target: &Path) -> Result<Vec<File>, Failur
             null_mut(),
             null_mut(),
             &mut flags,
-            null_mut(),
-            0,
+            filesystem.as_mut_ptr(),
+            filesystem.len() as u32,
         )
     };
-    if ok == 0 || flags & FILE_NAMED_STREAMS == 0 {
+    if ok == 0
+        || flags & FILE_NAMED_STREAMS == 0
+        || !filesystem
+            .iter()
+            .copied()
+            .take(5)
+            .eq("NTFS\0".encode_utf16())
+    {
         return Err(Failure::Storage);
     }
     Ok(handles)

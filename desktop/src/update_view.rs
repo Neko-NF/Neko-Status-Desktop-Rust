@@ -68,11 +68,17 @@ impl Panel {
         self.pending.as_ref().is_some_and(|job| job.download)
     }
 
+    fn has_action(&self) -> bool {
+        !self.publishing && (self.seconds == 0 || self.checking())
+    }
+
     pub(super) fn cancel(&mut self) {
-        if let Some(job) = &self.pending
-            && job.progress.cancel()
-        {
-            self.complete(job.failure(Failure::Cancelled));
+        if let Some(job) = &self.pending {
+            if job.progress.cancel() {
+                self.complete(job.failure(Failure::Cancelled));
+            } else {
+                self.publishing = job.progress.saving();
+            }
         }
     }
 
@@ -218,17 +224,22 @@ impl Desktop {
             StopUpdate => self.updates.cancel(),
             _ => return,
         }
-        self.keys[CheckUpdate as usize].focus(w, cx);
+        let focus = if self.updates.has_action() {
+            CheckUpdate
+        } else {
+            Back
+        };
+        self.keys[focus as usize].focus(w, cx);
         cx.notify();
     }
 
     // A deadline belongs to the host, but work and results belong to this view.
     pub(super) fn sync_updates(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if self.page != Page::Updates || self.ask_close {
+        if self.page != Page::Updates {
             self.updates = Panel::default();
             return;
         }
-        if !w.is_visible() || !w.is_window_active() {
+        if self.ask_close || !w.is_visible() || !w.is_window_active() {
             self.updates.cancel();
             self.updates.task = None;
             return;
@@ -242,10 +253,11 @@ impl Desktop {
             loop {
                 let Ok(Some(interval)) = weak.update_in(cx, |s, w, cx| {
                     let panel = &mut s.updates;
-                    if panel.poll() {
-                        if panel.seconds != 0 && s.keys[CheckUpdate as usize].is_focused(w) {
-                            s.keys[Back as usize].focus(w, cx);
-                        }
+                    let changed = panel.poll();
+                    if !panel.has_action() && s.keys[CheckUpdate as usize].is_focused(w) {
+                        s.keys[Back as usize].focus(w, cx);
+                    }
+                    if changed {
                         cx.notify();
                     }
                     if panel.checking() {
@@ -312,7 +324,7 @@ impl Desktop {
         };
         let controls = if panel.publishing {
             controls.child(text("正在保存…", 14., p.quiet).a11y_disabled(true))
-        } else if panel.seconds == 0 || panel.checking() {
+        } else if panel.has_action() {
             controls.child(
                 self.button(id, label, false, cx)
                     .child(label)
@@ -345,7 +357,9 @@ impl Desktop {
             }
             Some(Err(Failure::Network)) => ("无法连接 GitHub，请检查网络。".into(), p.danger),
             Some(Err(Failure::Timeout)) => ("检查超时，请稍后重试。".into(), p.danger),
-            Some(Err(Failure::Limited)) => ("GitHub 暂时限制了检查频率。".into(), p.warning),
+            Some(Err(Failure::Limited)) => {
+                ("暂时无法从 GitHub 检查更新，请稍后重试。".into(), p.warning)
+            }
             Some(Err(Failure::Invalid)) => ("无法核对稳定版信息，请稍后重试。".into(), p.danger),
             Some(Err(
                 Failure::Integrity
@@ -411,7 +425,7 @@ impl Desktop {
                 p.warning,
             ),
             Some(Err(Failure::Changed)) => ("发布记录已更改，请重新检查更新。", p.warning),
-            Some(Err(Failure::Limited)) => ("GitHub 暂时限制了下载频率，请稍后重试。", p.warning),
+            Some(Err(Failure::Limited)) => ("下载服务暂时不可用，请稍后重试。", p.warning),
             Some(Err(Failure::Timeout)) => ("下载超时，请检查网络后重试。", p.danger),
             Some(Err(Failure::Storage)) => (
                 "无法保存。请确认「下载」位于本机 NTFS 磁盘，空间充足且可以写入。",
@@ -472,7 +486,11 @@ impl Desktop {
                                     .child("下载便携版")
                                     .a11y_disabled(false),
                             )
-                            .child(text("保存到 Windows「下载」文件夹，不覆盖已有文件。", 13., p.quiet)),
+                            .child(text(
+                                "保存到 Windows「下载」文件夹，不覆盖已有文件。",
+                                13.,
+                                p.quiet,
+                            )),
                     )
                 }),
         )

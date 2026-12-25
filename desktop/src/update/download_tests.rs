@@ -182,6 +182,68 @@ fn retraction_cancellation_or_a_racing_file_prevent_publication() {
 }
 
 #[test]
+fn honor_delivery_cooldown_without_treating_a_plain_forbidden_as_a_quota() {
+    let dir = Folder::new();
+    let (offer, _) = offered();
+    for (code, headers, expected) in [
+        (429, "Retry-After: 90\r\n", Failure::Limited),
+        (503, "Retry-After: 90\r\n", Failure::Limited),
+        (403, "", Failure::Unavailable),
+    ] {
+        let server = Fixture::new();
+        let limit = Arc::new(Limit::default());
+        let delay = limit.clone();
+        let root = dir.0.clone();
+        let package = offer.clone();
+        let service = fixture(&server);
+        let job = thread::spawn(move || {
+            download::run(
+                service,
+                &delay,
+                &root,
+                &package,
+                &Progress::default(),
+                || true,
+            )
+        });
+        response(&server, SUM_PATH, 200, "", &offer.manifest());
+        response(
+            &server,
+            BUNDLE_PATH,
+            302,
+            &format!("Location: {CDN}{OBJECT}?test=local\r\n"),
+            "",
+        );
+        let (mut stream, _) = server.receive(&format!("GET {OBJECT}"), None);
+        write!(
+            stream,
+            "HTTP/1.1 {code} Unavailable\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        drop(stream);
+        assert_eq!(job.join().unwrap(), Err(expected));
+        if expected == Failure::Limited {
+            assert!(limit.remaining() > 60);
+            assert_eq!(
+                download::run(
+                    service,
+                    &limit,
+                    &dir.0,
+                    &offer,
+                    &Progress::default(),
+                    || true
+                ),
+                Err(Failure::Limited)
+            );
+        } else {
+            assert_eq!(limit.remaining(), 0);
+        }
+        assert!(server.idle());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn reject_ambiguous_or_offsite_locations_without_following() {
     let valid = format!("{CDN}{OBJECT}?sample=one");
     assert!(delivery(&valid).is_ok());

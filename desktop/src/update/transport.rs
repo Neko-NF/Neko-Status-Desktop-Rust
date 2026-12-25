@@ -256,6 +256,17 @@ impl<'a> Session<'a> {
             }
             // One unauthenticated redirect. No cookies, referrer, or API headers.
             response = self.client.get(url).send().await.map_err(network)?;
+            // A delivery host can rate-limit independently from the API.
+            // A plain 403 here can also mean an expired download address.
+            if response.status() == StatusCode::TOO_MANY_REQUESTS
+                || (response.status().is_server_error() || response.status().is_client_error())
+                    && response.headers().contains_key(RETRY_AFTER)
+            {
+                self.delay.record(response.status(), response.headers());
+                if self.delay.remaining() > 0 {
+                    return Err(Failure::Limited);
+                }
+            }
         }
         match response.status() {
             StatusCode::OK => {}

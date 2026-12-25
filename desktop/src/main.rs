@@ -761,6 +761,7 @@ impl Desktop {
             return;
         }
         if self.page == Page::Updates
+            && !self.ask_close
             && matches!(
                 id,
                 Home | Privacy | Settings | Back | Notices | AccountPage | Pause
@@ -1050,6 +1051,7 @@ impl Desktop {
             (true, "w") => {
                 cx.stop_propagation();
                 if !self.tray && self.prefs.close == preferences::CloseAction::Tray {
+                    self.updates.cancel();
                     self.clear_picture(w);
                     self.leave_lab(cx);
                     w.minimize_window();
