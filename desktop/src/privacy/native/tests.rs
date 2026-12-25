@@ -10,6 +10,7 @@ enum Step {
     Length,
     Text,
     Prepare,
+    Inspect,
     Copy,
     Protect,
 }
@@ -22,6 +23,7 @@ struct Fixture {
     path: Cell<&'static str>,
     title: Cell<&'static str>,
     change: fn(&Self, Step),
+    layout: fn(&Self) -> Result<screen_guard::Layout, ScreenBlock>,
     locked: Cell<bool>,
     fail: Option<Step>,
     truncated: bool,
@@ -39,6 +41,7 @@ impl Default for Fixture {
             path: Cell::new(r"C:\Samples\Editor.exe"),
             title: Cell::new("夜航📝"),
             change: |_, _| {},
+            layout: |s| Ok(s.primary()),
             locked: Cell::new(false),
             fail: None,
             truncated: false,
@@ -47,6 +50,15 @@ impl Default for Fixture {
 }
 
 impl Fixture {
+    fn primary(&self) -> screen_guard::Layout {
+        screen_guard::Layout {
+            monitor: 5,
+            device: [0; 32],
+            size: [1920, 1080],
+            windows: vec![(self.window.get(), [0, 0, 1920, 1080])],
+        }
+    }
+
     fn step(&self, step: Step) -> Option<()> {
         self.events.borrow_mut().push(step);
         (self.change)(self, step);
@@ -73,8 +85,19 @@ fn copy(value: &str, buffer: &mut [u16]) -> Option<usize> {
     Some(units)
 }
 
+impl screen_guard::Inspect for Fixture {
+    fn layout(
+        &self,
+        _: super::Focus,
+        _: &dyn Fn() -> bool,
+    ) -> Result<screen_guard::Layout, ScreenBlock> {
+        self.step(Inspect).ok_or(ScreenBlock::Unknown)?;
+        (self.layout)(self)
+    }
+}
+
 impl Source for Fixture {
-    type Process = ();
+    type Process = u32;
 
     fn unlocked(&self) -> bool {
         self.step(Desktop).is_some() && !self.locked.get()
@@ -85,13 +108,18 @@ impl Source for Fixture {
         Some(self.window.get())
     }
 
-    fn open(&self, _pid: u32) -> Option<()> {
-        self.step(Open)
+    fn open(&self, pid: u32) -> Option<u32> {
+        self.step(Open)?;
+        Some(pid)
     }
 
-    fn path(&self, _: &(), buffer: &mut [u16]) -> Option<usize> {
+    fn path(&self, process: &u32, buffer: &mut [u16]) -> Option<usize> {
         self.step(Path)?;
-        copy(self.path.get(), buffer)
+        if *process == self.window.get().pid {
+            copy(self.path.get(), buffer)
+        } else {
+            copy(r"C:\Samples\Σ.exe", buffer)
+        }
     }
 
     fn length(&self, _: super::Focus) -> Option<usize> {
@@ -134,6 +162,183 @@ fn both<'a>() -> Scope<'a> {
 fn blocked(items: Collection, why: Omitted) {
     assert!(items.app.err() == Some(why));
     assert!(items.screen.err() == Some(why));
+}
+
+fn background(s: &Fixture, bounds: [i32; 4]) -> screen_guard::Layout {
+    let mut layout = s.primary();
+    let window = super::Focus {
+        hwnd: 9,
+        pid: s.window.get().pid.wrapping_add(1),
+        tid: 10,
+    };
+    layout.windows.push((window, bounds));
+    layout
+}
+
+#[test]
+fn background_exclusion_checks_even_one_pixel_but_never_reads_background_titles() {
+    let s = Fixture {
+        layout: |s| Ok(background(s, [-800, 20, 1, 60])),
+        ..Default::default()
+    };
+    let items = s.run(Scope {
+        app: AppMode::Name,
+        rules: &["ς.EXE".into()],
+        ..both()
+    });
+    let (_, sent) = crate::privacy::attachment::from_observation(items);
+    assert_eq!(sent.app, AppMode::Name);
+    assert_eq!(sent.screen_reason, Some("主屏有已排除的应用"));
+    assert_eq!(
+        (s.seen(Copy), s.seen(Length), s.seen(Step::Text)),
+        (0, 0, 0)
+    );
+
+    let outside = Fixture {
+        layout: |s| Ok(background(s, [1920, 0, 2100, 20])),
+        ..Default::default()
+    };
+    assert!(
+        outside
+            .run(Scope {
+                rules: &["σ.exe".into()],
+                ..both()
+            })
+            .screen
+            .is_ok()
+    );
+    assert_eq!((outside.seen(Path), outside.seen(Inspect)), (2, 2));
+    let plain = Fixture {
+        layout: |s| Ok(background(s, [0, 20, 30, 60])),
+        ..Default::default()
+    };
+    assert!(plain.run(both()).screen.is_ok());
+    assert_eq!(plain.seen(Path), 2);
+}
+
+#[test]
+fn own_background_secondary_and_unavailable_layout_skip_only_the_picture() {
+    let own = |s: &Fixture| {
+        let mut layout = background(s, [1, 1, 2, 2]);
+        layout.windows[1].0.pid = std::process::id();
+        Ok(layout)
+    };
+    for s in [
+        Fixture {
+            layout: own,
+            ..Default::default()
+        },
+        Fixture {
+            layout: |_| Err(ScreenBlock::Secondary),
+            ..Default::default()
+        },
+        Fixture {
+            fail: Some(Inspect),
+            ..Default::default()
+        },
+    ] {
+        assert!(
+            s.run(Scope {
+                screen: false,
+                ..both()
+            })
+            .app
+            .is_ok()
+        );
+        assert_eq!(s.seen(Inspect), 0);
+        let items = s.run(both());
+        assert!(items.app.is_ok() && matches!(items.screen, Err(Omitted::Screen(_))));
+        assert_eq!(s.seen(Copy), 0);
+    }
+}
+
+#[test]
+fn unidentifiable_host_or_lost_foreground_is_not_a_clear_screen() {
+    let host = Fixture::default();
+    host.path
+        .set(r"C:\Windows\System32\ApplicationFrameHOST.exe");
+    let items = host.run(Scope {
+        app: AppMode::Off,
+        rules: &["Mail.exe".into()],
+        ..both()
+    });
+    assert!(items.screen.err() == Some(Omitted::Screen(ScreenBlock::Unknown)));
+    assert_eq!((host.seen(Length), host.seen(Prepare)), (0, 0));
+
+    let lost = Fixture {
+        layout: |s| {
+            let mut layout = s.primary();
+            layout.windows[0].0.tid += 1;
+            Ok(layout)
+        },
+        ..Default::default()
+    };
+    blocked(lost.run(both()), Omitted::Unavailable);
+    assert_eq!(lost.seen(Copy), 0);
+}
+
+#[test]
+fn switch_during_rule_check_or_copy_never_releases_a_frame() {
+    let moved = Fixture {
+        layout: |s| Ok(background(s, [s.seen(Inspect) as i32, 0, 40, 40])),
+        ..Default::default()
+    };
+    let items = moved.run(Scope {
+        rules: &["Other.exe".into()],
+        ..both()
+    });
+    assert!(items.screen.err() == Some(Omitted::Screen(ScreenBlock::Changed)));
+    assert_eq!(moved.seen(Copy), 0);
+
+    let swapped = Fixture {
+        layout: |s| {
+            let mut layout = s.primary();
+            layout.monitor += s.seen(Copy) as isize;
+            Ok(layout)
+        },
+        ..Default::default()
+    };
+    let items = swapped.run(both());
+    assert!(items.app.is_ok() && items.screen.err() == Some(Omitted::Screen(ScreenBlock::Changed)));
+    assert_eq!((swapped.seen(Copy), swapped.seen(Protect)), (1, 0));
+
+    let locked = Fixture {
+        change: |s, step| {
+            if step == Inspect {
+                s.locked.set(true)
+            }
+        },
+        ..Default::default()
+    };
+    blocked(locked.run(both()), Omitted::Locked);
+    assert_eq!(locked.seen(Copy), 0);
+}
+
+#[test]
+fn background_access_is_bounded_to_once_per_pid_and_stops_on_revocation() {
+    let setup = || Fixture {
+        layout: |s| {
+            let mut layout = background(s, [0, 0, 20, 20]);
+            let mut second = layout.windows[1];
+            second.0.hwnd += 1;
+            layout.windows.push(second);
+            Ok(layout)
+        },
+        ..Default::default()
+    };
+    let rules = ["Other.exe".into()];
+    let scope = || Scope {
+        rules: &rules,
+        ..both()
+    };
+    let full = setup();
+    assert!(full.run(scope()).screen.is_ok());
+    assert_eq!((full.seen(Path), full.seen(Inspect)), (3, 3));
+    for cut in 0..=full.events.borrow().len() {
+        let s = setup();
+        assert!(collect_from(scope(), &s, || s.events.borrow().len() < cut).is_err());
+        assert_eq!(s.events.borrow().len(), cut);
+    }
 }
 
 #[test]
@@ -206,7 +411,9 @@ fn excluded_or_untrusted_identity_never_reads_caption_or_screen() {
         ..fixture.window.get()
     });
     let opens = fixture.seen(Open);
-    blocked(fixture.run(both()), Omitted::Unavailable);
+    let own = fixture.run(both());
+    assert!(own.app.err() == Some(Omitted::Unavailable));
+    assert!(own.screen.err() == Some(Omitted::Screen(ScreenBlock::OwnWindow)));
     assert_eq!(fixture.seen(Open), opens);
     assert_eq!(
         (

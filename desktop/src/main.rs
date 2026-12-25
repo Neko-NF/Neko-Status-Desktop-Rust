@@ -103,6 +103,13 @@ enum Intent {
     Apply,
     Reset,
     EditRules,
+    PickApps,
+    CancelPicker,
+    AddSelected,
+    PrevApps,
+    NextApps,
+    PrevRules,
+    NextRules,
     AddRule,
     DropRule,
     SaveRules,
@@ -537,7 +544,8 @@ impl Desktop {
                     Details
                 };
             }
-            EditRules | AddRule | DropRule | SaveRules | CloseRules => {
+            EditRules | PickApps | CancelPicker | AddSelected | PrevApps | NextApps | PrevRules
+            | NextRules | AddRule | DropRule | SaveRules | CloseRules => {
                 return self.rule_action(id, w, cx);
             }
             ReviewShare | AllowBase | AllowApp | AllowTitle | AllowScreen | StartShare
@@ -700,6 +708,9 @@ impl Desktop {
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
                 CancelImport
             }
+            (false, "escape") if self.page == Page::Privacy && self.connect.picking() => {
+                CancelPicker
+            }
             (false, "escape") if self.page == Page::Privacy && self.connect.editing() => CloseRules,
             (false, "escape") if self.page == Page::Privacy && self.connect.busy() => CancelDevice,
             (false, "escape") if self.page != Page::Overview => Back,
@@ -736,6 +747,7 @@ impl Desktop {
                 | StartShare
                 | CommitImport
                 | SaveRules
+                | AddSelected
                 | KeepRunning
                 | Pause
         );

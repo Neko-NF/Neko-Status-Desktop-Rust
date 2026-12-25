@@ -253,11 +253,15 @@ impl Desktop {
                         }
                     })
                     .when(optional.screen, |e| e.child(text(
-                        "主屏截图只上传 16 × 10 色块，仍可能看出后台窗口布局。停发不会删除已上传的截图。",
+                        "主屏截图只上传 16 × 10 色块，仍可能看出窗口布局。请先收起 Neko。停发不会删除已上传的截图。",
                         13.,p.warning,
                     )))
                     .when(optional.any(), |e| e.child(note(
-                        "本机检查前台应用。命中排除名单会跳过应用、标题和整张截图。",
+                        if optional.screen {
+                            "将在本机检查前台应用和主屏窗口。设有排除名单时会核对这些窗口的程序名，发现排除项或无法确认就跳过截图。"
+                        } else {
+                            "前台应用在排除名单中时，不上报应用名和窗口标题。"
+                        },
                     )))
                     .when(needs_review, |e| {
                         e.child(text(

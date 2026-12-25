@@ -112,6 +112,7 @@ pub(super) fn from_observation(result: super::native::Collection) -> (Attachment
     let reason = |why: &Omitted| match why {
         Omitted::Off => None,
         Omitted::Excluded => Some("前台程序已排除"),
+        Omitted::Screen(reason) => Some(reason.message()),
         Omitted::Retry => Some("重连首轮仅发状态"),
         Omitted::Locked => Some("桌面受保护"),
         Omitted::Unavailable => Some("采集条件不足"),

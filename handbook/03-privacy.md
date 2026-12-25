@@ -56,7 +56,11 @@ Electron 的 `Engine` 是状态的唯一写入者。重写时可按下表理解�
 | 按名排除 | 主文件名非空，含 `.exe` 后缀至多 128 个 UTF-16 单元，最多 64 项 | 前后无空白，拒绝路径、通配符、控制字符、不可见格式字符和孤立代理项。基线按 Unicode 转小写比较、去重。当前匹配方式见本章开头。不同目录的同名程序都会命中 |
 | 读取标题 | `GetWindowTextLengthW` 和 `GetWindowTextW` | 长度查询也算读取。先排除，再读长度及文本，分步核对所有者、返回长度、完整 UTF-16 与结尾，拒绝中途切换 |
 
-**排除名单的局限。** 它只判断前台程序。前台在副屏时，保护图仍取主屏。并排、后台可见或悬浮窗口可能留在主屏色块里。保护图仍会透露颜色和大致布局。需要完全阻断画面时直接关闭截图，或暂停分享。
+**保护规则。** 旧版主要判断前台程序。Rust 的「隐私规则 → 从窗口选择」在用户点击后，使用 [EnumDesktopWindows](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-enumdesktopwindows) 和有限进程查询，取可见窗口所属程序的文件名。按与运行时相同的键去重，单次最多 64 个。最小化、工具、不可辨和隐藏窗口可能不在列表，仍可手填。草稿不授权也不联网。参考 [PowerToys 应用排除](https://learn.microsoft.com/windows/powertoys/fancyzones) 的精确 .exe 匹配，不做模糊子串匹配。
+
+**截图另有检查。** 只有本轮已授权截图并通过验证，才在复制前后比对主屏和窗口布局。与选择器不同，需纳入相交的工具浮窗和从属窗口。若有排除规则，本地通过进程路径短暂核对其程序名，不读取背景标题。主屏有排除窗口或本程序、前台主要在副屏、不能确认窗口或布局改变则跳过。参见 [DWM 属性](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute) 和 [PowerToys 的 UWP 宿主处理](https://github.com/microsoft/PowerToys/blob/22ea44f880ac3d029b34fdf1a5d8bc9ece492ed4/src/common/utils/process_path.h#L28-L68)。有规则而无法判定宿主关联时，跳过图像。
+
+**局限。** 前后检查不能形成原子快照。遮挡可能误拦，瞬态窗口、通知、镜像内容及浏览器内页仍可能留下配色与布局。需要完全阻断画面时关闭截图或暂停分享。
 
 ### 保护图的可复现规格
 

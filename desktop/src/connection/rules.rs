@@ -1,16 +1,71 @@
 //! Editable only in a visible, idle window. Reviewing during consent does
 //! not write anything until the user starts a grant with optional content.
+mod picker;
 use super::*;
 use crate::preferences::Profile;
+use picker::Picker;
+
+const PAGE: usize = 6;
 
 pub(super) struct Editor {
     names: Vec<String>,
-    handles: [FocusHandle; 64],
+    picker: Option<Picker>,
+    initial: Vec<String>,
+    page: usize,
+    handles: [FocusHandle; PAGE],
     input: Entity<InputState>,
     warning: Option<&'static str>,
 }
 
+impl Editor {
+    // Keep saved rows in place until confirmation, including removals
+    // that can still be undone. New rows share the same 64-name budget.
+    fn rows(&self) -> impl Iterator<Item = &String> {
+        self.initial
+            .iter()
+            .chain(self.names.iter().filter(|n| !self.initial.contains(n)))
+    }
+
+    fn retain_originals(&mut self) {
+        // Re-adding a saved executable should restore its place and
+        // spelling, including any suffix tracked for import rollback.
+        let mut remaining = std::mem::take(&mut self.names);
+        for original in &self.initial {
+            let key = original.to_lowercase();
+            if let Some(i) = remaining.iter().position(|s| s.to_lowercase() == key) {
+                remaining.remove(i);
+                self.names.push(original.clone());
+            }
+        }
+        self.names.append(&mut remaining);
+    }
+
+    fn last_page(&self) -> usize {
+        self.rows().count().saturating_sub(1) / PAGE
+    }
+}
+
 impl Form {
+    pub fn picking(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.picker.is_some())
+    }
+    pub(super) fn editor_step(&self) -> Option<usize> {
+        let editor = self.editor.as_ref()?;
+        Some(match &editor.picker {
+            Some(p) => 2 * p.page() + 1,
+            None => 2 * editor.page,
+        })
+    }
+    pub(super) fn poll_picker(&mut self) -> bool {
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
+        editor
+            .picker
+            .as_mut()
+            .is_some_and(|p| p.poll(&editor.names))
+    }
+
     pub fn editing(&self) -> bool {
         self.editor.is_some()
     }
@@ -101,21 +156,54 @@ impl Desktop {
         }
         if id == EditRules && !self.connect.editing() {
             let input = field("例如 Notes.exe", false, String::new(), w, cx);
+            cx.subscribe_in(&input, w, |s, field, event: &InputEvent, w, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(editor) = s.connect.editor.as_mut().filter(|e| e.input == *field) {
+                        editor.warning = None;
+                        cx.notify();
+                    }
+                    return;
+                }
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && s.connect
+                        .editor
+                        .as_ref()
+                        .is_some_and(|e| e.picker.is_none() && e.input == *field)
+                    && !field.read(cx).value().is_empty()
+                {
+                    s.rule_action(AddRule, w, cx);
+                }
+            })
+            .detach();
             input.update(cx, |v, cx| v.focus(w, cx));
             self.connect.epoch = epoch;
+            let names = self
+                .connect
+                .reviewed
+                .as_ref()
+                .unwrap_or(&self.profile.rules)
+                .clone();
             self.connect.editor = Some(Editor {
+                picker: None,
+                initial: names.clone(),
+                page: 0,
                 handles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                 input,
-                names: self
-                    .connect
-                    .reviewed
-                    .as_ref()
-                    .unwrap_or(&self.profile.rules)
-                    .clone(),
+                names,
                 warning: None,
             });
             self.watch_form(w, cx);
             cx.notify();
+            return;
+        }
+        if matches!(
+            id,
+            PickApps | CancelPicker | AddSelected | PrevApps | NextApps
+        ) {
+            self.pick_action(id, w, cx);
+            return;
+        }
+        if self.connect.picking() {
             return;
         }
         let Some(mut editor) = self.connect.editor.take() else {
@@ -123,8 +211,21 @@ impl Desktop {
         };
         let value = editor.input.read(cx).value().to_string();
         match id {
+            PrevRules | NextRules => {
+                editor.page = if id == NextRules {
+                    (editor.page + 1).min(editor.last_page())
+                } else {
+                    editor.page.saturating_sub(1)
+                };
+                editor.handles[0].focus(w, cx);
+                self.connect.editor = Some(editor);
+            }
             AddRule | DropRule => {
                 editor.warning = edit(&mut editor.names, value, id == AddRule).err();
+                if editor.warning.is_none() {
+                    editor.retain_originals();
+                    editor.page = editor.last_page();
+                }
                 editor.input.update(cx, |v, cx| {
                     if editor.warning.is_none() {
                         v.set_value("", w, cx);
@@ -157,10 +258,41 @@ impl Desktop {
         cx.notify();
     }
 
+    fn toggle_rule(&mut self, name: &str, restore: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !w.is_visible()
+            || !w.is_window_active()
+            || self.page != Page::Privacy
+            || self.host.borrow().snapshot().active
+            || self.storage_unavailable()
+            || self.connect.epoch != guard::generation()
+            || self.connect.picking()
+        {
+            return;
+        }
+        let Some(editor) = &mut self.connect.editor else {
+            return;
+        };
+        if restore && !editor.initial.iter().any(|n| n == name) {
+            return;
+        }
+        editor.warning = edit(&mut editor.names, name.to_owned(), restore).err();
+        editor.retain_originals();
+        editor.page = editor.page.min(editor.last_page());
+        if editor.input.read(cx).value().to_lowercase() == name.to_lowercase()
+            && editor.warning.is_none()
+        {
+            editor.input.update(cx, |v, cx| v.set_value("", w, cx));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn rule_panel(&self, panel: Div, cx: &Context<Self>) -> Div {
         let Some(editor) = &self.connect.editor else {
             return panel;
         };
+        if let Some(picker) = &editor.picker {
+            return self.picker_panel(panel, picker, &editor.handles, cx);
+        }
         let p = self.ink;
         let consent = matches!(self.connect.stage, Step::Consent { .. });
         let button = |id, name: &'static str| {
@@ -175,10 +307,10 @@ impl Desktop {
                 row()
                     .gap(px(8.))
                     .child(Icon::Shield.draw(p.accent, 20.))
-                    .child(bold("前台程序排除名单", 17., p.text)),
+                    .child(bold("隐私规则", 17., p.text)),
             )
             .child(text(
-                "前台命中时跳过应用、标题和截图。后台窗口仍可能出现在色块中。",
+                "排除的应用在前台时，不分享应用名、标题或截图。主屏上有该应用的其他窗口时也会跳过截图。",
                 14.,
                 p.quiet,
             ))
@@ -199,61 +331,80 @@ impl Desktop {
                     .flex_wrap()
                     .gap(px(6.))
                     .child(button(AddRule, "添加"))
-                    .child(button(DropRule, "移除")),
+                    .when(editor.names.iter().any(|n|n.to_lowercase()==editor.input.read(cx).value().to_lowercase()), |e|e.child(button(DropRule, "移除")))
+                    .when(!self.host.borrow().preview() || flag("--demo"), |e| {
+                        e.child(button(PickApps, "从窗口选择"))
+                    }),
             )
             .when_some(editor.warning, |e, s| e.child(text(s, 14., p.danger)))
             .child(div().h(px(1.)).bg(rgb(p.line)))
             .child(bold(
-                format!("本次名单 · {} / 64", editor.names.len()),
+                format!("排除名单 · {} / 64", editor.names.len()),
                 14.,
                 p.text,
             ));
-        if editor.names.is_empty() {
+        if editor.initial.is_empty() && editor.names.is_empty() {
             panel = panel.child(text("当前没有排除项。", 14., p.quiet));
-        } else {
-            panel = panel.child(text(
-                "点文件名填入上方输入框，或直接键入名称后移除。",
-                13.,
-                p.quiet,
-            ));
-            for (i, name) in editor.names.iter().enumerate() {
-                panel = panel.child(
-                    col()
-                        .p(px(8.))
-                        .rounded(px(6.))
-                        .bg(rgb(p.base))
-                        .id(("rule", i))
-                        .role(Role::Button)
-                        .aria_label(format!("填入 {name}"))
-                        .track_focus(&editor.handles[i])
-                        .hover(move |e| e.bg(rgb(p.selected)))
-                        .focus_visible(move |e| {
-                            e.shadow(vec![
-                                BoxShadow::new(px(0.), px(0.), rgb(p.focus).into())
-                                    .spread_radius(px(2.)),
-                            ])
-                        })
-                        .cursor_pointer()
-                        .child(destination(name, p))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if let Some(editor) = s.connect.editor.as_mut()
-                                && let Some(name) = editor.names.get(i)
-                            {
-                                if !editor.input.read(cx).value().is_empty() {
-                                    editor.warning = Some("请先处理或清空输入框内的名称。");
-                                } else {
-                                    editor.warning = None;
-                                    editor
-                                        .input
-                                        .update(cx, |v, cx| v.set_value(name.clone(), w, cx));
-                                }
-                                editor.input.update(cx, |v, cx| v.focus(w, cx));
-                                cx.notify();
-                            }
-                        }))
-                        .a11y_disabled(false),
-                );
-            }
+        }
+        for (i, name) in editor
+            .rows()
+            .skip(editor.page * PAGE)
+            .take(PAGE)
+            .enumerate()
+        {
+            let restore = !editor.names.contains(name);
+            let action = if restore { "撤销移除" } else { "移除" };
+            let key = name.clone();
+            let control = row()
+                .id(("rule-action", i))
+                .flex_none()
+                .h(px(32.))
+                .px(px(9.))
+                .rounded(px(6.))
+                .role(Role::Button)
+                .aria_label(format!("{action} {name}"))
+                .track_focus(&editor.handles[i])
+                .cursor_pointer()
+                .hover(move |e| e.bg(rgb(p.selected)))
+                .focus_visible(move |e| {
+                    e.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), rgb(p.focus).into()).spread_radius(px(2.)),
+                    ])
+                })
+                .child(text(action, 14., if restore { p.accent } else { p.danger }))
+                .on_click(cx.listener(move |s, _, w, cx| s.toggle_rule(&key, restore, w, cx)))
+                .a11y_disabled(false);
+            panel = panel.child(
+                row()
+                    .w_full()
+                    .p(px(5.))
+                    .pl(px(10.))
+                    .gap(px(6.))
+                    .rounded(px(8.))
+                    .bg(rgb(p.base))
+                    .child(
+                        col()
+                            .flex_1()
+                            .when(restore, |e| e.opacity(0.65))
+                            .child(destination(name, p)),
+                    )
+                    .child(control),
+            );
+        }
+        let last = editor.last_page();
+        if last > 0 {
+            panel = panel.child(
+                row()
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .when(editor.page > 0, |e| e.child(button(PrevRules, "上一页")))
+                    .child(text(
+                        format!("{} / {}", editor.page + 1, last + 1),
+                        14.,
+                        p.quiet,
+                    ))
+                    .when(editor.page < last, |e| e.child(button(NextRules, "下一页"))),
+            );
         }
         panel.child(
             row()

@@ -71,6 +71,9 @@ impl Form {
     // A short window can be scrolled past the next prompt. Reset only on
     // actual transitions, never on typing, periodic checks or countdowns.
     pub fn scroll_step(&self) -> usize {
+        if let Some(page) = self.editor_step() {
+            return 11 + page;
+        }
         match self.stage {
             Step::Closed => 0,
             Step::Site { .. } => 1,
@@ -107,6 +110,9 @@ impl Form {
             } else {
                 "系统会话已改变，请重新操作。"
             });
+            return true;
+        }
+        if self.poll_picker() {
             return true;
         }
         if let Step::Site { check, .. } = &mut self.stage {
