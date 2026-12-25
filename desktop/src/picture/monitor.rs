@@ -130,9 +130,8 @@ impl Desktop {
                 // the physical coverage even if GPUI does not repaint.
                 let next = match preview.area.get() {
                     None => Visibility::Clipped,
-                    Some(area) => {
-                        state.observe(guard::screen_on() && area.fits(window), Instant::now())
-                    }
+                    Some(_) if !guard::screen_on() => Visibility::ScreenUnavailable,
+                    Some(area) => state.observe(area.fits(window), Instant::now()),
                 };
                 preview.visibility.set(next);
                 state != next && !matches!(next, Visibility::Timing { .. })

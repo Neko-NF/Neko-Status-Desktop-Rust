@@ -1297,11 +1297,18 @@ impl Desktop {
                 .child(text(name, 14., p.text))
                 .child(bold(value, 14., p.text))
         };
+        let back_label = if self.picture.review_scroll().is_some() {
+            "丢弃截图并返回隐私"
+        } else if self.picture.open() {
+            "返回隐私"
+        } else {
+            "返回概览"
+        };
         let mut body = col().gap(px(12.)).w_full().max_w(px(780.)).child(
             row()
                 .gap(px(12.))
                 .child(
-                    self.button(Back, "返回概览", false, cx)
+                    self.button(Back, back_label, false, cx)
                         .child(Icon::Back.draw(p.text, 18.))
                         .child("返回")
                         .a11y_disabled(false),

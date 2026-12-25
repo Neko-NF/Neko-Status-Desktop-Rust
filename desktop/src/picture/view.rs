@@ -125,9 +125,7 @@ impl Desktop {
     fn review_picture(&self, panel: Div, view: &Preview, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let (width, height) = view.frame.size();
-        let available = (w.viewport_size().width.as_f32() - 90.).min(858.);
         let h = (w.viewport_size().height.as_f32() - 406.).clamp(124., 500.);
-        let zoomable = width as f32 > available || height as f32 > h;
         let detail = format!(
             "{width} × {height}  ·  {} 秒后丢弃",
             view.start.remaining(SECONDS)
@@ -156,7 +154,7 @@ impl Desktop {
             );
         view.confirm_area.set(None);
         let mut actions = controls().child(self.picture_button(CancelPicture, "丢弃截图", cx));
-        if view.zoom || (zoomable && view.reviewed() && view.confirm.is_none()) {
+        if view.zoom || (view.zoomable.get() && view.reviewed() && view.confirm.is_none()) {
             let label = if view.zoom {
                 "查看全图"
             } else {
@@ -169,12 +167,8 @@ impl Desktop {
                 .child(connection::destination(site, p))
                 .child(text("先用设备指纹核对配对。随图发送在线或离开状态、电量、充电与屏幕状态、版本和会话标识。", 13., p.quiet))
                 .child(text("截图可能含应用名和窗口标题。拿到链接的人也可能看到，停发不会删除图片。", 14., p.warning));
-            if view.blocked {
-                panel = panel.child(text(
-                    "未发送。请让确认按钮完整显示在同一屏幕上，移开遮挡的窗口后重试。",
-                    14.,
-                    p.warning,
-                ));
+            if let Some(message) = view.blocked {
+                panel = panel.child(text(message, 14., p.warning));
             }
             if view.confirm.is_some() {
                 actions = actions.child(self.picture_button(BackToPicture, "返回预览", cx));
@@ -205,6 +199,7 @@ impl Desktop {
                 actions = actions.child(self.picture_button(SendPicture, "发送截图", cx));
             } else if !view.zoom {
                 let hint = match view.visibility.get() {
+                    Visibility::ScreenUnavailable => "暂时无法确认屏幕已点亮，请稍候",
                     Visibility::Clipped => "向上滚动，查看完整截图",
                     Visibility::Obscured => "请让截图完整显示在同一屏幕上，移开遮挡的窗口",
                     _ => "请先查看完整截图",
@@ -231,6 +226,8 @@ impl Preview {
         let display = self.display.clone();
         let visibility = self.visibility.clone();
         let area = self.area.clone();
+        let zoomable = self.zoomable.clone();
+        let (width, height_px) = self.frame.size();
         // GPUI may skip this canvas when a scroll moves it completely out of view.
         area.set(None);
         let picture = canvas(
@@ -245,6 +242,10 @@ impl Preview {
                     return;
                 }
                 let image = ObjectFit::Contain.get_bounds(bounds, display.size(0));
+                // Use the actual painted size, including sidebar and panel insets.
+                zoomable.set(
+                    image.size.width < px(width as f32) || image.size.height < px(height_px as f32),
+                );
                 let visible = image.intersect(&window.content_mask().bounds);
                 let full = visible.size.width > px(2.)
                     && visible.size.height > px(2.)

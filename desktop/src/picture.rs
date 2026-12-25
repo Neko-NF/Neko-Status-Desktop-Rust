@@ -71,7 +71,8 @@ struct Preview {
     zoom: bool,
     confirm: Option<Instant>,
     confirm_area: Rc<Cell<Option<guard::PaintedArea>>>,
-    blocked: bool,
+    blocked: Option<&'static str>,
+    zoomable: Rc<Cell<bool>>,
 }
 
 impl Preview {
@@ -92,7 +93,8 @@ impl Preview {
             zoom: false,
             confirm: None,
             confirm_area: Default::default(),
-            blocked: false,
+            blocked: None,
+            zoomable: Default::default(),
         })
     }
 
@@ -329,7 +331,7 @@ impl Desktop {
                 if !view.reviewed() || view.confirm.is_some() {
                     return;
                 }
-                view.blocked = false;
+                view.blocked = None;
                 view.zoom = !view.zoom;
                 if !view.zoom {
                     view.visibility.set(Visibility::Waiting);
@@ -348,20 +350,25 @@ impl Desktop {
                 }
                 match id {
                     SendPicture if view.confirm.is_none() => {
-                        view.blocked = false;
+                        view.blocked = None;
                         view.confirm = Some(Instant::now());
                     }
                     BackToPicture => view.confirm = None,
                     ConfirmPicture if view.can_send() => {
                         let foreground = guard::Foreground::read(w);
-                        if !guard::screen_on()
-                            || !view
-                                .confirm_area
-                                .get()
-                                .is_some_and(|area| area.fits(foreground))
+                        view.blocked = if !guard::screen_on() {
+                            Some("未发送。暂时无法确认屏幕已点亮，请稍后重试。")
+                        } else if !view
+                            .confirm_area
+                            .get()
+                            .is_some_and(|area| area.fits(foreground))
                         {
+                            Some("未发送。请让确认按钮完整显示在同一屏幕上，移开遮挡的窗口后重试。")
+                        } else {
+                            None
+                        };
+                        if view.blocked.is_some() {
                             view.confirm = None;
-                            view.blocked = true;
                             view.scroll.scroll_to_bottom();
                         } else if let Err(reason) = self.submit_picture(w) {
                             self.picture.fail(reason, w)

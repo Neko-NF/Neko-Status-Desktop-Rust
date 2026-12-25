@@ -11,6 +11,7 @@ pub(super) enum Visibility {
     Waiting,
     Clipped,
     Obscured,
+    ScreenUnavailable,
     Timing {
         since: Instant,
         checked: Instant,
@@ -93,7 +94,12 @@ mod tests {
         assert_eq!(clipped.observe(true, later(1000)), Visibility::Clipped);
         let blocked = first.observe(false, later(850));
         assert_eq!(blocked, Visibility::Obscured);
-        for initial in [clipped.paint(true), blocked, first] {
+        for initial in [
+            clipped.paint(true),
+            blocked,
+            Visibility::ScreenUnavailable,
+            first,
+        ] {
             // Also restart after a large gap without an observation.
             let next = timed(initial, 5000);
             assert_ne!(next, Visibility::Reviewed);
