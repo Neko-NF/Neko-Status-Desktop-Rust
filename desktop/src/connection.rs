@@ -1,5 +1,6 @@
 //! A new input entity per step prevents undo or autofill from carrying a
 //! password across destinations. The destination is frozen before secret entry.
+mod probe;
 mod rules;
 use super::*;
 use crate::{
@@ -27,6 +28,7 @@ enum Step {
     Site {
         address: Entity<InputState>,
         login: bool,
+        check: probe::Check,
     },
     Account {
         site: String,
@@ -59,6 +61,9 @@ impl Form {
         if self.epoch != guard::generation() {
             self.fail("系统会话已改变，请重新操作。");
             return true;
+        }
+        if let Step::Site { check, .. } = &mut self.stage {
+            return check.poll();
         }
         if let Step::Removing(since) | Step::Consent { since, .. } = &mut self.stage
             && since.is_some_and(|t| t.elapsed() >= Duration::from_millis(550))
@@ -145,6 +150,10 @@ pub(super) fn destination(site: &str, p: Ink) -> Div {
     bold(visible, 14., p.text).w_full()
 }
 
+const WAIT_SESSION: &str = "正在等待 Windows 会话服务。恢复后即可连接和上报。";
+const INVALID_SERVER: &str =
+    "请输入完整的服务器地址，例如 https://status.example.com，不含页面路径。";
+
 impl Desktop {
     fn watch_form(&mut self, cx: &mut Context<Self>) {
         self.connect.task = Some(cx.spawn(async move |weak, cx| {
@@ -175,6 +184,14 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         cx.subscribe_in(input, w, move |s, field, evt: &InputEvent, w, cx| {
+            if matches!(evt, InputEvent::Change)
+                && let Step::Site { address, check, .. } = &mut s.connect.stage
+                && address == field
+            {
+                *check = probe::Check::default();
+                s.connect.error = None;
+                cx.notify();
+            }
             if !matches!(evt, InputEvent::PressEnter { .. }) {
                 return;
             }
@@ -207,12 +224,15 @@ impl Desktop {
             return;
         }
         let state = self.host.borrow().state();
+        let ready = preview || guard::monitor_ready();
         let mut focus = Back;
         match id {
             ReviewShare
                 if matches!(state, State::Paired { .. })
                     && !self.storage_unavailable()
+                    && ready
                     && !self.host.borrow().snapshot().active
+                    && self.host.borrow().snapshot().start_issue.is_none()
                     && !self.connect.busy() =>
             {
                 self.connect.epoch = epoch;
@@ -300,8 +320,26 @@ impl Desktop {
                         .fail("无法开始分享。请核对凭据与桌面状态，必要时重新配对。");
                 }
             }
+            TestServer
+                if state == State::Local && !preview && ready && !self.storage_unavailable() =>
+            {
+                let Step::Site { address, check, .. } = &mut self.connect.stage else {
+                    return;
+                };
+                if check.active() {
+                    *check = probe::Check::default();
+                } else if let Some(origin) = protocol::origin(&address.read(cx).value()) {
+                    check.begin(origin, epoch);
+                } else {
+                    self.connect.error = Some(INVALID_SERVER);
+                    address.update(cx, |v, cx| v.focus(w, cx));
+                    cx.notify();
+                    return;
+                }
+                focus = TestServer;
+            }
             KeyMethod | LoginMethod | EditSite
-                if state == State::Local && !self.storage_unavailable() =>
+                if state == State::Local && ready && !self.storage_unavailable() =>
             {
                 let (login, value) = match (&self.connect.stage, id) {
                     (Step::Account { site, .. }, EditSite) => (true, site.clone()),
@@ -323,17 +361,20 @@ impl Desktop {
                 self.next_on_enter(&address, Continue, w, cx);
                 address.update(cx, |v, cx| v.focus(w, cx));
                 self.connect.epoch = epoch;
-                self.connect.stage = Step::Site { address, login };
+                self.connect.stage = Step::Site {
+                    address,
+                    login,
+                    check: Default::default(),
+                };
                 self.watch_form(cx);
                 cx.notify();
                 return;
             }
             Continue => {
                 let (site, user) = match &self.connect.stage {
-                    Step::Site { address, login } => {
+                    Step::Site { address, login, .. } => {
                         let Some(site) = protocol::origin(&address.read(cx).value()) else {
-                            self.connect.error =
-                                Some("请核对服务地址。只填写源站与端口，不含路径或用户信息。");
+                            self.connect.error = Some(INVALID_SERVER);
                             cx.notify();
                             return;
                         };
@@ -701,6 +742,9 @@ impl Desktop {
             Step::Closed if state == State::Local && self.storage_unavailable() => {
                 panel.child(note("本机设置不可读。请恢复设置后再配对。"))
             }
+            Step::Closed if state == State::Local && !preview && !guard::monitor_ready() => {
+                panel.child(note(WAIT_SESSION))
+            }
             Step::Closed if state == State::Local => panel
                 .child(note("验证会发送设备指纹。配对后须另行授权分享。"))
                 .child(modes(None)),
@@ -717,16 +761,27 @@ impl Desktop {
                     }
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };
+                let reason = if !preview && !guard::monitor_ready() {
+                    Some(WAIT_SESSION)
+                } else {
+                    report.start_issue
+                };
                 panel
                     .when(done && !report.active && !report.history.is_empty(), |e| {
                         e.child(bold(format!("仅本机 · {}", report.status), 14., p.text))
                     })
                     .child(note(status))
+                    .when_some(reason.filter(|_| done), |e, reason| {
+                        e.child(text(reason, 14., p.warning))
+                    })
                     .child(
                         actions()
-                            .when(done && !report.active && !self.storage_unavailable(), |e| {
-                                e.child(button(ReviewShare, "核对分享范围"))
-                            })
+                            .when(
+                                done && reason.is_none()
+                                    && !report.active
+                                    && !self.storage_unavailable(),
+                                |e| e.child(button(ReviewShare, "核对分享范围")),
+                            )
                             .child(button(
                                 ForgetDevice,
                                 if state == State::RemovalFailed {
@@ -747,14 +802,38 @@ impl Desktop {
                         .child(button(EditSite, "重填地址"))
                         .child(button(CancelDevice, "取消")),
                 ),
-            Step::Site { address, login } => panel
+            Step::Site {
+                address,
+                login,
+                check,
+            } => panel
                 .child(modes(Some(*login)))
-                .child(label("服务地址"))
-                .child(Input::new(address).aria_label("服务地址"))
-                .child(note("只填写 HTTPS 源站，可带端口。仅本机回环允许 HTTP。"))
+                .child(label("服务器地址"))
+                .child(Input::new(address).aria_label("服务器地址"))
+                .when(
+                    !preview && self.connect.error.is_none() && check.message().is_none(),
+                    |e| e.child(note("测试连接时不会发送账号或设备信息。")),
+                )
+                .when_some(check.message(), |e, (message, failed)| {
+                    e.child(text(message, 14., if failed { p.warning } else { p.text }))
+                })
                 .child(
                     actions()
                         .child(button(Continue, "下一步"))
+                        .when(!preview, |e| {
+                            if check.waiting() {
+                                e.child(pending("测试连接"))
+                            } else {
+                                e.child(button(
+                                    TestServer,
+                                    if check.active() {
+                                        "停止测试"
+                                    } else {
+                                        "测试连接"
+                                    },
+                                ))
+                            }
+                        })
                         .child(button(CancelDevice, "取消")),
                 ),
             Step::Secret {

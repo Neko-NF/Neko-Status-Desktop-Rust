@@ -73,8 +73,16 @@ impl Ledger {
         self.grant.as_ref().is_some_and(|g| Arc::ptr_eq(g, grant)) && self.active()
     }
 
+    fn start_issue(&self) -> Option<&'static str> {
+        match self.stage {
+            Stage::Denied => Some("设备验证未通过。请核对绑定，移除本机配对后重新连接。"),
+            Stage::Storage => Some("本机凭据有变化。请退出并重开程序，核对设备后再上报。"),
+            _ => None,
+        }
+    }
+
     pub(super) fn begin(&mut self, grant: Arc<Grant>) -> bool {
-        if self.active() || matches!(self.stage, Stage::Denied | Stage::Storage) {
+        if self.active() || self.start_issue().is_some() {
             return false;
         }
         self.prior = self.last_ack.is_some();
@@ -345,6 +353,7 @@ impl Ledger {
         let history: Vec<_> = self.history.iter().map(Receipt::display).collect();
         Snapshot {
             active,
+            start_issue: self.start_issue(),
             can_retry: active && matches!(self.stage, Stage::Waiting(_)),
             status,
             detail,

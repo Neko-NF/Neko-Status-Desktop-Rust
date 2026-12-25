@@ -395,6 +395,7 @@ impl Device {
             }
             return crate::sharing::Snapshot {
                 active,
+                start_issue: None,
                 history,
                 can_retry: self.retry_demo && active && !recovered,
                 scope: if active { scope } else { Default::default() },

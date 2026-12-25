@@ -118,6 +118,7 @@ enum Intent {
     UntilStop,
     KeyMethod,
     LoginMethod,
+    TestServer,
     Continue,
     Verify,
     AcceptDevice,
@@ -495,8 +496,9 @@ impl Desktop {
                 return self.rule_action(id, w, cx);
             }
             ReviewShare | AllowBase | AllowApp | AllowTitle | AllowScreen | StartShare
-            | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod | Continue
-            | Verify | AcceptDevice | CancelDevice | ForgetDevice | RemoveDevice | EditSite => {
+            | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod | TestServer
+            | Continue | Verify | AcceptDevice | CancelDevice | ForgetDevice | RemoveDevice
+            | EditSite => {
                 return self.connection_action(id, w, cx);
             }
             Editor | Notes | Untitled | UnknownApp => {

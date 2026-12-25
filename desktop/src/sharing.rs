@@ -38,6 +38,7 @@ pub struct HistoryItem {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub active: bool,
+    pub start_issue: Option<&'static str>,
     pub can_retry: bool,
     pub status: &'static str,
     pub detail: String,
