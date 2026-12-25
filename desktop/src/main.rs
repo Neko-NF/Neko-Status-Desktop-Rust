@@ -165,6 +165,8 @@ struct Desktop {
     bell: motion::Bell,
     retry_motion: Option<Instant>,
     history_open: bool,
+    shortcut_down: bool,
+    shortcut_release: Option<Instant>,
     art: [Arc<Image>; 4],
     keys: [FocusHandle; Forget as usize + 1],
     host: device::Host,
@@ -263,6 +265,8 @@ impl Desktop {
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
             if !w.is_window_active() {
+                s.shortcut_down = false;
+                s.shortcut_release = None;
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             } else if s.prefs.accent == Accent::System {
@@ -313,6 +317,8 @@ impl Desktop {
             bell: Default::default(),
             retry_motion: None,
             history_open: false,
+            shortcut_down: false,
+            shortcut_release: None,
             art: std::array::from_fn(|i| window_art(i % 2 != 0, i >= 2)),
             keys,
             return_focus: Home,
@@ -486,11 +492,48 @@ impl Desktop {
         self.keys[focus as usize].focus(w, cx);
         cx.notify();
     }
+    // Intercept Ctrl+Enter before the focused button can treat it as Enter.
+    // This shortcut may open a review, never select scope or commit anything.
+    fn capture_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &e.keystroke;
+        if key.key != "enter" {
+            return;
+        }
+        // Some backends deliver repeat as a release/press pair, with no
+        // is_held flag. Releasing Ctrl first must not activate the new focus.
+        let repeating = self.shortcut_down
+            || self
+                .shortcut_release
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(80));
+        if !repeating && !key.modifiers.control && !e.is_held {
+            return;
+        }
+        self.shortcut_down = true;
+        w.prevent_default();
+        cx.stop_propagation();
+        if repeating
+            || e.is_held
+            || key.modifiers != gpui::Modifiers::control()
+            || self.page != Page::Overview
+            || !w.is_window_active()
+            || self.host.borrow().snapshot().active
+        {
+            return;
+        }
+        self.act(Details, w, cx);
+        if !self.rehearse && matches!(self.host.borrow().state(), device::State::Paired { .. }) {
+            self.connection_action(ReviewShare, w, cx);
+        }
+    }
+
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if e.is_held {
             return;
         }
         let key = &e.keystroke;
+        if key.modifiers != gpui::Modifiers::control() && key.modifiers.modified() {
+            return;
+        }
         let action = match (key.modifiers.control, key.key.as_str()) {
             (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
@@ -499,7 +542,9 @@ impl Desktop {
                 cx.quit();
                 return;
             }
-            (true, "w") => {
+            (true, "w") | (false, "escape")
+                if key.modifiers.control || self.page == Page::Overview =>
+            {
                 self.leave_lab(cx);
                 cx.stop_propagation();
                 if self.tray {
@@ -844,14 +889,15 @@ impl Render for Desktop {
             .font_family(UI_FONT)
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
-            // Repeats can reach the next field or a newly focused submit
-            // button before the first Enter is released. Stop them in capture.
-            .capture_key_down(|event: &KeyDownEvent, w, cx| {
-                if event.is_held && event.keystroke.key == "enter" {
+            .capture_key_down(cx.listener(Self::capture_key))
+            .capture_key_up(cx.listener(|s, e: &gpui::KeyUpEvent, w, cx| {
+                if e.keystroke.key == "enter" && s.shortcut_down {
+                    s.shortcut_down = false;
+                    s.shortcut_release = Some(Instant::now());
                     w.prevent_default();
                     cx.stop_propagation();
                 }
-            })
+            }))
             .on_key_down(cx.listener(Self::key))
             .child(nav)
             .child(
