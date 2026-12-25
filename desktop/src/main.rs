@@ -234,14 +234,16 @@ impl Desktop {
         } else {
             Layout::Split
         };
-        cx.observe_window_visibility(window, |s, v, _, cx| {
+        cx.observe_window_visibility(window, |s, v, w, cx| {
             if !v.is_visible() {
+                s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             }
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
             if !w.is_window_active() {
+                s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             } else if s.prefs.accent == Accent::System {
                 s.refresh_theme(w, cx, false);

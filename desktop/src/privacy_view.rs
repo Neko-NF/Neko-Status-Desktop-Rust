@@ -171,7 +171,16 @@ impl Desktop {
             ("模拟设备状态", Some(Item::Base)),
             ("模拟应用与标题", Some(Item::Title)),
             ("模拟主屏保护图", Some(Item::Screen)),
-            ("排除便笺 · Notes.exe", None),
+            (
+                if notes_excluded {
+                    "便笺 · 已在本机名单"
+                } else if self.profile.rules.len() >= 64 {
+                    "便笺 · 名单已满"
+                } else {
+                    "模拟排除便笺 · Notes.exe"
+                },
+                None,
+            ),
         ] {
             let disabled = match item {
                 Some(Item::Base) => false,

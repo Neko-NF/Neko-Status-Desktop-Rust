@@ -236,6 +236,16 @@ impl Desktop {
         })
     }
 
+    pub(super) fn restore_import_focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Settings
+            && [CancelImport, CommitImport]
+                .iter()
+                .any(|&id| self.keys[id as usize].is_focused(w))
+        {
+            self.keys[PreviewSettings as usize].focus(w, cx);
+        }
+    }
+
     pub(super) fn transfer_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Settings
             || !w.is_window_active()
@@ -250,7 +260,7 @@ impl Desktop {
                 self.transfer.dismiss();
                 let epoch = guard::generation();
                 let read = !flag("--demo") && !self.profile.can_undo();
-                self.transfer.task = Some(cx.spawn(async move |weak, cx| {
+                self.transfer.task = Some(cx.spawn_in(w, async move |weak, cx| {
                     let file = if read {
                         cx.background_executor()
                             .spawn(async { migration::preview().map(Some) })
@@ -259,12 +269,13 @@ impl Desktop {
                         Ok(None)
                     };
                     if !weak
-                        .update(cx, |s, cx| {
+                        .update_in(cx, |s, w, cx| {
                             match file.and_then(|file| s.make_review(file, epoch)) {
                                 Ok(review) => s.transfer.review = Some(review),
                                 Err(message) => {
                                     s.transfer.dismiss();
                                     s.transfer.notice = Some(message);
+                                    s.restore_import_focus(w, cx);
                                 }
                             }
                             cx.notify();
@@ -280,13 +291,14 @@ impl Desktop {
                             .timer(Duration::from_millis(200))
                             .await;
                         if !weak
-                            .update(cx, |s, cx| {
+                            .update_in(cx, |s, w, cx| {
                                 let Some(review) = s.transfer.review.as_ref() else {
                                     return false;
                                 };
                                 if !review.live() {
                                     s.transfer.dismiss();
                                     s.transfer.notice = Some(EXPIRED);
+                                    s.restore_import_focus(w, cx);
                                     cx.notify();
                                     return false;
                                 }
