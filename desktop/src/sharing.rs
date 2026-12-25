@@ -8,7 +8,7 @@ use crate::{
     conflict::{self, Conflict},
     desktop_guard as guard,
     preferences::Profile,
-    privacy::{self, Inclusion, Scope},
+    privacy::{self, Inclusion, Scope, Withdrawal},
     protocol::{self, Basic, Error, ImageStatus},
     vault::Vault,
 };
@@ -192,7 +192,7 @@ impl Sharing {
             || !matches!(minutes, 0 | 15 | 30 | 60)
             || protocol::origin(origin).as_deref() != Some(origin)
             || !protocol::valid_key(key)
-            || ((scope.title || scope.screen) && profile.rules_pending())
+            || (scope.any() && profile.rules_pending())
             || !profile.current()
         {
             return false;
@@ -227,7 +227,7 @@ impl Sharing {
         self.launch(grant)
     }
 
-    pub fn revoke(&mut self, id: uuid::Uuid, remove: Scope) -> bool {
+    pub fn revoke(&mut self, id: uuid::Uuid, remove: Withdrawal) -> bool {
         let Some(reduced) = lock(&self.state).narrow(id, remove) else {
             return false;
         };

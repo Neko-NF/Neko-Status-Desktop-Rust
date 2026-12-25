@@ -2,6 +2,7 @@ use super::{
     Duration, Error, Grant, HistoryItem, ImageStatus, Inclusion, Instant, Ordering, Scope,
     Snapshot, SystemTime,
 };
+use crate::privacy::{AppMode, Withdrawal};
 use std::{collections::VecDeque, sync::Arc};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +160,7 @@ impl Ledger {
     /// Narrow in place from the user's perspective, but retire the entire old
     /// worker. Only the reduced worker can own subsequent receipts. The original
     /// lifetime, retry count, source limit and authorization id survive.
-    pub(super) fn narrow(&mut self, id: uuid::Uuid, remove: Scope) -> Option<Arc<Grant>> {
+    pub(super) fn narrow(&mut self, id: uuid::Uuid, remove: Withdrawal) -> Option<Arc<Grant>> {
         if !self.active() {
             return None;
         }
@@ -167,10 +168,7 @@ impl Ledger {
         if old.id != id {
             return None;
         }
-        let scope = Scope {
-            title: old.scope.title && !remove.title,
-            screen: old.scope.screen && !remove.screen,
-        };
+        let scope = old.scope.without(remove);
         if scope == old.scope {
             return None;
         }
@@ -435,18 +433,20 @@ impl Receipt {
 
     fn delivery(&self) -> String {
         let mut fields = vec!["状态"];
-        if self.included.title {
-            fields.push("标题和程序名");
+        match self.included.app {
+            AppMode::Off => (),
+            AppMode::Name => fields.push("程序名"),
+            AppMode::WithTitle => fields.push("标题和程序名"),
         }
         if self.included.screen {
             fields.push("保护图");
         }
         let mut details = fields.join("、");
-        match (self.included.title_reason, self.included.screen_reason) {
+        match (self.included.app_reason, self.included.screen_reason) {
             (Some(t), Some(s)) if t == s => details.push_str(&format!(" · {t}")),
-            (title, screen) => {
-                if let Some(reason) = title {
-                    details.push_str(&format!(" · 标题跳过（{reason}）"));
+            (app, screen) => {
+                if let Some(reason) = app {
+                    details.push_str(&format!(" · 应用跳过（{reason}）"));
                 }
                 if let Some(reason) = screen {
                     details.push_str(&format!(" · 保护图跳过（{reason}）"));

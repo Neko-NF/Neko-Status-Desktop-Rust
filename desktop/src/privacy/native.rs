@@ -1,25 +1,22 @@
 //! A single, post-validation observation. There is no timer, cache, file,
 //! network client or UI in this module. Tests supply a fictional desktop.
-use super::{exclusion_key, mosaic, shareable_title, valid_rule, valid_rules};
+use super::{
+    AppMode, attachment::AppInfo, exclusion_key, mosaic, shareable_title, valid_rule, valid_rules,
+};
 use zeroize::Zeroizing;
 
 #[cfg(windows)]
 mod windows;
 
 pub(super) struct Scope<'a> {
-    pub(super) title: bool,
+    pub(super) app: AppMode,
     pub(super) screen: bool,
     pub(super) retry: bool,
     pub(super) rules: &'a [String],
 }
 
-pub(super) struct Caption {
-    pub(super) name: Zeroizing<String>,
-    pub(super) title: Zeroizing<String>,
-}
-
 pub(super) struct Collection {
-    pub(super) title: Result<Caption, Omitted>,
+    pub(super) app: Result<AppInfo, Omitted>,
     pub(super) screen: Result<mosaic::Protected, Omitted>,
 }
 
@@ -38,7 +35,11 @@ pub(super) struct Cancelled;
 impl Scope<'_> {
     fn omit(&self, why: Omitted) -> Collection {
         Collection {
-            title: Err(if self.title { why } else { Omitted::Off }),
+            app: Err(if self.app != AppMode::Off {
+                why
+            } else {
+                Omitted::Off
+            }),
             screen: Err(if self.screen { why } else { Omitted::Off }),
         }
     }
@@ -100,7 +101,7 @@ fn collect_from(
     if !current() {
         return Err(Cancelled);
     }
-    if !scope.title && !scope.screen {
+    if scope.app == AppMode::Off && !scope.screen {
         return Ok(scope.omit(Omitted::Off));
     }
     if scope.retry {
@@ -183,26 +184,37 @@ fn observe(
         stable()?;
         Ok(Text::Read(exact(&buffer, units).ok_or(UNAVAILABLE)?))
     };
-    let first = scope.title.then(read).transpose()?;
+    // Neither text nor length may be queried under a name-only grant.
+    let caption = scope.app == AppMode::WithTitle;
+    let first = caption.then(read).transpose()?;
     let screen = if scope.screen {
         stable()?;
         let protected = source.image(stable)?;
         // Reopen and match the executable before another caption query.
         // A failed image still needs this check to keep an authorized title.
-        if identify()?.0 != name || scope.title.then(read).transpose()? != first {
+        if identify()?.0 != name || caption.then(read).transpose()? != first {
             return Err(UNAVAILABLE);
         }
         protected.ok_or(Omitted::Unavailable)
     } else {
         Err(Omitted::Off)
     };
-    let title = match first {
-        Some(Text::Read(title)) if shareable_title(&title) => Ok(Caption { name, title }),
+    // With no image to trigger the second observation, recheck the
+    // executable here before releasing even just its basename.
+    if scope.app == AppMode::Name && !scope.screen && identify()?.0 != name {
+        return Err(UNAVAILABLE);
+    }
+    let app = match first {
+        None if scope.app == AppMode::Name => Ok(AppInfo { name, title: None }),
+        Some(Text::Read(title)) if shareable_title(&title) => Ok(AppInfo {
+            name,
+            title: Some(title),
+        }),
         Some(_) => Err(Omitted::NoCaption),
         None => Err(Omitted::Off),
     };
     stable()?;
-    Ok(Collection { title, screen })
+    Ok(Collection { app, screen })
 }
 
 #[derive(PartialEq)]

@@ -103,11 +103,12 @@ enum Intent {
     CloseRules,
     ReviewShare,
     AllowBase,
+    AllowApp,
     AllowTitle,
     AllowScreen,
     RetryNow,
     HistoryToggle,
-    WithdrawTitle,
+    WithdrawApp,
     WithdrawScreen,
     StartShare,
     Pause,
@@ -479,7 +480,7 @@ impl Desktop {
             LockedTrial => self.trial.condition = privacy::preview::Condition::Locked,
             RetryTrial => self.trial.condition = privacy::preview::Condition::Retry,
             HistoryToggle => self.history_open = !self.history_open,
-            RetryNow | WithdrawTitle | WithdrawScreen => return,
+            RetryNow | WithdrawApp | WithdrawScreen => return,
             Pause => {
                 self.host.borrow_mut().pause();
                 self.connect = Default::default();
@@ -493,9 +494,9 @@ impl Desktop {
             EditRules | AddRule | DropRule | SaveRules | CloseRules => {
                 return self.rule_action(id, w, cx);
             }
-            ReviewShare | AllowBase | AllowTitle | AllowScreen | StartShare | Timed15 | Timed30
-            | Timed60 | UntilStop | KeyMethod | LoginMethod | Continue | Verify | AcceptDevice
-            | CancelDevice | ForgetDevice | RemoveDevice | EditSite => {
+            ReviewShare | AllowBase | AllowApp | AllowTitle | AllowScreen | StartShare
+            | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod | Continue
+            | Verify | AcceptDevice | CancelDevice | ForgetDevice | RemoveDevice | EditSite => {
                 return self.connection_action(id, w, cx);
             }
             Editor | Notes | Untitled | UnknownApp => {
@@ -638,7 +639,7 @@ impl Desktop {
     ) -> Stateful<Div> {
         let p = self.ink;
         let handle = self.keys[id as usize].clone();
-        let bound_grant = matches!(id, RetryNow | WithdrawTitle | WithdrawScreen)
+        let bound_grant = matches!(id, RetryNow | WithdrawApp | WithdrawScreen)
             .then(|| self.host.borrow().snapshot().grant_id);
         let primary = matches!(
             id,
@@ -719,9 +720,10 @@ impl Desktop {
                     } else {
                         s.host.borrow_mut().revoke(
                             grant_id,
-                            privacy::Scope {
-                                title: id == WithdrawTitle,
-                                screen: id == WithdrawScreen,
+                            if id == WithdrawApp {
+                                privacy::Withdrawal::App
+                            } else {
+                                privacy::Withdrawal::Screen
                             },
                         );
                     }

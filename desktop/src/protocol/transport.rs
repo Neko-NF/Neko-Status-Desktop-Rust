@@ -79,7 +79,7 @@ fn post<const N: usize>(
 }
 
 fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error> {
-    // Borrow the credentials and caption directly. No intermediate Value tree
+    // Borrow the credentials and authorized app fields directly. No intermediate Value tree
     // or raw pixel/path input, and the two body buffers keep their wiping owners.
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -97,9 +97,7 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
         screen_status: &'a str,
     }
 
-    let (app_name, package_name) = extra.caption.as_ref().map_or(("隐身模式", ""), |caption| {
-        (caption.title.as_str(), caption.name.as_str())
-    });
+    let (app_name, package_name) = extra.app_fields();
     // V2 resolves the key from data. Never echo the validation fingerprint:
     // a concurrent binding change could otherwise trigger a destructive rebind.
     let data = Data {

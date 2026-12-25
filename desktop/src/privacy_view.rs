@@ -1,5 +1,8 @@
 use super::*;
-use crate::privacy::preview::{Condition, Item};
+use crate::privacy::{
+    AppMode,
+    preview::{Condition, Item},
+};
 use gpui_kit::component::Disableable;
 
 pub(super) struct Trial {
@@ -75,15 +78,13 @@ impl Desktop {
                 },
             ),
             (
-                "前台应用与标题",
-                if report.scope.title {
-                    if self.fixed.is_some() {
-                        "模拟允许"
-                    } else {
-                        "已允许"
-                    }
-                } else {
-                    "不采集"
+                "前台应用",
+                match (report.scope.app, self.fixed.is_some()) {
+                    (AppMode::Off, _) => "不分享",
+                    (AppMode::Name, false) => "仅程序名",
+                    (AppMode::Name, true) => "模拟 · 仅程序名",
+                    (AppMode::WithTitle, false) => "程序名与标题",
+                    (AppMode::WithTitle, true) => "模拟 · 程序名与标题",
                 },
             ),
             (
@@ -116,10 +117,19 @@ impl Desktop {
         if !report.delivery.is_empty() {
             info = info.child(text(report.delivery, 13., p.quiet));
         }
-        if report.active && (report.scope.title || report.scope.screen) {
+        if report.active && report.scope.any() {
             let mut controls = row().flex_wrap().gap(px(8.));
             for (id, label, on, off) in [
-                (WithdrawTitle, "撤回标题", report.scope.title, "标题已关闭"),
+                (
+                    WithdrawApp,
+                    if report.scope.app == AppMode::WithTitle {
+                        "撤回应用与标题"
+                    } else {
+                        "撤回应用"
+                    },
+                    report.scope.app != AppMode::Off,
+                    "应用已关闭",
+                ),
                 (
                     WithdrawScreen,
                     "撤回保护图",
@@ -130,7 +140,7 @@ impl Desktop {
                 if on {
                     controls = controls.child(
                         self.button(id, label, false, cx)
-                            .w(px(110.))
+                            .w(px(132.))
                             .justify_center()
                             .border_color(rgb(p.muted))
                             .child(label)
@@ -140,7 +150,7 @@ impl Desktop {
                     // A rapid second click must not hit the other permission.
                     controls = controls.child(
                         row()
-                            .w(px(110.))
+                            .w(px(132.))
                             .h(px(36.))
                             .justify_center()
                             .child(text(off, 14., p.quiet)),
@@ -350,6 +360,7 @@ impl Desktop {
             .child(situation);
         for (label, item) in [
             ("模拟设备状态", Some(Item::Base)),
+            ("模拟仅应用", Some(Item::App)),
             ("模拟应用与标题", Some(Item::Title)),
             ("模拟主屏保护图", Some(Item::Screen)),
             (
@@ -398,8 +409,16 @@ impl Desktop {
         let output = col()
             .gap(px(6.))
             .flex_1()
-            .child(text("应用与标题", 12., p.quiet))
-            .child(bold(example.title, 14., p.text))
+            .child(text(
+                if t.scope.selected(Item::Title) {
+                    "应用与标题"
+                } else {
+                    "程序名"
+                },
+                12.,
+                p.quiet,
+            ))
+            .child(bold(example.app, 14., p.text))
             .child(text("保护图", 12., p.quiet).mt(px(3.)))
             .child(bold(example.screen, 14., p.text));
         let mut tile = col()

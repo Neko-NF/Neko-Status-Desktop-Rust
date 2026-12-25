@@ -261,11 +261,13 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
         );
         assert_ne!(AppendMenuW(tray.menu, MF_STRING, OPEN, w!("打开 Neko")), 0);
         for scope in [
-            Some("状态、标题与保护图"),
+            Some("状态、应用、标题与保护图"),
+            Some("状态、应用名与保护图"),
             Some("状态与保护图"),
             Some("仅设备状态"),
             None,
-            Some("状态与标题"),
+            Some("状态、应用与标题"),
+            Some("状态与应用名"),
             None,
         ] {
             assert!(tray.set_scope(scope));

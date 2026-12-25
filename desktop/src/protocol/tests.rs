@@ -1,4 +1,5 @@
 use super::*;
+use crate::privacy::AppMode;
 fn pair(target: &str, credentials: Credentials, stop: &AtomicBool) -> Result<String, Error> {
     super::pair(target, credentials, stop, || true)
 }
@@ -422,7 +423,7 @@ fn late_revocation_blocks_every_route_before_dispatch() {
             &target,
             "fixture",
             basic(),
-            Attachment::fixture(true, true),
+            Attachment::fixture(AppMode::WithTitle, true),
             &stop,
             || false
         ),
@@ -499,29 +500,46 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
 }
 
 #[test]
-fn title_and_protected_image_travel_independently_and_acknowledge_separately() {
-    for (title, screen, reply, expected) in [
+fn app_mode_and_protected_image_travel_independently_and_acknowledge_separately() {
+    for (app, screen, reply, expected) in [
         (
+            AppMode::Name,
+            false,
+            r#"{"success":true}"#,
+            Ok(ImageStatus::None),
+        ),
+        (
+            AppMode::Name,
             true,
+            r#"{"success":true,"screenshot":{"uploaded":true}}"#,
+            Ok(ImageStatus::Stored),
+        ),
+        (
+            AppMode::WithTitle,
             false,
             r#"{"success":true,"screenshot":{"uploaded":false}}"#,
             Ok(ImageStatus::None),
         ),
         (
-            false,
+            AppMode::Off,
             true,
             r#"{"success":true,"screenshot":{"uploaded":true,"error":"Database update failed"}}"#,
             Ok(ImageStatus::Failed),
         ),
         (
-            true,
+            AppMode::WithTitle,
             true,
             r#"{"success":true,"screenshot":{"uploaded":true,"error":null}}"#,
             Ok(ImageStatus::Stored),
         ),
-        (true, true, r#"{"success":true}"#, Ok(ImageStatus::Unknown)),
         (
+            AppMode::WithTitle,
             true,
+            r#"{"success":true}"#,
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            AppMode::WithTitle,
             true,
             r#"{"success":true,"screenshot":{"uploaded":true},"takeover":{"occurred":true}}"#,
             Err(Error::Conflict),
@@ -534,7 +552,7 @@ fn title_and_protected_image_travel_independently_and_acknowledge_separately() {
                 &target,
                 "fixture-key",
                 basic(),
-                Attachment::fixture(title, screen),
+                Attachment::fixture(app, screen),
                 &AtomicBool::new(false),
                 || true,
             )
@@ -544,14 +562,18 @@ fn title_and_protected_image_travel_independently_and_acknowledge_separately() {
         let expected_data = json!({
             "deviceKey":"fixture-key","deviceFingerprint":"","clientVersion":env!("CARGO_PKG_VERSION"),
             "appVersion":env!("CARGO_PKG_VERSION"),"runtimeSessionId":identity::instance(),
-            "appName": if title { "夜航计划.txt · 编辑器" } else { "隐身模式" },
-            "packageName": if title { "Editor.exe" } else { "" },
+            "appName": match app {
+                AppMode::Name => "Editor.exe",
+                AppMode::WithTitle => "夜航计划.txt · 编辑器",
+                AppMode::Off => "隐身模式",
+            },
+            "packageName": if app == AppMode::Off { "" } else { "Editor.exe" },
             "status":"away","batteryLevel":27,"isCharging":false,"screenStatus":"on",
         });
         assert!(data == expected_data);
         assert_eq!(image.is_some(), screen);
         if let Some(bytes) = image {
-            let protected = Attachment::fixture(false, true).screen.unwrap();
+            let protected = Attachment::fixture(AppMode::Off, true).screen.unwrap();
             assert!(bytes.as_slice() == protected.as_ref());
             let info = png::Decoder::new(std::io::Cursor::new(bytes))
                 .read_info()
@@ -664,12 +686,12 @@ fn isolated_server_import_round_trip() {
         pair(target, Credentials::Key(key.to_string()), &stop).expect("key pair"),
     );
     assert!(*key == *direct);
-    for (title, screen) in [
-        (false, false),
-        (true, false),
-        (true, true),
-        (false, true),
-        (false, false),
+    for (app, screen) in [
+        (AppMode::Off, false),
+        (AppMode::WithTitle, false),
+        (AppMode::WithTitle, true),
+        (AppMode::Off, true),
+        (AppMode::Off, false),
     ] {
         validate(target, &key, &stop, || true).expect("binding");
         let image = report(
@@ -680,7 +702,7 @@ fn isolated_server_import_round_trip() {
                 battery: 86,
                 charging: true,
             },
-            Attachment::fixture(title, screen),
+            Attachment::fixture(app, screen),
             &stop,
             || true,
         )

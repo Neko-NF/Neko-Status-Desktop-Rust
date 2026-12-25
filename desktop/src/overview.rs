@@ -96,8 +96,14 @@ impl Desktop {
                     .flex_1()
                     .gap(px(4.))
                     .child(bold(
-                        if width < 450. && report.scope.title && report.scope.screen {
-                            format!("{heading} · 状态+标题+保护图")
+                        if width < 450. && report.scope.screen {
+                            match report.scope.app {
+                                privacy::AppMode::Name => format!("{heading} · 状态+应用+保护图"),
+                                privacy::AppMode::WithTitle => {
+                                    format!("{heading} · 状态+应用及标题+保护图")
+                                }
+                                privacy::AppMode::Off => format!("{heading} · {scope}"),
+                            }
                         } else {
                             format!("{heading} · {scope}")
                         },

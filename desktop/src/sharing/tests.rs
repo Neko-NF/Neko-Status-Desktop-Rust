@@ -1,4 +1,5 @@
 use super::*;
+use crate::privacy::AppMode;
 
 fn synthetic() -> Grant {
     Grant {
@@ -398,7 +399,7 @@ fn short_retry_after_cannot_shorten_the_effective_wait_on_reauthorization() {
 fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
     let mut state = Ledger::default();
     let both = Scope {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
     };
     let original = Arc::new(Grant {
@@ -408,37 +409,29 @@ fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
     let id = original.id;
     assert!(state.begin(original.clone()));
     state.dispatch(Inclusion {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
         ..Default::default()
     });
-    assert!(state.narrow(uuid::Uuid::new_v4(), both).is_none());
-    let remove_title = Scope {
-        title: true,
-        screen: false,
-    };
-    let first = state.narrow(id, remove_title).unwrap();
+    assert!(
+        state
+            .narrow(uuid::Uuid::new_v4(), Withdrawal::App)
+            .is_none()
+    );
+    let first = state.narrow(id, Withdrawal::App).unwrap();
     assert!(!state.current(&original));
     assert!(original.stop.load(Ordering::Acquire));
     assert_eq!(
         state.snapshot().scope,
         Scope {
-            title: false,
+            app: AppMode::Off,
             screen: true
         }
     );
     assert!(state.snapshot().receipt.contains("结果未知"));
     assert!(state.snapshot().delivery.contains("图像结果未知"));
-    assert!(state.narrow(id, remove_title).is_none());
-    let second = state
-        .narrow(
-            id,
-            Scope {
-                title: false,
-                screen: true,
-            },
-        )
-        .unwrap();
+    assert!(state.narrow(id, Withdrawal::App).is_none());
+    let second = state.narrow(id, Withdrawal::Screen).unwrap();
     assert!(!state.current(&first));
     assert_eq!(second.start, original.start);
     assert_eq!(second.wall, original.wall);
@@ -451,7 +444,7 @@ fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
         scope: both,
         ..synthetic()
     })));
-    assert!(state.narrow(id, both).is_none());
+    assert!(state.narrow(id, Withdrawal::App).is_none());
     assert_eq!(state.snapshot().scope, both);
 }
 
@@ -459,7 +452,7 @@ fn successive_withdrawals_cancel_old_attempts_without_renewing_or_widening() {
 fn retry_survives_pause_and_image_failure_does_not_retry_a_confirmed_status() {
     let mut state = Ledger::default();
     let both = Scope {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
     };
     assert!(state.begin(Arc::new(Grant {
@@ -474,13 +467,13 @@ fn retry_survives_pause_and_image_failure_does_not_retry_a_confirmed_status() {
     })));
     assert!(state.retrying());
     let (_, sent) = privacy::collect(both, state.retrying(), &[], || true).unwrap();
-    assert!(!sent.title && !sent.screen);
+    assert!(sent.app == AppMode::Off && !sent.screen);
     state.dispatch(sent);
     state.finish(Ok(ImageStatus::None));
     assert!(!state.retrying());
     assert!(state.snapshot().delivery.contains("重连首轮"));
     state.dispatch(Inclusion {
-        title: true,
+        app: AppMode::WithTitle,
         screen: true,
         ..Default::default()
     });
@@ -514,7 +507,7 @@ fn withdrawal_preserves_short_retry_and_long_origin_limit() {
     for seconds in [0, 600] {
         let mut state = Ledger::default();
         let both = Scope {
-            title: true,
+            app: AppMode::WithTitle,
             screen: true,
         };
         let grant = Arc::new(Grant {
@@ -530,7 +523,7 @@ fn withdrawal_preserves_short_retry_and_long_origin_limit() {
             Error::Limited(seconds)
         }));
         let before = state.wait();
-        state.narrow(grant.id, both).unwrap();
+        state.narrow(grant.id, Withdrawal::App).unwrap();
         let after = state.wait();
         assert!(after <= before && !after.is_zero());
         if seconds != 0 {
@@ -550,7 +543,7 @@ fn a_missing_caption_cannot_hide_a_failed_screen_observation() {
     let mut state = Ledger::default();
     assert!(state.begin(Arc::new(synthetic())));
     state.dispatch(Inclusion {
-        title_reason: Some("没有可用标题"),
+        app_reason: Some("没有可用标题"),
         screen_reason: Some("采集条件不足"),
         ..Default::default()
     });
@@ -566,7 +559,7 @@ fn manual_retry_revalidates_then_sends_base_only_and_respects_a_new_limit() {
     let grant = Arc::new(Grant {
         origin: fixture.target(),
         scope: Scope {
-            title: true,
+            app: AppMode::WithTitle,
             screen: true,
         },
         ..synthetic()
@@ -648,7 +641,7 @@ fn history_is_newest_first_bounded_and_cleared_with_the_device() {
     assert!(ledger.begin(Arc::new(synthetic())));
     for _ in 0..12 {
         ledger.dispatch(Inclusion {
-            title: true,
+            app: AppMode::WithTitle,
             screen: true,
             ..Default::default()
         });
@@ -675,4 +668,35 @@ fn history_is_newest_first_bounded_and_cleared_with_the_device() {
     assert!(!paused.history[0].heading.contains("已确认"));
     ledger.clear();
     assert!(ledger.snapshot().history.is_empty());
+}
+
+#[test]
+fn name_only_survives_image_withdrawal_and_history_does_not_change_with_grants() {
+    let mut state = Ledger::default();
+    let original = Arc::new(Grant {
+        scope: Scope {
+            app: AppMode::Name,
+            screen: true,
+        },
+        ..synthetic()
+    });
+    let id = original.id;
+    assert!(state.begin(original.clone()));
+    let name_only = state.narrow(id, Withdrawal::Screen).unwrap();
+    assert_eq!(name_only.scope.label(), "状态与应用名");
+    assert_eq!(name_only.scope.app, AppMode::Name);
+    assert!(!state.current(&original));
+    state.dispatch(Inclusion {
+        app: AppMode::Name,
+        ..Default::default()
+    });
+    state.finish(Ok(ImageStatus::None));
+    assert_eq!(state.snapshot().history[0].detail, "状态、程序名");
+    let base = state.narrow(id, Withdrawal::App).unwrap();
+    assert!(!state.current(&name_only));
+    assert_eq!(base.scope, Scope::default());
+    assert_eq!(state.snapshot().history[0].detail, "状态、程序名");
+    state.pause();
+    assert!(!state.current(&base));
+    assert!(!state.snapshot().active);
 }

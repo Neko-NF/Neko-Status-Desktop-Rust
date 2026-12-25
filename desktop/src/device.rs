@@ -40,6 +40,7 @@ struct Simulation {
     paused: bool,
     recovered: bool,
     scope: crate::privacy::Scope,
+    original: crate::privacy::Scope,
     id: uuid::Uuid,
 }
 
@@ -342,6 +343,7 @@ impl Device {
                 paused: false,
                 recovered: false,
                 scope,
+                original: scope,
                 id: uuid::Uuid::new_v4(),
             });
             true
@@ -355,6 +357,7 @@ impl Device {
             paused,
             recovered,
             scope,
+            original,
             id,
         }) = self.rehearsal
         {
@@ -369,12 +372,9 @@ impl Device {
                         detail: "仅设备状态 · 重连首轮跳过附加内容".into(),
                     });
                 }
+                let interrupted = format!("{} · 连接中断，报告可能送达", original.label());
                 for (heading, timing, detail) in [
-                    (
-                        "#3 · 结果未知",
-                        "14:06:04 发出",
-                        "状态 · 连接中断，报告可能送达",
-                    ),
+                    ("#3 · 结果未知", "14:06:04 发出", interrupted.as_str()),
                     (
                         "#2 · 状态已确认",
                         "14:05:27 发出 · 14:05:28 确认",
@@ -443,11 +443,10 @@ impl Device {
         self.sharing.retry(id)
     }
 
-    pub fn revoke(&mut self, id: uuid::Uuid, remove: crate::privacy::Scope) {
+    pub fn revoke(&mut self, id: uuid::Uuid, remove: crate::privacy::Withdrawal) {
         if let Some(sim) = &mut self.rehearsal {
             if sim.id == id && !sim.paused {
-                sim.scope.title &= !remove.title;
-                sim.scope.screen &= !remove.screen;
+                sim.scope = sim.scope.without(remove);
             }
         } else {
             self.sharing.revoke(id, remove);

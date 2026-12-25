@@ -225,7 +225,8 @@ impl Desktop {
                 self.watch_form(cx);
                 focus = AllowBase;
             }
-            AllowBase | AllowTitle | AllowScreen | Timed15 | Timed30 | Timed60 | UntilStop => {
+            AllowBase | AllowApp | AllowTitle | AllowScreen | Timed15 | Timed30 | Timed60
+            | UntilStop => {
                 let Step::Consent {
                     base,
                     optional,
@@ -242,9 +243,10 @@ impl Desktop {
                             *optional = Default::default();
                         }
                     }
-                    AllowTitle if *base => optional.title = !optional.title,
+                    AllowApp if *base => optional.toggle_app(privacy::AppMode::Name),
+                    AllowTitle if *base => optional.toggle_app(privacy::AppMode::WithTitle),
                     AllowScreen if *base => optional.screen = !optional.screen,
-                    AllowTitle | AllowScreen => return,
+                    AllowApp | AllowTitle | AllowScreen => return,
                     Timed15 => *minutes = 15,
                     Timed30 => *minutes = 30,
                     Timed60 => *minutes = 60,
@@ -266,7 +268,7 @@ impl Desktop {
                 if since.is_some() {
                     return;
                 }
-                if (optional.title || optional.screen) && !self.commit_reviewed_rules(w) {
+                if optional.any() && !self.commit_reviewed_rules(w) {
                     self.connect
                         .fail("排除名单未保存。分享未开始，请重新核对。");
                     cx.notify();
@@ -468,6 +470,7 @@ impl Desktop {
                     matches!(
                         id,
                         AllowBase
+                            | AllowApp
                             | AllowTitle
                             | AllowScreen
                             | Timed15
@@ -490,6 +493,7 @@ impl Desktop {
                             KeyMethod
                                 | LoginMethod
                                 | AllowBase
+                                | AllowApp
                                 | AllowTitle
                                 | AllowScreen
                                 | ForgetDevice
@@ -586,7 +590,7 @@ impl Desktop {
                     "每 {} 秒发送在线或离开状态、电量、供电、屏幕状态、版本和会话标识。每轮先用指纹核对绑定。",
                     self.interval
                 );
-                let needs_review = (optional.title || optional.screen)
+                let needs_review = optional.any()
                     && self.profile.rules_pending()
                     && self.connect.reviewed.is_none();
                 let mut scope = if *minutes == 0 {
@@ -594,7 +598,7 @@ impl Desktop {
                 } else {
                     format!("{} · {minutes} 分钟", optional.label())
                 };
-                if optional.title || optional.screen {
+                if optional.any() {
                     let count = self
                         .connect
                         .reviewed
@@ -620,7 +624,12 @@ impl Desktop {
                     *base,
                 ));
                 for (id, name, enabled) in [
-                    (AllowTitle, "应用与标题", optional.title),
+                    (AllowApp, "仅应用", optional.app == privacy::AppMode::Name),
+                    (
+                        AllowTitle,
+                        "应用与标题",
+                        optional.app == privacy::AppMode::WithTitle,
+                    ),
                     (AllowScreen, "主屏保护图", optional.screen),
                 ] {
                     fields = if *base {
@@ -629,7 +638,7 @@ impl Desktop {
                         fields.child(
                             row()
                                 .h(px(36.))
-                                .px(px(11.))
+                                .px(px(17.))
                                 .rounded(px(8.))
                                 .bg(rgb(p.base))
                                 .child(text(name, 14., p.quiet))
@@ -649,12 +658,12 @@ impl Desktop {
                     .child(note("收起后继续，主动退出时通知服务。CPU、内存仅留本机。"))
                     .child(fields)
                     .child(note(
-                        "应用与标题会发送前台程序名和窗口标题，可能包含文件名和聊天内容。",
+                        "“仅应用”只发前台程序名，不读取标题。“应用与标题”还会发送窗口标题，可能包含文件名或聊天内容。",
                     ))
                     .child(note(
                         "保护图将主屏缩为 16 × 10 色块，可能透露后台窗口的配色与布局。",
                     ))
-                    .when(optional.title || optional.screen, |e| {
+                    .when(optional.any(), |e| {
                         e.child(text(
                             "仅检查前台程序。服务可能保留历史数据。",
                             13.,
@@ -669,7 +678,7 @@ impl Desktop {
                         ))
                     })
                     .when(
-                        !optional.title && !optional.screen && self.connect.reviewed.is_some(),
+                        !optional.any() && self.connect.reviewed.is_some(),
                         |e| e.child(text("仅选设备状态时，名单草稿不会保存。", 13., p.warning)),
                     )
                     .child(label("自动停止"))
