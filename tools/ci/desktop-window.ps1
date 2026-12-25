@@ -205,15 +205,15 @@ try {
                 }
             }
         }
-        if ($IncludePages) {
-            foreach ($pageName in 'privacy','settings') {
-                foreach ($mode in 'light','dark') {
-                    if ((Invoke-Demo $mode 0 $pageName) -ne 'captured') { throw "Missing $mode $pageName." }
-                }
+        $pages = @('system')
+        if ($IncludePages) { $pages += @('privacy','settings') }
+        foreach ($pageName in $pages) {
+            foreach ($mode in 'light','dark') {
+                if ((Invoke-Demo $mode 0 $pageName) -ne 'captured') { throw "Missing $mode $pageName." }
             }
-            Write-Host 'Additional privacy and settings views captured in both themes.'
+            Write-Host "Additional $pageName views captured in both themes."
         }
-        Write-Host 'Six base views plus twelve palette views captured. Visual and interactive review still required.'
+        Write-Host 'Base and palette views captured. Visual and interactive review still required.'
     } else {
         $detail = if ($light -eq 'graphics-unavailable') {
             'GPUI could not initialize windowing in this session.'
