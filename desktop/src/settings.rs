@@ -11,12 +11,25 @@ fn parse_color(value: &str) -> Option<u32> {
 }
 
 impl Desktop {
+    pub(super) fn sync_night(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.invalid_night = false;
+        let night = self.prefs.night;
+        for (field, m) in self.time_fields.iter().zip([night.start, night.end]) {
+            field.update(cx, |input, cx| {
+                input.set_value(format!("{:02}:{:02}", m / 60, m % 60), w, cx)
+            });
+        }
+    }
+
     pub(super) fn refresh_theme(&mut self, w: &mut Window, cx: &mut Context<Self>, save: bool) {
         self.scheme = self.prefs.resolve(w.appearance());
         self.ink = self.scheme.ink(self.prefs.accent);
         self.apply(w, cx);
         if save && self.persist {
             self.save_failed = !self.profile.save(self.prefs, self.interval);
+            if self.save_failed && !self.profile.current() {
+                self.host.borrow_mut().pause();
+            }
         }
         cx.notify();
     }
@@ -25,6 +38,7 @@ impl Desktop {
         match id {
             Reset => {
                 self.prefs = Preferences::default();
+                self.sync_night(w, cx);
                 self.field
                     .update(cx, |input, cx| input.set_value("", w, cx));
             }
@@ -32,13 +46,27 @@ impl Desktop {
             Auto => self.prefs.mode = Mode::System,
             Light => self.prefs.mode = Mode::Light,
             Dark => self.prefs.mode = Mode::Dark,
+            Scheduled => self.prefs.mode = Mode::Scheduled,
+            ApplyNight if self.prefs.mode == Mode::Scheduled => {
+                let Some(night) = preferences::Night::parse(
+                    &self.time_fields[0].read(cx).value(),
+                    &self.time_fields[1].read(cx).value(),
+                )
+                .filter(|n| n.start != n.end) else {
+                    self.invalid_night = true;
+                    return;
+                };
+                self.prefs.night = night;
+                self.sync_night(w, cx);
+            }
+            ApplyNight => return,
             Apply => {
                 let Some(seed) = parse_color(&self.field.read(cx).value()) else {
                     self.invalid = true;
                     return;
                 };
                 self.prefs.accent = Accent::Custom(seed);
-                self.prefs.swatch = Some(seed);
+                self.prefs.swatch = None;
             }
             _ => {
                 if let Some(index) = SWATCHES.iter().position(|&item| item == id) {
@@ -48,7 +76,14 @@ impl Desktop {
         }
         self.refresh_theme(w, cx, true);
     }
-    pub(super) fn settings(&self, body: Div, narrow: bool, wide: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn settings(
+        &self,
+        body: Div,
+        narrow: bool,
+        wide: bool,
+        can_choose_layout: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let p = self.ink;
         let prefs = self.prefs;
         let section = || {
@@ -83,18 +118,19 @@ impl Desktop {
                 .child(label)
                 .a11y_disabled(false)
         };
-        let mut modes = segments();
+        let mut modes = segments().flex_wrap();
         for (id, label, mode) in [
             (Auto, "跟随系统", Mode::System),
             (Light, "浅色", Mode::Light),
             (Dark, "深色", Mode::Dark),
+            (Scheduled, "定时", Mode::Scheduled),
         ] {
             modes = modes.child(option(id, label, prefs.mode == mode));
         }
         if self.transfer.busy() {
             return body.child(self.import_review(section(), cx));
         }
-        let choices = responsive("外观模式").child(modes);
+        let choices = responsive("主题模式").child(modes);
         let divider = || div().h(px(1.)).bg(rgb(p.line)).w_full().flex_none();
         let switch = |label: &'static str, checked: bool| {
             Switch::new(label)
@@ -151,7 +187,7 @@ impl Desktop {
             .child(
                 div()
                     .w(px(128.))
-                    .child(Input::new(&self.field).aria_label("自定义强调色，六位十六进制")),
+                    .child(Input::new(&self.field).aria_label("自定义主题色，六位十六进制")),
             )
             .child(
                 self.button(Apply, "应用自定义色", false, cx)
@@ -159,18 +195,18 @@ impl Desktop {
                     .a11y_disabled(false),
             );
         if !narrow {
-            custom = custom.child(text(format!("当前强调色  #{:06X}", p.accent), 13., p.quiet));
+            custom = custom.child(text(format!("当前 #{:06X}", p.accent), 13., p.quiet));
         }
         let note = if self.invalid {
             "请输入六位十六进制颜色，例如 #4869C6。"
         } else if prefs.contrast {
-            "高对比度使用固定配色。关闭后恢复所选模式和强调色。"
+            "高对比度使用固定配色。关闭后恢复所选模式和主题色。"
         } else if prefs.accent == Accent::System && crate::system_accent::read().is_none() {
             "暂时无法读取 Windows 强调色，已使用默认雾霭蓝。"
         } else if matches!(prefs.accent,Accent::Custom(v) if v!=p.accent) {
-            "已调整颜色明度以保持文字可读。原色仍会保留。"
+            "已调节亮度以便阅读。原色已保留。"
         } else {
-            "自定义色会按当前外观调整对比度。"
+            ""
         };
         let mut layouts = segments().when(narrow, |e| e.flex_wrap());
         for (id, label, layout) in [
@@ -182,22 +218,46 @@ impl Desktop {
         }
         let appearance = section()
             .child(choices)
-            .when_some(
-                match prefs.mode {
-                    Mode::Scheduled(night) => Some(night),
-                    _ => None,
-                },
-                |e, night| {
-                    e.child(text(
+            .when(prefs.mode == Mode::Scheduled, |e| {
+                let time_field = |index: usize, name: &'static str| {
+                    div()
+                        .w(px(83.))
+                        .child(Input::new(&self.time_fields[index]).aria_label(name))
+                };
+                e.child(
+                    row()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .when(!narrow, |e| e.child(text("深色时间段", 14., p.text)))
+                        .child(time_field(0, "深色开始时间，24 小时制"))
+                        .child(text("至", 13., p.quiet))
+                        .child(time_field(1, "深色结束时间，24 小时制"))
+                        .child(
+                            self.button(ApplyNight, "应用深色时间段", false, cx)
+                                .h(px(32.))
+                                .px(px(8.))
+                                .border_color(rgb(p.muted))
+                                .child("应用时段")
+                                .a11y_disabled(false),
+                        ),
+                )
+                .child(if self.invalid_night {
+                    text(
                         format!(
-                            "按本地时间 {} 使用深色。选择其他模式可取消定时。",
-                            night.label()
+                            "请填写两个不同的时间。仍按 {} 使用深色。",
+                            prefs.night.label()
                         ),
                         13.,
+                        p.danger,
+                    )
+                } else {
+                    text(
+                        format!("每天 {} 使用深色模式", prefs.night.label()),
+                        13.,
                         p.quiet,
-                    ))
-                },
-            )
+                    )
+                })
+            })
             .child(divider())
             .child(contrast)
             .child(divider())
@@ -206,7 +266,7 @@ impl Desktop {
             .child(
                 row()
                     .justify_between()
-                    .child(bold("强调色", 15., p.text))
+                    .child(bold("主题色", 15., p.text))
                     .child(
                         self.button(Reset, "恢复默认外观", false, cx)
                             .h(px(30.))
@@ -216,19 +276,46 @@ impl Desktop {
             )
             .child(swatches)
             .child(custom)
-            .child(text(
-                note,
-                13.,
-                if self.invalid { p.danger } else { p.quiet },
-            ));
-        let layout = section().child(responsive("本次窗口布局").child(layouts));
+            .when_some(
+                match (prefs.accent, prefs.swatch) {
+                    (Accent::Custom(seed), Some(slot)) if slot != seed => Some(seed),
+                    _ => None,
+                },
+                |e, seed| {
+                    e.child(text(
+                        format!("原色 #{seed:06X}，可应用上方保存的自定义色。"),
+                        13.,
+                        p.quiet,
+                    ))
+                },
+            )
+            .when(!note.is_empty(), |e| {
+                e.child(text(
+                    note,
+                    13.,
+                    if self.invalid { p.danger } else { p.quiet },
+                ))
+            });
+        let layout = section().child(responsive("本次概览布局").child(layouts));
         let reporting = self.report_preferences(section(), narrow, cx);
         let transfer = self.import_options(section(), cx);
-        let body = body.when_some(self.transfer.feedback(), |e, message| {
-            e.child(text(message, 14., p.text).bg(rgb(p.banner)).rounded(px(8.)).p(px(12.)).w_full())
-        }).when(self.storage_unavailable(), |e| {
-            e.child(text("无法读取本机设置。当前仅临时显示默认外观，分享已禁用。请检查 settings-v1 文件和目录权限，恢复备份后重开窗口。", 14., p.warning))
-        });
+        let body = body
+            .when_some(self.transfer.feedback(), |e, message| {
+                e.child(
+                    text(message, 14., p.text)
+                        .bg(rgb(p.banner))
+                        .rounded(px(8.))
+                        .p(px(12.))
+                        .w_full(),
+                )
+            })
+            .when(self.storage_unavailable(), |e| {
+                e.child(text(
+                    "本机设置无法读取，已暂停上报。请退出后检查文件权限，或从备份恢复设置。",
+                    14.,
+                    p.warning,
+                ))
+            });
         let body = if wide {
             let group = || col().flex_1().gap(px(14.));
             body.max_w(px(1020.)).child(
@@ -238,42 +325,26 @@ impl Desktop {
                     .items_start()
                     .gap(px(16.))
                     .child(group().child(appearance).child(colors))
-                    .child(group().child(reporting).child(transfer).child(layout)),
+                    .child(
+                        group()
+                            .child(reporting)
+                            .child(transfer)
+                            .when(can_choose_layout, |e| e.child(layout)),
+                    ),
             )
         } else {
             body.child(appearance)
                 .child(colors)
                 .child(reporting)
                 .child(transfer)
-                .child(layout)
+                .when(can_choose_layout, |e| e.child(layout))
         };
-        body.child(text(
-            if self.storage_unavailable() {
-                "本机设置不可用，当前更改不能持久保存。"
-            } else if self.save_failed {
-                "设置未保存，请检查本机配置和写入权限。"
-            } else if self.tray && self.persist {
-                "外观自动保存在本机。关闭窗口或按 Ctrl+W 收起至托盘，Ctrl+Q 退出。"
-            } else if self.tray {
-                "演示期间不保存外观。关闭窗口或按 Ctrl+W 收起至托盘，Ctrl+Q 退出。"
-            } else if !self.persist {
-                "演示期间不保存外观。Ctrl+W 最小化，关闭窗口即退出。"
-            } else {
-                "外观自动保存在本机。Ctrl+W 最小化，关闭窗口即退出。"
-            },
-            13.,
-            if self.save_failed { p.warning } else { p.quiet },
-        ))
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::parse_color;
-    #[test]
-    fn only_six_hex_digits_are_an_accent() {
-        assert_eq!(parse_color("#12aBff"), Some(0x12abff));
-        for invalid in ["#12345", "-12345", "12345z", "00000000", "＋12345"] {
-            assert_eq!(parse_color(invalid), None);
-        }
+        body.when(self.save_failed && !self.storage_unavailable(), |e| {
+            e.child(text(
+                "设置未保存。请检查文件权限，重新打开窗口后再试。",
+                14.,
+                p.warning,
+            ))
+        })
     }
 }

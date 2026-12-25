@@ -123,7 +123,28 @@ impl Profile {
             .and_then(|dir| Self::open(dir).ok())
             .unwrap_or_default();
         profile.revisions = revisions;
+        profile.protect_missing();
         profile
+    }
+
+    fn protect_missing(&mut self) {
+        // This resident has already granted against a specific settings file.
+        // Do not treat its disappearance as a fresh install on tray reopen.
+        if matches!(self.storage, Some((_, Revision::Initial(_))))
+            && self
+                .revisions
+                .0
+                .expected
+                .lock()
+                .map_or(true, |stamp| stamp.is_some())
+        {
+            self.storage = None;
+        }
+    }
+
+    pub fn matches_grant(&self) -> bool {
+        matches!(&self.storage, Some((_, Revision::Saved(stamp)))
+            if self.revisions.0.expected.lock().is_ok_and(|s| *s == Some(*stamp)))
     }
 
     fn open(dir: PathBuf) -> Result<Self> {

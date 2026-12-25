@@ -84,6 +84,8 @@ enum Intent {
     Auto,
     Light,
     Dark,
+    Scheduled,
+    ApplyNight,
     Blue,
     Iris,
     Graphite,
@@ -161,6 +163,8 @@ struct Desktop {
     interval: u32,
     seconds: Entity<InputState>,
     invalid_period: bool,
+    time_fields: [Entity<InputState>; 2],
+    invalid_night: bool,
     profile: preferences::Profile,
     transfer: import_view::Transfer,
 
@@ -216,6 +220,12 @@ impl Desktop {
         } else {
             preferences::Profile::default()
         };
+        // A long reporting interval may leave the worker asleep. A visible
+        // settings failure must stop that grant even if the file is repaired
+        // before the next attempt.
+        if persist && host.borrow().snapshot().active && !profile.matches_grant() {
+            host.borrow_mut().pause();
+        }
         let mut prefs = profile.prefs;
         if flag("--dark") {
             prefs.mode = Mode::Dark;
@@ -239,7 +249,7 @@ impl Desktop {
         let ink = scheme.ink(prefs.accent);
         let field = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("自定义 HEX")
+                .placeholder("#RRGGBB")
                 .default_value(prefs.color_input())
                 .validate(|s, _| {
                     s.len() <= 7 && s.chars().all(|v| v.is_ascii_hexdigit() || v == '#')
@@ -250,19 +260,41 @@ impl Desktop {
                 .placeholder("5–3600")
                 .default_value(profile.interval.to_string())
         });
-        cx.subscribe_in(
-            &seconds,
-            window,
-            |s, _, evt: &gpui_kit::component::input::InputEvent, w, cx| {
-                if matches!(
-                    evt,
-                    gpui_kit::component::input::InputEvent::PressEnter { .. }
-                ) {
-                    s.change_interval(ApplyPeriod, w, cx);
-                }
-            },
-        )
-        .detach();
+        let time_fields = [prefs.night.start, prefs.night.end].map(|m| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("HH:MM")
+                    .default_value(format!("{:02}:{:02}", m / 60, m % 60))
+            })
+        });
+        for (input, action) in [
+            (&seconds, ApplyPeriod),
+            (&field, Apply),
+            (&time_fields[0], ApplyNight),
+            (&time_fields[1], ApplyNight),
+        ] {
+            cx.subscribe_in(
+                input,
+                window,
+                move |s, _, evt: &gpui_kit::component::input::InputEvent, w, cx| {
+                    if s.page == Page::Settings
+                        && !s.transfer.busy()
+                        && matches!(
+                            evt,
+                            gpui_kit::component::input::InputEvent::PressEnter { .. }
+                        )
+                    {
+                        if action == ApplyPeriod {
+                            s.change_interval(action, w, cx);
+                        } else {
+                            s.change_settings(action, w, cx);
+                            cx.notify();
+                        }
+                    }
+                },
+            )
+            .detach();
+        }
         cx.observe_window_appearance(window, |s, w, cx| {
             s.refresh_theme(w, cx, false);
         })
@@ -287,8 +319,7 @@ impl Desktop {
                 s.shortcut_release = None;
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
-            } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled(_))
-            {
+            } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled) {
                 s.refresh_theme(w, cx, false);
             } else {
                 cx.set_reduce_motion(s.prefs.still || system_accent::reduce_motion());
@@ -331,6 +362,8 @@ impl Desktop {
             interval: profile.interval,
             seconds,
             invalid_period: false,
+            invalid_night: false,
+            time_fields,
             profile,
             transfer: Default::default(),
 
@@ -506,8 +539,10 @@ impl Desktop {
                 };
                 self.refresh_theme(w, cx, true);
             }
-            Auto | Light | Dark | Blue | Iris | Graphite | Lavender | Apricot | Sakura | Ocean
-            | WindowsAccent | Apply | Reset => self.change_settings(id, w, cx),
+            Auto | Light | Dark | Scheduled | ApplyNight | Blue | Iris | Graphite | Lavender
+            | Apricot | Sakura | Ocean | WindowsAccent | Apply | Reset => {
+                self.change_settings(id, w, cx)
+            }
             Minute => self.minutes = 1,
             Five => self.minutes = 5,
             Sidebar => self.layout = Layout::Sidebar,
@@ -843,7 +878,11 @@ impl Desktop {
             .px(px(if narrow { 14. } else { 24. }))
             .py(px(12.));
         match self.page {
-            Page::Settings => return self.settings(body, narrow, area >= 916., cx),
+            Page::Settings => {
+                let viewport = w.viewport_size();
+                let layouts = viewport.width.as_f32() >= 950. && viewport.height.as_f32() >= 544.;
+                return self.settings(body, narrow, area >= 916., layouts, cx);
+            }
             Page::Notices => {
                 let report = self.host.borrow().snapshot();
                 let (heading, reason) = match current {

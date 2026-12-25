@@ -72,12 +72,13 @@ fn legacy_merges_first_spelling_and_backup_expires_when_a_primary_appears() {
     );
     let review = inspect(&fixture.0).unwrap();
     assert_eq!(review.source, SOURCES[1].1[1]);
+    assert_eq!(review.appearance.theme, Some(Mode::Scheduled));
     assert_eq!(
-        review.appearance.theme,
-        Some(Mode::Scheduled(crate::preferences::Night {
+        review.appearance.night,
+        Some(crate::preferences::Night {
             start: 1080,
             end: 420
-        }))
+        })
     );
     assert!(review.ignored_preference);
     assert_eq!(review.interval, None);

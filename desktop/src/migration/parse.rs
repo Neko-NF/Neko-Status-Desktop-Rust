@@ -81,14 +81,15 @@ fn theme(row: &Object<'_>, v2: bool) -> Option<Mode> {
         "dark" => Some(Mode::Dark),
         "light" => Some(Mode::Light),
         "system" => Some(Mode::System),
-        "auto" if !v2 => {
-            let start =
-                from_str::<String>(value(row, "darkModeStart").unwrap_or("\"18:00\"")).ok()?;
-            let end = from_str::<String>(value(row, "darkModeEnd").unwrap_or("\"07:00\"")).ok()?;
-            Some(Mode::Scheduled(Night::parse(&start, &end)?))
-        }
+        "auto" if !v2 => Some(Mode::Scheduled),
         _ => None,
     }
+}
+
+fn schedule(row: &Object<'_>) -> Option<Night> {
+    let start = from_str::<String>(value(row, "darkModeStart").unwrap_or(r#""18:00""#)).ok()?;
+    let end = from_str::<String>(value(row, "darkModeEnd").unwrap_or(r#""07:00""#)).ok()?;
+    Night::parse(&start, &end)
 }
 
 fn color(raw: &str) -> Option<u32> {
@@ -112,8 +113,9 @@ fn color(raw: &str) -> Option<u32> {
 }
 
 fn interval(row: &Object<'_>, name: &str) -> Option<u32> {
-    let seconds = from_str::<u32>(value(row, name)?).ok()?;
-    REPORT_SECONDS.contains(&seconds).then_some(seconds)
+    let seconds = from_str::<f64>(value(row, name)?).ok()?;
+    let whole = seconds as u32;
+    (seconds == f64::from(whole) && REPORT_SECONDS.contains(&whole)).then_some(whole)
 }
 
 fn shape(row: &Object<'_>, fields: &[&str]) -> bool {
@@ -174,14 +176,21 @@ fn v2(row: &Object<'_>) -> Result<Settings> {
 fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     let seed = value(row, "seedColor").or_else(|| value(row, "themeColor"));
     let swatch = value(row, "customSeedColor").filter(|s| *s != "\"\"");
+    let mode = theme(row, false);
+    let has_schedule = mode == Some(Mode::Scheduled)
+        || row.contains_key("darkModeStart")
+        || row.contains_key("darkModeEnd");
+    let night = if has_schedule { schedule(row) } else { None };
     let appearance = Appearance {
-        theme: theme(row, false),
+        theme: mode.filter(|mode| *mode != Mode::Scheduled || night.is_some()),
+        night,
         seed: seed.and_then(color),
         swatch: swatch.and_then(color),
         reduced: None,
     };
     let interval = interval(row, "reportInterval");
-    let ignored_preference = (row.contains_key("themeMode") && appearance.theme.is_none())
+    let ignored_preference = (has_schedule && night.is_none())
+        || (row.contains_key("themeMode") && appearance.theme.is_none())
         || (seed.is_some() && appearance.seed.is_none())
         || (swatch.is_some() && appearance.swatch.is_none())
         || (row.contains_key("reportInterval") && interval.is_none());

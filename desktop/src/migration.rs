@@ -38,6 +38,7 @@ const SOURCES: [(&str, [&str; 2]); 5] = [
 #[derive(PartialEq, Default)]
 pub struct Appearance {
     pub theme: Option<Mode>,
+    pub night: Option<crate::preferences::Night>,
     pub seed: Option<u32>,
     pub swatch: Option<u32>,
     pub reduced: Option<bool>,
@@ -45,10 +46,15 @@ pub struct Appearance {
 
 impl Appearance {
     pub fn apply(&self, current: Preferences) -> Preferences {
+        let accent = self.seed.map(Accent::Custom).unwrap_or(current.accent);
         Preferences {
             mode: self.theme.unwrap_or(current.mode),
-            accent: self.seed.map(Accent::Custom).unwrap_or(current.accent),
-            swatch: self.swatch.or(current.swatch),
+            night: self.night.unwrap_or(current.night),
+            accent,
+            swatch: self
+                .swatch
+                .or(current.swatch)
+                .filter(|v| accent != Accent::Custom(*v)),
             still: self.reduced.unwrap_or(current.still),
             contrast: current.contrast,
         }

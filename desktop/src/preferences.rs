@@ -13,6 +13,15 @@ pub struct Night {
     pub end: u16,
 }
 
+impl Default for Night {
+    fn default() -> Self {
+        Self {
+            start: 18 * 60,
+            end: 7 * 60,
+        }
+    }
+}
+
 impl Night {
     pub fn parse(start: &str, end: &str) -> Option<Self> {
         let minutes = |s: &str| {
@@ -56,12 +65,13 @@ pub enum Mode {
     System,
     Light,
     Dark,
-    Scheduled(Night),
+    Scheduled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
     pub mode: Mode,
+    pub night: Night,
     pub accent: Accent,
     // The last editable swatch may differ from the currently applied accent.
     pub swatch: Option<u32>,
@@ -73,6 +83,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             mode: Mode::System,
+            night: Night::default(),
             accent: Accent::Preset(0),
             swatch: None,
             contrast: false,
@@ -128,8 +139,11 @@ impl Preferences {
         let dark = match self.mode {
             Mode::Light => false,
             Mode::Dark => true,
-            Mode::Scheduled(night) => time::OffsetDateTime::now_local()
-                .map(|now| night.active(u16::from(now.hour()) * 60 + u16::from(now.minute())))
+            Mode::Scheduled => time::OffsetDateTime::now_local()
+                .map(|now| {
+                    self.night
+                        .active(u16::from(now.hour()) * 60 + u16::from(now.minute()))
+                })
                 .unwrap_or_else(|_| {
                     matches!(
                         appearance,
@@ -146,13 +160,20 @@ impl Preferences {
 
     /// One complete line. Preserve the chosen RGB, not its contrast-corrected derivative.
     fn encode(&self) -> Option<String> {
-        let mode = match self.mode {
-            Mode::System => "system".into(),
-            Mode::Light => "light".into(),
-            Mode::Dark => "dark".into(),
-            Mode::Scheduled(night) if night.start < 1440 && night.end < 1440 => night.label(),
-            Mode::Scheduled(_) => return None,
-        };
+        let mut mode = match self.mode {
+            Mode::System => "system",
+            Mode::Light => "light",
+            Mode::Dark => "dark",
+            Mode::Scheduled => "scheduled",
+        }
+        .to_owned();
+        if self.night.start >= 1440 || self.night.end >= 1440 {
+            return None;
+        }
+        if self.night != Night::default() {
+            mode.push('@');
+            mode.push_str(&self.night.label());
+        }
         let color = match self.accent {
             Accent::System => "windows".into(),
             Accent::Preset(index) if index < PRESETS.len() => index.to_string(),
@@ -172,14 +193,20 @@ impl Preferences {
 
     fn parse(input: &str) -> Option<Self> {
         let mut fields = input.split_ascii_whitespace();
-        let mode = match fields.next()? {
+        let token = fields.next()?;
+        let (key, night) = match token.split_once('@') {
+            Some((key, label)) => {
+                let (start, end) = label.split_once('–')?;
+                (key, Night::parse(start, end)?)
+            }
+            None => (token, Night::default()),
+        };
+        let mode = match key {
             "system" => Mode::System,
             "light" => Mode::Light,
             "dark" => Mode::Dark,
-            label => {
-                let (start, end) = label.split_once('–')?;
-                Mode::Scheduled(Night::parse(start, end)?)
-            }
+            "scheduled" => Mode::Scheduled,
+            _ => return None,
         };
         let value = fields.next()?;
         let accent = match value.strip_prefix('#') {
@@ -189,6 +216,7 @@ impl Preferences {
         };
         let prefs = Self {
             mode,
+            night,
             accent,
             contrast: fields.next()?.parse().ok()?,
             still: fields.next()?.parse().ok()?,
@@ -208,7 +236,7 @@ mod tests {
 
     #[test]
     fn appearance_and_accent_round_trip_independently() {
-        for mode in [Mode::System, Mode::Dark, Mode::Light] {
+        for mode in [Mode::System, Mode::Dark, Mode::Light, Mode::Scheduled] {
             for accent in [
                 Accent::System,
                 Accent::Preset(PRESETS.len() - 1),
@@ -216,6 +244,7 @@ mod tests {
             ] {
                 let prefs = Preferences {
                     mode,
+                    night: Night::parse("21:11", "07:03").unwrap(),
                     accent,
                     swatch: None,
                     contrast: false,

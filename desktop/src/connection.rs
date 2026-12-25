@@ -298,7 +298,9 @@ impl Desktop {
                         .fail("无法开始分享。请核对凭据与桌面状态，必要时重新配对。");
                 }
             }
-            KeyMethod | LoginMethod | EditSite if state == State::Local => {
+            KeyMethod | LoginMethod | EditSite
+                if state == State::Local && !self.storage_unavailable() =>
+            {
                 let (login, value) = match (&self.connect.stage, id) {
                     (Step::Account { site, .. }, EditSite) => (true, site.clone()),
                     (Step::Secret { site, user, .. }, EditSite) => (user.is_some(), site.clone()),
@@ -686,6 +688,9 @@ impl Desktop {
                             pending(action).into_any_element()
                         },
                     ))
+            }
+            Step::Closed if state == State::Local && self.storage_unavailable() => {
+                panel.child(note("本机设置不可读。请恢复设置后再配对。"))
             }
             Step::Closed if state == State::Local => panel
                 .child(note("验证会发送设备指纹。配对后须另行授权分享。"))

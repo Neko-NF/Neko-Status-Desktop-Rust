@@ -77,7 +77,7 @@ fn mode(value: Mode) -> String {
         Mode::System => "跟随系统".into(),
         Mode::Dark => "深色".into(),
         Mode::Light => "浅色".into(),
-        Mode::Scheduled(night) => format!("定时深色 {}", night.label()),
+        Mode::Scheduled => "定时深色".into(),
     }
 }
 
@@ -145,7 +145,7 @@ impl Desktop {
             row()
                 .w_full()
                 .justify_between()
-                .child(bold("分享间隔", 15., p.text))
+                .child(bold("上报间隔", 15., p.text))
                 .when(!self.storage_unavailable(), |e| {
                     e.child(bold(format!("当前 {} 秒", self.interval), 14., p.accent))
                 }),
@@ -156,7 +156,7 @@ impl Desktop {
         if sharing {
             return panel.child(text(
                 format!(
-                    "每 {} 秒报告一次。暂停分享后可更改间隔或迁移设置。",
+                    "每 {} 秒上报一次。暂停上报后可更改间隔或导入设置。",
                     self.interval
                 ),
                 13.,
@@ -179,11 +179,11 @@ impl Desktop {
             .child(
                 div()
                     .w(px(102.))
-                    .child(Input::new(&self.seconds).aria_label("自定义分享间隔，5 至 3600 秒")),
+                    .child(Input::new(&self.seconds).aria_label("自定义上报间隔，5 至 3600 秒")),
             )
             .child(text("秒", 14., p.quiet))
             .child(
-                self.button(ApplyPeriod, "应用分享间隔", false, cx)
+                self.button(ApplyPeriod, "应用上报间隔", false, cx)
                     .h(px(32.))
                     .border_color(rgb(p.muted))
                     .child("应用间隔")
@@ -194,10 +194,9 @@ impl Desktop {
             .child(custom)
             .child(text(
                 match (self.invalid_period, demo) {
-                    (true, true) => "请输入 5–3600 的整数。模拟间隔未变，不联网。",
-                    (true, false) => "请输入 5–3600 的整数，当前间隔未变。",
-                    (false, true) => "可设 5–3600 秒。仅改变模拟间隔，不联网。",
-                    (false, false) => "可设 5–3600 秒，下次授权生效。本机仍每 5 秒采样。",
+                    (true, _) => "请输入 5 到 3600 之间的整数。",
+                    (false, true) => "演示期间不会上报。",
+                    (false, false) => "可设 5–3600 秒，下次开始上报时生效。",
                 },
                 13.,
                 if self.invalid_period {
@@ -208,7 +207,7 @@ impl Desktop {
             ))
             .when(self.interval >= 300, |e| {
                 e.child(text(
-                    "间隔达到 5 分钟，服务可能在下次报告前显示离线。",
+                    "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
                     13.,
                     p.warning,
                 ))
@@ -250,22 +249,22 @@ impl Desktop {
         let panel = panel.child(heading);
 
         let prompt = if self.host.borrow().snapshot().active {
-            "暂停分享后可预览或还原设置。"
+            "暂停上报后可预览或还原设置。"
         } else if self.rehearse || (!demo && (!cfg!(windows) || !self.persist)) {
-            "普通 Windows 模式下可从 Electron 迁移。"
+            "请在 Windows 上导入旧版设置。"
         } else if demo {
-            "试用合成配置，不访问旧文件。"
+            "可预览示例，原设置不受影响。"
         } else if undo {
             "可还原外观与间隔，移除导入的排除项。"
         } else {
-            "只读预览外观、间隔与排除名单。原文件保持不变。"
+            "导入主题、上报间隔和排除名单，保留原文件。"
         };
         panel
             .child(
                 row()
                     .w_full()
                     .justify_between()
-                    .child(text("本机排除规则", 14., p.quiet))
+                    .child(text("已排除应用", 14., p.quiet))
                     .child(bold(
                         format!("{} 条", self.profile.rules.len()),
                         14.,
@@ -459,6 +458,7 @@ impl Desktop {
                         self.prefs = self.profile.prefs;
                         self.interval = self.profile.interval;
                         self.sync_period(w, cx);
+                        self.sync_night(w, cx);
                         self.save_failed = false;
                         self.invalid = false;
                         self.field.update(cx, |field, cx| {
@@ -489,7 +489,7 @@ impl Desktop {
             .a11y_disabled(false);
         let Some(review) = &self.transfer.review else {
             return panel
-                .child(text("正在只读检查旧版公开设置…", 14., p.quiet))
+                .child(text("正在读取旧版设置…", 14., p.quiet))
                 .child(cancel);
         };
         let undo = review.reverting();
@@ -513,7 +513,7 @@ impl Desktop {
                 if undo {
                     "将恢复导入前的外观与间隔，移除导入的排除项。手动新增与删除的规则会保留。"
                 } else {
-                    "导入外观、间隔和排除项。服务、凭据、授权和启动项不变。"
+                    "服务器、账号、上报权限和启动项保持不变。"
                 },
                 14.,
                 p.quiet,
@@ -542,18 +542,31 @@ impl Desktop {
             )
             .when(matches!(&review.source, Source::File(_)), |e| {
                 e.child(text(
-                    "关闭主窗后，有托盘时仍会运行。旧版待撤回的活动与图片请在原客户端核对。",
+                    "如需撤回旧版动态或截图，请在原客户端操作。",
                     13.,
                     p.quiet,
                 ))
             })
             .child(line(
-                "外观模式",
+                "主题模式",
                 format!("{}  →  {}", mode(self.prefs.mode), mode(review.next.mode)),
             ))
+            .when(
+                self.prefs.night != review.next.night || review.next.mode == Mode::Scheduled,
+                |e| {
+                    e.child(line(
+                        "深色时间段",
+                        format!(
+                            "{}  →  {}",
+                            self.prefs.night.label(),
+                            review.next.night.label()
+                        ),
+                    ))
+                },
+            )
             .when(self.prefs.accent != review.next.accent, |e| {
                 e.child(line(
-                    "强调色",
+                    "主题色",
                     format!(
                         "{}  →  {}",
                         accent(self.prefs.accent),
@@ -592,12 +605,12 @@ impl Desktop {
                 ))
             })
             .child(line(
-                "分享间隔",
+                "上报间隔",
                 format!("{} 秒  →  {} 秒", self.interval, review.seconds),
             ))
             .when(review.seconds >= 300, |e| {
                 e.child(text(
-                    "间隔达到 5 分钟，服务可能在下次报告前显示离线。",
+                    "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
                     13.,
                     p.warning,
                 ))

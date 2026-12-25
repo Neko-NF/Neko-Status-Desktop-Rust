@@ -92,12 +92,13 @@ fn timed_theme_two_colors_and_custom_interval_survive_grant_reopen_and_rollback(
     profile.import(&review, || true).unwrap();
     let mut reopened = dir.open();
     assert_eq!(reopened.prefs, predicted);
+    assert_eq!(reopened.prefs.mode, Mode::Scheduled);
     assert_eq!(
-        reopened.prefs.mode,
-        Mode::Scheduled(Night {
+        reopened.prefs.night,
+        Night {
             start: 1320,
             end: 495
-        })
+        }
     );
     assert_eq!(reopened.prefs.accent, Accent::Custom(0x0099ff));
     assert_eq!(reopened.prefs.color_input(), "#123456");
@@ -209,6 +210,31 @@ fn grant_never_falls_back_to_defaults_after_a_saved_profile_vanishes() {
     // No intervening worker read before deleting the new file.
     fs::remove_file(dir.0.join(SETTINGS)).unwrap();
     assert!(read().is_none());
+}
+
+#[test]
+fn reopen_cannot_hide_missing_or_replaced_grant_settings() {
+    let dir = Fixture::new();
+    let mut current = dir.open();
+    assert!(current.save(current.prefs, 3600));
+    let _reader = current.share_reader().unwrap();
+    let reopen = || {
+        let mut profile = Profile::open(dir.0.clone()).unwrap_or_default();
+        profile.revisions = current.revisions.clone();
+        profile.protect_missing();
+        profile
+    };
+    assert!(reopen().matches_grant());
+    dir.open().save(current.prefs, 47);
+    assert!(!reopen().matches_grant());
+    let file = dir.0.join(SETTINGS);
+    fs::write(&file, "{").unwrap();
+    assert!(!reopen().available());
+    fs::remove_file(file).unwrap();
+    let mut missing = reopen();
+    assert!(!missing.available());
+    assert!(!missing.matches_grant());
+    assert!(!missing.prepare_grant(|| true));
 }
 
 #[test]
