@@ -456,7 +456,16 @@ impl Desktop {
                 level,
                 plugged.filter(|_| width >= 740.),
             ));
-        let time = current.map_or_else(|| "读数已过期".into(), |s| format!("采样于 {}", s.clock));
+        let time = current.map_or_else(
+            || "读数已过期".into(),
+            |s| {
+                if width >= 380. {
+                    format!("采样于 {}", s.clock)
+                } else {
+                    s.clock.clone()
+                }
+            },
+        );
         let legend = |name: &'static str, color: u32, round: bool| {
             row()
                 .gap(px(5.))
@@ -520,8 +529,24 @@ impl Desktop {
             .child(
                 row()
                     .justify_between()
-                    .child(text("每 5 秒更新", if dense { 12. } else { 13. }, p.quiet))
-                    .child(text(time, if dense { 12. } else { 13. }, p.quiet)),
+                    .child(text(
+                        format!("{time} · 每 5 秒更新"),
+                        if dense { 12. } else { 13. },
+                        p.quiet,
+                    ))
+                    .child(
+                        self.button(SystemInfo, "网络与系统信息，Ctrl+4", false, cx)
+                            .h(px(if dense { 24. } else { 30. }))
+                            .px(px(if dense { 6. } else { 10. }))
+                            .gap(px(5.))
+                            .child(bold(
+                                "网络与系统信息",
+                                if dense { 12. } else { 14. },
+                                p.accent,
+                            ))
+                            .child(Icon::Next.draw(p.accent, 15.))
+                            .a11y_disabled(false),
+                    ),
             )
     }
 

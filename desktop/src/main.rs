@@ -17,6 +17,7 @@ mod migration;
 #[path = "../../src/monitor.rs"]
 mod monitor;
 mod motion;
+mod network_info;
 mod overview;
 mod pairing;
 mod palette;
@@ -40,6 +41,7 @@ mod sharing;
 #[cfg(any(windows, test))]
 mod startup;
 mod system_accent;
+mod system_view;
 mod vault;
 
 use design::*;
@@ -73,6 +75,7 @@ enum Page {
     Settings,
     Notices,
     Account,
+    System,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -84,6 +87,7 @@ enum Intent {
     ToggleTheme,
     Details,
     RecoverSettings,
+    SystemInfo,
     Minute,
     Five,
     Back,
@@ -278,6 +282,7 @@ struct Desktop {
     user: account_view::Panel,
     picture: picture::Panel,
     automatic: automatic::Panel,
+    device_info: system_view::Panel,
     scheme: Scheme,
     prefs: Preferences,
     ink: Ink,
@@ -341,6 +346,8 @@ impl Desktop {
         let keys = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         let (page, focus) = if demo && flag("--demo") && flag("--demo-privacy") {
             (Page::Privacy, Privacy)
+        } else if demo && flag("--demo") && flag("--demo-system") {
+            (Page::System, Back)
         } else if demo && flag("--demo") && flag("--demo-settings") {
             (Page::Settings, Settings)
         } else {
@@ -457,6 +464,7 @@ impl Desktop {
             Layout::Split
         };
         cx.observe_window_visibility(window, |s, v, w, cx| {
+            s.sync_system(w, v.is_visible(), cx);
             if !v.is_visible() {
                 s.on_blur(w, cx);
             }
@@ -492,6 +500,7 @@ impl Desktop {
             user: Default::default(),
             picture: Default::default(),
             automatic: Default::default(),
+            device_info: Default::default(),
             host,
             connect: Default::default(),
             trial: Default::default(),
@@ -769,6 +778,14 @@ impl Desktop {
             }
             Start | Cancel | Confirm | Forget => return self.pair_action(id, w, cx),
             Home => self.page = Page::Overview,
+            SystemInfo => {
+                if self.page != Page::Overview {
+                    return;
+                }
+                self.page = Page::System;
+                self.return_focus = SystemInfo;
+                focus = Back;
+            }
             Back => {
                 self.page = Page::Overview;
                 focus = if self.return_focus == Details && self.host.borrow().snapshot().active {
@@ -894,6 +911,12 @@ impl Desktop {
             }
             (false, "escape") if self.ask_close => CancelClose,
             _ if self.ask_close => return,
+            (false, key) if self.page == Page::System && self.device_info.scroll_key(key) => {
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             (false, key) if self.page == Page::Account && self.avatar_key(key, w, cx) => {
                 w.prevent_default();
                 cx.stop_propagation();
@@ -924,6 +947,7 @@ impl Desktop {
             (true, "1") => Home,
             (true, "2") => Privacy,
             (true, "3") => AccountPage,
+            (true, "4") if self.page == Page::Overview => SystemInfo,
             (false, "escape") if self.connect.servers_open() => CancelDevice,
             (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
             (true, "t") => ToggleTheme,
@@ -1158,7 +1182,7 @@ impl Desktop {
             (AccountPage, Page::Account, Icon::Account, "账号"),
             (Settings, Page::Settings, Icon::Settings, "设置"),
         ] {
-            let on = self.page == page;
+            let on = self.page == page || (id == Home && self.page == Page::System);
             nav = nav.child(
                 self.button(id, name, on, cx)
                     .when(small, |e| e.px(px(6.)))
@@ -1208,6 +1232,7 @@ impl Desktop {
             Page::Account => "账号",
             Page::Privacy => "上报与隐私",
             Page::Notices => "本机提醒",
+            Page::System => "网络与系统信息",
             _ => "设置",
         };
         let line = |name: &'static str, value: &'static str| {
@@ -1243,6 +1268,7 @@ impl Desktop {
             .px(px(if narrow { 14. } else { 24. }))
             .py(px(12.));
         match self.page {
+            Page::System => return self.system_body(body, area, tall),
             Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
             Page::Settings => {
                 if self.ask_close {
@@ -1288,6 +1314,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_system(w, w.is_visible(), cx);
         if self.ask_close {
             return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
         }

@@ -94,6 +94,7 @@ pub enum Icon {
     Expand,
     Collapse,
     Next,
+    Network,
     Back,
     Monitor,
 }
@@ -126,6 +127,7 @@ impl Icon {
             }
             Self::Expand => "M6 9l6 6 6-6",
             Self::Collapse => "M6 15l6-6 6 6",
+            Self::Network => "M9 3h6v5H9zM2 16h6v5H2zM16 16h6v5h-6zM12 8v4M5 16v-4h14v4",
             Self::Next => "M4 12h15m-6-6 6 6-6 6",
             Self::Back => "M20 12H5m6-6-6 6 6 6",
             Self::Monitor => "M4 4h16q2 0 2 2v10H2V6q0-2 2-2ZM12 16v4m-5 0h10",
