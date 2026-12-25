@@ -325,7 +325,14 @@ impl Desktop {
                     p.warning,
                 ))
             });
-        let body = if wide {
+        let body = body.when(self.save_failed && !self.storage_unavailable(), |e| {
+            e.child(text(
+                "设置未保存。请检查文件权限，重新打开窗口后再试。",
+                14.,
+                p.warning,
+            ))
+        });
+        if wide {
             let group = || col().flex_1().gap(px(14.));
             body.max_w(px(1020.)).child(
                 div()
@@ -348,14 +355,7 @@ impl Desktop {
                 .child(background)
                 .child(transfer)
                 .when(can_choose_layout, |e| e.child(layout))
-        };
-        body.when(self.save_failed && !self.storage_unavailable(), |e| {
-            e.child(text(
-                "设置未保存。请检查文件权限，重新打开窗口后再试。",
-                14.,
-                p.warning,
-            ))
-        })
+        }
     }
 }
 

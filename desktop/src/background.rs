@@ -200,9 +200,6 @@ impl Desktop {
                     p.quiet,
                 ))
             })
-            .when(self.save_failed, |e| {
-                e.child(text("未保存，仍沿用原来的关闭方式。", 13., p.warning))
-            })
     }
 }
 

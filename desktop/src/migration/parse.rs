@@ -12,7 +12,7 @@ const AMBIGUOUS: &str = "旧配置存在重复字段或结构过于复杂，未�
 pub(super) struct Settings {
     pub appearance: Appearance,
     pub interval: Option<u32>,
-    pub ignored_preference: bool,
+    pub ignored: Vec<&'static str>,
     pub rules: Vec<String>,
 }
 
@@ -168,7 +168,7 @@ fn v2(row: &Object<'_>) -> Result<Settings> {
                 .filter(|s| matches!(s, 5 | 10 | 15 | 30 | 60 | 120 | 300))
                 .ok_or(FORMAT)?,
         ),
-        ignored_preference: false,
+        ignored: vec![],
         rules,
     })
 }
@@ -197,12 +197,26 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
         reduced: None,
     };
     let interval = interval(row, "reportInterval");
-    let ignored_preference = (row.contains_key("closeAction") && close.is_none())
-        || (has_schedule && night.is_none())
-        || (row.contains_key("themeMode") && appearance.theme.is_none())
-        || (seed.is_some() && appearance.seed.is_none())
-        || (swatch.is_some() && appearance.swatch.is_none())
-        || (row.contains_key("reportInterval") && interval.is_none());
+    let ignored = [
+        (
+            row.contains_key("closeAction") && close.is_none(),
+            "关闭方式",
+        ),
+        (has_schedule && night.is_none(), "深色时间段"),
+        (
+            row.contains_key("themeMode") && appearance.theme.is_none(),
+            "主题模式",
+        ),
+        (seed.is_some() && appearance.seed.is_none(), "主题色"),
+        (swatch.is_some() && appearance.swatch.is_none(), "自定义色"),
+        (
+            row.contains_key("reportInterval") && interval.is_none(),
+            "上报间隔",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(bad, label)| bad.then_some(label))
+    .collect();
     let incoming = value(row, "privacyRules").unwrap_or("[]");
     let rules = merge(&[], &from_str::<Vec<String>>(incoming).map_err(|_| RULES)?)?;
     if appearance == Appearance::default() && interval.is_none() && rules.is_empty() {
@@ -212,7 +226,7 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     }
     Ok(Some(Settings {
         appearance,
-        ignored_preference,
+        ignored,
         interval,
         rules,
     }))

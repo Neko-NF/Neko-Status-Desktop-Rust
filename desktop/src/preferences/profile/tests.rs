@@ -125,7 +125,7 @@ fn timed_theme_two_colors_and_custom_interval_survive_grant_reopen_and_rollback(
         "deviceKey":"forbidden","enableAutoServiceStart":true,"enableScreenshot":true}"##;
     fs::write(dir.old(), legacy).unwrap();
     let review = inspect(&dir.0).unwrap();
-    assert!(!review.ignored_preference);
+    assert!(review.ignored.is_empty());
     let mut profile = dir.open();
     let original = profile.prefs;
     let predicted = review.appearance.apply(original);

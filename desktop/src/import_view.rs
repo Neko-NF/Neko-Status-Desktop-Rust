@@ -255,9 +255,9 @@ impl Desktop {
         } else if demo {
             "可预览示例，原设置不受影响。"
         } else if undo {
-            "可还原外观与间隔，移除导入的排除项。"
+            "可还原外观、关闭方式和上报间隔，移除导入的排除项。"
         } else {
-            "导入主题、上报间隔和排除名单，保留原文件。"
+            "导入主题、关闭方式、上报间隔和排除名单，保留原文件。"
         };
         panel
             .child(
@@ -327,8 +327,8 @@ impl Desktop {
                 let next = file.appearance.apply(self.prefs);
                 let seconds = file.interval.unwrap_or(self.interval);
                 if rules == self.profile.rules && next == self.prefs && seconds == self.interval {
-                    if file.ignored_preference {
-                        return Err("旧版外观或间隔格式不受支持。其余设置与本机相同，未导入。");
+                    if !file.ignored.is_empty() {
+                        return Err("部分旧设置格式不受支持。其余设置与本机相同，未导入。");
                     }
                     return Err("旧版可导入的设置与本机相同，无需更改。");
                 }
@@ -512,7 +512,7 @@ impl Desktop {
             .child(text(review.label, 14., p.accent))
             .child(text(
                 if undo {
-                    "将恢复导入前的外观与间隔，移除导入的排除项。手动新增与删除的规则会保留。"
+                    "将恢复导入前的外观、关闭方式和上报间隔，移除导入的排除项。手动新增与删除的规则会保留。"
                 } else {
                     "服务器、账号、上报权限和启动项保持不变。"
                 },
@@ -531,11 +531,14 @@ impl Desktop {
         let toggle = |on| if on { "开启" } else { "关闭" };
         let slot = |v: Option<u32>| v.map_or_else(|| "无".into(), |rgb| format!("#{rgb:06X}"));
         panel = panel
-            .when(
-                matches!(&review.source, Source::File(f) if f.ignored_preference),
-                |e| {
+            .when_some(
+                match &review.source {
+                    Source::File(f) if !f.ignored.is_empty() => Some(f.ignored.join("、")),
+                    _ => None,
+                },
+                |e, labels| {
                     e.child(text(
-                        "有无法识别的外观或间隔，相关项保留本机值。仅支持 5–3600 秒的整数。",
+                        format!("无法识别{labels}，将保留本机设置。"),
                         13.,
                         p.warning,
                     ))

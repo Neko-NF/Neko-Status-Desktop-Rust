@@ -523,7 +523,9 @@ impl Desktop {
             Pause => {
                 self.host.borrow_mut().pause();
                 self.connect = Default::default();
-                focus = if self.page == Page::Privacy {
+                focus = if self.ask_close {
+                    CancelClose
+                } else if self.page == Page::Privacy {
                     Privacy
                 } else {
                     self.page = Page::Overview;
