@@ -183,7 +183,11 @@ impl Desktop {
                         .flex_wrap()
                         .child(button(EnterServer, "继续"))
                         .when(self.account_choosing_site(), |e| {
-                            e.child(button(ServerList, "常用服务器"))
+                            if guard::monitor_ready() {
+                                e.child(button(ServerList, "常用服务器"))
+                            } else {
+                                e.child(note("Windows 会话恢复后可选择常用服务器。"))
+                            }
                         }),
                 );
         }
