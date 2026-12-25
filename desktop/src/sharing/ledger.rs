@@ -182,6 +182,9 @@ impl Ledger {
         }
         let next = Arc::new(Grant {
             scope,
+            // A narrowed grant shares the original timer, including any
+            // ongoing capture. Removing screenshots severs that link.
+            screen_timer: old.screen_timer.clone().filter(|_| scope.screen),
             id,
             origin: old.origin.clone(),
             key: old.key.clone(),
@@ -360,6 +363,7 @@ impl Ledger {
             detail,
             receipt: self.receipt(active, interval),
             grant_id: self.grant.as_ref().map_or(uuid::Uuid::nil(), |g| g.id),
+            screen_interval: self.grant.as_ref().and_then(|g| g.screen_interval()),
             scope: self.grant.as_ref().map_or(Scope::default(), |g| g.scope),
             delivery: history
                 .first()

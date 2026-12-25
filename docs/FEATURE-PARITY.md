@@ -17,14 +17,14 @@
 |06|P2 扫码配对|M ipc/api.ipc.js:7 有 handshake，renderer 仅桥和 API 包装器，未见可操作扫码页|MISSING|不能按旧 IPC 宣称交付|先验证令牌来源、同源和服务支持。保留账号/密钥双路径|
 |07|P0 设备上报、授权、限时与回执|M status-service.js:245–536、api-service.js:120。V engine:273,515，V protocol:149。空闲 5 分钟 away，电源，版本，会话，报告与图像分离|PARTIAL|R sharing、power_status、protocol/transport，区分状态、图片和迟到回执。充电、屏幕按会话读取，未知省略。隔离服务通过，硬件待验 · F|配对不授权，逐轮验绑定，时间双检。验证无电池、接电未充、暗屏和恢复，取消后迟到不计成功|
 |08|P0 应用在线与标题|M status-service.js:278–329,430–450。V privacy、protocol:149 的进程与标题捆绑|IMPLEMENTED|R privacy/attachment、native、protocol/transport。仅应用不读标题及长度，可从标题模式单独停发标题，数据库已验 · F|允许分别选择应用名和窗口标题。仅授权应用时不得先读标题，应用与标题都受排除规则保护，确认服务端显示和分组|
-|09|P0 用户主动图像分享|P screenshot:604–754，M status-service.js:310–426、system-utils.js:573，V privacy。旧版可清晰主屏、定时压缩、全局/命中模糊，模糊异常会回落原图|PARTIAL|R privacy/native/screen_guard、mosaic、sharing。16×10 保护图取图前后复核主屏窗口，有排除规则时另查相交程序。缺手动清晰图、独立间隔及最终预览 · C、I|默认关闭。手动清晰图先看成图、核对目标后单次确认。自动和定时只发隐私保护图。排除命中、锁屏、跨桌面或保护失败时跳过|
+|09|P0 用户主动图像分享|P screenshot:604–754，M status-service.js:310–426、system-utils.js:573，V privacy。旧版可清晰主屏、定时压缩、全局/命中模糊，模糊异常会回落原图|PARTIAL|R privacy/native/screen_guard、mosaic、sharing/timing。16×10 保护图取图前后核对主屏窗口，自动或单独定时，排除、重连与回执独立。缺手动清晰图和最终预览 · C、I、L|默认关闭。手动清晰图先看成图、核对目标后单次确认。自动和定时只发隐私保护图。排除命中、锁屏、跨桌面或保护失败时跳过|
 |10|P0 立即截图、手动模式|P screenshot:622–754、M ipc/system.ipc.js:25，立即截图只本地预览，模糊用 CSS。主进程定时仅读 enableScreenshot/syncScreenshotInterval/screenshotInterval|MISSING|R privacy/preview 仅合成规则试算，不是实拍|单次预览与单次发送分别确认。手动模式绝不能后台定时上传。不可沿用七天本地保留/已模糊等未核实文案|
 |11|P0 隐私规则、排除与撤销|P screenshot，M app-shell.js:515–623、system-utils.js:693。V privacy、engine:551。点窗口、选 EXE、快捷预设、手填、全局保护|PARTIAL|R connection/rules、privacy/native/picker 和 sharing。手填、多选窗口所属程序、名单撤销、单独停发标题/应用/截图。缺文件选择、直接点选窗口和旧路径兼容 · C、F、I|本地先检查进程，命中直接省略，按需点选不扫标题。试算与执行同规则，主窗/托盘停发，部分撤回保留原期限|
 |12|P0 元数据与退出|M ipc/api.ipc.js:70、main.js:1263、lifecycle-service.js:25、V engine:719。v1 启动可同步上报/截图开关，退出队列按当前密钥补发。V 只在活跃授权内尽力退出|PARTIAL|R sharing::exit、protocol::exit，独立 meta 未覆盖 · B|开关元数据另验实际服务存储和副作用，禁止启动附送。退出在有效时限内按原会话发送，断网不跨授权重放|
 |13|P0 托盘、切回与退出|M app-shell.js:337–460，v1 关闭可询问、隐藏、退出，托盘支持启停上报和代理单独暂停/退出。V main:244 仅开启窗口、暂停、退出|IMPLEMENTED|R resident、session、background。单实例、关窗三选项、托盘退出先停。丢失图标回前台并重试，Explorer 和睡眠待实测 · A、F、G|单实例、关窗释放、菜单即停、图标消失有退路，重开恢复读数，退出撤销本次授权。禁止无确认重新分享|
 |14|P0 Windows 登录启动|M ipc/service.ipc.js、main.js:1215，自启持 key 即启动上报，30 秒兜底覆盖停发意图。V startup.ts 精确核对 HKCU Run 路径和 --background|IMPLEMENTED|R startup、background、session 精确登记、回读、系统禁用提示、开机仅托盘。注销重登、移动目录、系统策略与卸载待验 · G|独立开关、只改自己精确匹配的项，回读检查占用/失败，勿写 StartupApproved，登录最多静默本机采样，无托盘显示窗口|
 |15|P0 弱网、限流、睡眠和故障恢复|M status-service.js:207–245,509、report-recovery-policy。V main:440、engine:273，恢复重试、不补发敏感数据|PARTIAL|R sharing、desktop_guard、resident。限流、锁屏、恢复、WTS 失败重试和终止错误引导，真实休眠未验 · F|瞬断与内部故障分开，429 不可早试，断点重采，锁屏、退出、时钟回拨均不得重放。watchdog 并回调度|
-|16|P0 配置只读导入、回退|M user-data-path.js、config-store.helpers.js、resilient-json-store.js，V store:399,451。v1 可自动覆盖/修复旧文件，v2 导入支持有限|PARTIAL|R migration、import_view、preferences/profile 可手选普通 v2 和四个 v1 目录的主文件或备份，迁入定时、主题色、v2 减动、v1 关闭方式、5–3600 秒和名单。缺部分偏好与 Windows 验收 · D、J|仅按需读取，逐字段前后值、忽略原因、预览期间源变更拒绝、确认原子写入、保留手改和可还原，不继承任何敏感授权|
+|16|P0 配置只读导入、回退|M user-data-path.js、config-store.helpers.js、resilient-json-store.js，V store:399,451。v1 可自动覆盖/修复旧文件，v2 导入支持有限|PARTIAL|R migration、import_view、preferences/profile 可选 v2 和四个 v1 目录的主文件或备份，迁入定时、主题色、v2 减动、v1 关闭方式、上报和截图间隔、名单。缺部分偏好与 Windows 验收 · D、J、L|仅按需读取，逐字段前后值、忽略原因、预览期间源变更拒绝、确认原子写入、保留手改和可还原，不继承任何敏感授权|
 |17|P1 状态服务体检|M ipc/service.ipc.js:67，权限、进程、存储、延迟、重启策略。部分权限直接常量 granted，屏幕探测会取图|PARTIAL|R connection/probe 可查源站和数据库，Notices、conflict 等错误仍分散。缺统一可修复体检 · F|区分未检查、关闭、不可用、失败和正常，输出脱敏可复制。无截图授权时不取图，禁用能力不报错|
 |18|P1 网络和系统信息|P device-status，M system-utils.js:746，首个非空网卡速度、服务延迟、系统版本、CPU、内存、uptime、权限|MISSING|R overview 只有部分本机读数，缺网络速率和系统详情|本机按活动适配器算差值，网卡切换或计数回绕重新建基线。延迟与网络连接分开，外部请求由用户触发|
 |19|P1 Windows 通知、勿扰|P device-status:391，M main.js:483,1204，内存>85%、CPU>90% 分别冷却三分钟，服务启停与密钥异常，勿扰和系统联动|PARTIAL|R main/Notices 只有应用内反馈，尚无 Windows 通知|宿主负责冷却和去重。用户可关闭、勿扰不改系统设置，点击回到相关页面。锁屏隐藏敏感信息|
@@ -47,7 +47,7 @@
 |34|P2 双重认证|P settings:312 的 enable2FA 仅保存字段，无认证逻辑。1.3.2 仅诊断助手计划|MISSING|未见普通模式实现|按服务真实挑战验证、重试和撤销。无挑战不出现虚假开关|
 |34b|P2 诊断助手|1.3.2 发行说明中为计划|MISSING|未提供助手|先核实本地诊断仍不能解决的需求，另验输入边界和成本|
 |35|P3 旧外观、实验室、数学曲线、辅助线和控制台|P ui-lab、renderer/js/components/{loading-curves,developer-mode,developer-console}、M app-shell|MISSING|无旧实验入口。R palette、motion 继续承担新版品质|旧预设和调试入口不进入普通模式。保持 GPUI 图标、主题、高对比和状态反馈。开发诊断另隔离|
-|36|P3 Chromium 缓存和本地测试账号|M main.js:207–248、ipc/auth.ipc.js:117、P settings。多处开关分别写同一配置|MISSING|无旧栈。R lab_view、--demo、--pair-lab 分开演练|普通模式无虚假登录和演示数据。开发模式不能写真实凭据或发送数据|
+|36|P3 Chromium 缓存和本地测试账号|M main.js:207–248、ipc/auth.ipc.js:117、P settings。多处开关分别写同一配置|MISSING|R main 仅显式 --demo、--pair-lab 启用 Windows 演示。普通模式若继承旧版隔离变量则停止，手动启动有恢复提示。无假账号回退|普通模式无虚假登录和演示数据。开发模式不能写真实凭据或发送数据|
 |36b|P3 重复入口、重复设置|M app-shell.js 与 P dashboard、settings 共享多处开关|PARTIAL|R main、resident 复用部分动作，菜单与窗口状态仍需联验|修改后所有入口同步显示同一状态，旧入口无额外权限|
 |37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|MISSING|当前版本只支持本次授权，逐项记住与倒计时未接入|默认关闭。逐项另选，每次启动上报前有可取消的可见倒计时。取消、到期、撤回、锁屏、目标或规则变化时不恢复。不得恢复清晰图授权|
 
@@ -66,3 +66,4 @@
 - I　[窗口与排除名单](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/16)。Linux X11 实窗核对合成窗口多选、手填、草稿、移除和撤销、Esc、窄窗长名。临时文件测保存、重新打开与失败。合成进程和布局测隐藏、自身、所有者变化、背景命中、跨屏、取消和无标题读取。Windows GNU 独立模块交叉检查不覆盖真实桌面。需实测窗口刷新、DWM、遮挡、进程权限与本机资源。
 - J　[旧版来源选择](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/17)。Linux 原生 GPUI 分别预览合成备份和主文件，返回改选、确认、还原、窄窗键盘取消。另用临时文件验证十位置、损坏、替换与回退。独立 Wine 模块验证短名和提交持有期间拒写。真实 Windows 文件、并发写、失焦、重启与慢盘仍待测。
 - K　[独立账号](../desktop/README.md#账号)。Linux X11 原生 GPUI 在隔离桌面用合成账号、内存凭据槽、回环限定源站和替代前台检测，直连原 S 空库。注册、登录、刷新、续期、改错再改对密码、退出、再登录退出共 12 次请求，5 条刷新会话均撤销，无设备、上报或退出事件。另验未替换适配器的协议测试。不能替代 Windows WinCred、锁屏和实际桌面验收。
+- L　[截图间隔](../desktop/src/sharing/timing.rs)。Linux X11 原生 GPUI 设 47 秒，换自动、重启、恢复定时、只读失败与重试、示例导入还原。真实临时文件另验兼容和回退。隔离调度测试用合成图、5 秒状态和 10 秒截图，在 35 秒内 9 次上报、4 次取图，含断线、回执丢失、重连及缩权。原生桌面、跨屏和睡眠仍待验。

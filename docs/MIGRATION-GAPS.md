@@ -10,7 +10,7 @@
 |03、04|S auth/register 成功已创建桌面会话，重名 409。auth/login 可带 256×256 PNG 头像，统一 96 KiB 上限可能误拒。lib/desktop-auth.ts 对刷新令牌和 clientInstanceId 绑定并轮换。|注册需主动确认，超时不自动重发。登录和注册成功回复单设 512 KiB 上限。已隔离实测注册、注销、另行登录换钥与重名。独立登录后可主动刷新、续期与改密。续期先移除旧记录，丢回执要重新登录。仅本机退出不请求服务器。待实测锁屏、重启、离线、换服与 WinCred 故障，补头像和资料编辑。刷新令牌只能轮换一次，注销刷新会话不能证明已有访问令牌立刻失效。|
 |05、05b|S auth/device-key 按账号、指纹和 purpose 处理。device/validate 只读，403 即使有 valid 也拒绝。显式未绑定不能宣称远端绑定。v2/status/report 第 129–163 行可能重绑、清空历史。|逐轮验证，报告用空指纹。禁止用先查再写模拟条件绑定。对空绑定手输密钥，需核实服务新增不覆盖接口或同等方案。|
 |07、08、12|S v2/status/report 需要 multipart 的 data.deviceKey，保存前删除。相同 appName 且相隔不足 10 分钟可合并。缺图或媒体可能沿用旧值。devices 用小于 5 分钟，widget/status 用 15 分钟。|空库确认仅应用的名称，图像停发后旧图可留存。核对显示分组和真实屏幕、电池缺测。状态成功不推断图片成功。校验 lifecycle 事件回显，断网和撤销后不补传，不承诺立即离线或删除旧图。独立 device/meta 不得绕过停发。|
-|09–11|16×10 保护图仍可看出背景布局。只开图也须本地读前台程序名。已支持窗口列表。有名单且本轮允许截图时另核对主屏相交进程。透明、遮挡、瞬态和跨屏有误判风险。旧版独立截图节奏、清晰度、直接点选和立即截图仍是有效差异。|先验证真实选区、最终像素预览、单次确认、遮挡与整张跳过。清晰图只能手动预览成图后确认发送。验证定时和自动仅发送保护图，独立间隔生效，失败不回落原图。|
+|09–11|16×10 保护图仍可看出背景布局。只开图也须本地读前台程序名。已支持窗口列表。有名单且本轮允许截图时另核对主屏相交进程。透明、遮挡、瞬态和跨屏有误判风险。已支持独立定时，仍缺手动清晰图和最终成图预览。|先验证真实选区、最终像素预览、单次确认、遮挡与整张跳过。清晰图只能手动预览成图后确认发送。验证定时和自动仅发送保护图，独立间隔生效，失败不回落原图。|
 |13–15、37|已加入 WTS 注册重试、托盘退出先停及终止错误引导，新增托盘与显示监听重试，开机启动项回读，需核实登录和托盘失效退路。旧版延迟自动上报涉及持久权限。|托盘先撤权再退出，监测可恢复，失败引向配对或重开。测 Explorer、休眠、弱网、429、改密、到期、无托盘与登录项冲突。逐项记住上报默认关闭。确认仅在目标、账号或设备身份、规则和授权一致时才可显示倒计时。倒计时中不联网、无敏感采集。不可见、取消、过期或撤销均不启动。|
 |16、19–21|已可预览不同来源，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先补窗口行为、字体、缩放、通知和更新偏好。|
 |18、22、23|缺网卡速率、正式安装、可信更新和独立验收。|切换适配器不跳值。按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、坏包拒绝、断电后回退和干净卸载。|
@@ -27,10 +27,10 @@
 ### 只读来源与目标
 
 - v1 普通版 `%APPDATA%\neko-status-desktop\neko-config.json`，兼顾 `NekoStatus`、`Neko Status`、`neko_status` 同名文件，先主后 `.bak`。开发版 `NekoStatus Dev`、绝对路径 `NEKO_USER_DATA_DIR` 和历史开发目录不混入。依据 `src/main/main.js:14–25`、`user-data-path.js:4–6,39–70`、`config-store.js:28–49`、`resilient-json-store.js`。
-- v2 安装与便携同用 `%APPDATA%\Neko Next Electron\profile.v1.json` 和 `.bak`。开发版 `Neko Next Electron Dev`、隔离根 `NEKO_NEXT_HOME` 和 `legacy` 不作为普通导入源。见 `client/host/main.ts:20–35,396–397`、`store.ts:445–452`。v2 备份可能无地址、无凭据。勿把其它同名 profile 或浏览器缓存当设置。
+- v2 安装与便携同用 `%APPDATA%\Neko Next Electron\profile.v1.json` 和 `.bak`。开发版 `Neko Next Electron Dev`、隔离根 `NEKO_NEXT_HOME` 和 `legacy` 不作为普通导入源。Windows 检测到旧隔离变量时，普通启动终止，避免误开模拟或连接本机常驻。见 `client/host/main.ts:20–35,396–397`、`store.ts:445–452`。v2 备份可能无地址、无凭据。勿把其它同名 profile 或浏览器缓存当设置。
 - Rust `desktop/src/migration/sources.rs` 在 Windows 普通模式响应预览。按 v2、四个 v1 目录，每个主文件在备份前，列举最多十份可打开文件的来源和修改时间。仅列举时不读正文。参照 [VS Code 配置预览](https://code.visualstudio.com/docs/configure/profiles)，先选一份，再核对与当前设置的差异。只解析所选文件，不拼接多份或自动改选。旧文件只读。v2 限 128 KiB，v1 限 4 MiB，验证 UTF-8、重复键、深度、普通文件和路径，拒绝硬链接及重解析点。
 - 为防旧版恢复主文件后继续导入更旧的备份，预览和提交还核对排在前面各路径的缺失、错误或元数据状态，复算可读且未超限文件的字节摘要。预览不占用文件，确认时用 [FILE_SHARE_READ](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) 持有所选来源，直到本机替换完成。没有跨目录事务。核实本机磁盘较慢或十份配置接近上限时同步提交的耗时。
-- Rust `desktop/src/preferences.rs`、`preferences/profile.rs` 写 `%LOCALAPPDATA%\NekoStatusDesktopRust\settings-v1`，格式为 `version=1`、`active`、`undo`，两组值均含 `appearance`（模式、深色时段、主题色、备用色、高对比与减动）、`interval`、`rules`。仅无新文件时读旧 Rust `appearance-v1`。暂存、同步、回读、复查、同目录替换和目标回读完成才更新内存。导入前值与当前值同文件，能撤回一次导入，无法靠它修复整份损坏文件。WinCred 用户级 `Neko-NF/NekoStatusDesktopRust/device-v1` 另存经确认的服务源和设备密钥，分享授权只在内存。用户勾选「记住登录」时，独立的 `account-v1` 保存版本、服务源、UID、登录实例、续期到期时间和刷新令牌及校验值，密码和访问令牌不落盘。不从旧配置恢复，导入和回退不改这两项。
+- Rust `desktop/src/preferences.rs`、`preferences/profile.rs` 写 `%LOCALAPPDATA%\NekoStatusDesktopRust\settings-v1`，格式为 `version=1`、`active`、`undo`，两组值均含 `appearance`（模式、深色时段、主题色、备用色、高对比与减动）、`interval`、`rules`，可选 `screenshot`（timed、seconds，仅频率）与 `close`。仅无新文件时读旧 Rust `appearance-v1`。暂存、同步、回读、复查、同目录替换和目标回读完成才更新内存。导入前值与当前值同文件，能撤回一次导入，无法靠它修复整份损坏文件。WinCred 用户级 `Neko-NF/NekoStatusDesktopRust/device-v1` 另存经确认的服务源和设备密钥，分享授权只在内存。用户勾选「记住登录」时，独立的 `account-v1` 保存版本、服务源、UID、登录实例、续期到期时间和刷新令牌及校验值，密码和访问令牌不落盘。不从旧配置恢复，导入和回退不改这两项。
 
 | main 键与默认或含义 | rewrite-v2 对应项 | Rust 行为与剩余工作 |
 | --- | --- | --- |
@@ -40,7 +40,7 @@
 | `reportInterval` 10 秒、`reportIntervalMode` auto/custom | `prefs.interval` 默认 10，允许 5/10/15/30/60/120/300 | v1 整数 5–3600 秒，v2 按其七档校验。预设和输入共用秒值，授权及调度使用所存间隔。达到 300 秒警告离线窗口。两代未发现可迁移的本机采样键，Rust 仍每 5 秒采样。 |
 | `privacyRules` 空数组 | `excluded` 空数组 | 合并首个拼写、同名去重，最多 64 个合法 exe，每项最多 128 个 UTF-16 单元。不能安全匹配的规则或溢出应拒绝整批并给出原因。v1 能归一化路径或无后缀名称，Rust 拒绝这些变体。撤回时保留手工规则。 |
 | `enableIncognito` false、`incognitoScope` screenshot/title/both、`blurAllScreenshots` false | 授权范围仅内存 | 不继承授权。v1 读配置时清除隐身开关，截图模糊失败可能保留原图。Rust 前台命中排除名单时跳过附加读取，默认不采集，需解释背景窗口仍可能出现在色块中。 |
-| `enableScreenshot` false、`screenshotMode` auto/interval/manual、`syncScreenshotInterval` true、`screenshotInterval` 60 秒 | 按次授权 screen | 不继承抓图开关，不将原图权限转为保护图权限。独立图片间隔尚未承接，若导入较长独立间隔应在确认前说明新频率。 |
+| `enableScreenshot` false、`screenshotMode` auto/interval/manual、`syncScreenshotInterval` true、`screenshotInterval` 60 秒 | 按次授权 screen | 不继承抓图开关，不将原图权限转为保护图权限。按 v1 模式或同步标记读自动和定时。两者冲突、手动、非整数或不在 10–4294967295 秒时保留本机值。确认前列出频率，保留关闭定时前的间隔。没有模式与同步标记时不推断。 |
 | `serverMode` production/local、`serverUrlProd`、`serverUrlLocal`、`serverConfigured` false | `endpoint` | 不从旧文件恢复信任或联网，不将“已配置”当验证通过。来源由用户重填、校验、核对。单独保存常用地址前需评估多服务及来源隔离。 |
 | `deviceKey`、`deviceId`、`authToken`、`authRefreshToken`、`authAccessTokenExpiresAt`、`authRefreshTokenExpiresAt`、`authSessionState`、`authClientInstanceId`、`authUser`、`localTestAccounts`、`_secure.version/values` | `protectedKey` | 不解密、不复制、不预览、不记录。v1 旧版或加密不可用时可能有明文，测试账户也可能有密码。新会话重新配对，选择记住时绑定准确服务源。 |
 | `enable2FA` false、`authPromptDismissed` false | `migration` 为 null/imported/dismissed、`version` 为 1 | 独立语义。v1 2FA 开关仅见配置和 UI，不能当认证凭据或安全证据。旧引导和迁移状态不决定 Rust 是否导入，v2 版本须显式校验。 |

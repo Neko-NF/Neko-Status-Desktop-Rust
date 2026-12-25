@@ -25,7 +25,7 @@ fn block(why: ScreenBlock) -> Failure {
 }
 
 impl Layout {
-    fn primary(mut self, focus: Focus) -> Attempt<Self> {
+    fn primary(mut self, focus: Focus, after_copy: bool) -> Attempt<Self> {
         let [width, height] = self.size;
         self.windows.retain(|&(_, [left, top, right, bottom])| {
             left < width && top < height && right > 0 && bottom > 0
@@ -38,7 +38,13 @@ impl Layout {
             .iter()
             .any(|(owner, _)| owner.pid == std::process::id())
         {
-            return Err(block(ScreenBlock::OwnWindow));
+            // An already visible Neko window means we never started the
+            // copy. If it appeared after the copy the interval must count.
+            return Err(block(if after_copy {
+                ScreenBlock::Changed
+            } else {
+                ScreenBlock::OwnWindow
+            }));
         }
         Ok(self)
     }
@@ -94,10 +100,10 @@ pub(super) fn capture(
     current: &dyn Fn() -> bool,
     stable: impl Fn() -> Attempt<()>,
 ) -> Attempt<Option<mosaic::Protected>> {
-    let inspect = || {
+    let inspect = |after_copy| {
         let observed = source.layout(focus, current);
         stable()?;
-        observed.map_err(block)?.primary(focus)
+        observed.map_err(block)?.primary(focus, after_copy)
     };
     let before = Cell::new(None);
     let matched = Cell::new(false);
@@ -106,8 +112,9 @@ pub(super) fn capture(
         if matched.get() {
             return Ok(());
         }
-        let layout = inspect()?;
-        if let Some((expected, _owners)) = before.take() {
+        let expected = before.take();
+        let layout = inspect(expected.is_some())?;
+        if let Some((expected, _owners)) = expected {
             if layout != expected {
                 return Err(block(ScreenBlock::Changed));
             }
@@ -116,7 +123,7 @@ pub(super) fn capture(
             let owners = layout.check_rules(source, focus, rules, &stable)?;
             // Resolving additional process names can block. Recheck handles,
             // geometry and the display before the copy, keeping PIDs pinned.
-            if !owners.is_empty() && inspect()? != layout {
+            if !owners.is_empty() && inspect(false)? != layout {
                 return Err(block(ScreenBlock::Changed));
             }
             before.set(Some((layout, owners)));

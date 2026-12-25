@@ -5,6 +5,7 @@ fn synthetic() -> Grant {
     Grant {
         id: uuid::Uuid::new_v4(),
         scope: Scope::default(),
+        screen_timer: None,
         origin: "http://127.0.0.1".into(),
         key: Zeroizing::new("fixture-key".into()),
         vault: Arc::new(Mutex::new(Vault::fixture())),
@@ -719,4 +720,88 @@ fn name_only_survives_image_withdrawal_and_history_does_not_change_with_grants()
     state.pause();
     assert!(!state.current(&base));
     assert!(!state.snapshot().active);
+}
+
+#[test]
+fn a_timed_image_never_holds_back_app_or_base_reports() {
+    let grant = Arc::new(Grant {
+        scope: Scope {
+            app: AppMode::Name,
+            screen: true,
+        },
+        screen_timer: Some(ScreenTimer::new(45)),
+        ..synthetic()
+    });
+    let mut state = Ledger::default();
+    assert!(state.begin(grant.clone()));
+    assert_eq!(state.snapshot().screen_interval, Some(45));
+
+    // A cancelled or reconnecting round does not touch the reader or
+    // postpone the first ordinary attempt, even on a slow connection.
+    assert!(grant.collect(false, || false).is_none());
+    let (_, reconnect) = grant.collect(true, || true).unwrap();
+    assert_eq!(reconnect.screen_reason, Some("重连首轮仅发状态"));
+    let (_, first) = grant.collect(false, || true).unwrap();
+    assert_eq!(first.screen_reason, Some("当前环境不采集"));
+
+    // Even an unavailable capture consumes the interval. Permission for
+    // optional application data must be evaluated independently.
+    let (_, second) = grant.collect(false, || true).unwrap();
+    assert_eq!(second.screen_reason, Some("未到截图时间"));
+    assert_eq!(second.app_reason, Some("当前环境不采集"));
+    state.dispatch(second);
+    state.finish(Ok(ImageStatus::Stored));
+    let snapshot = state.snapshot();
+    assert!(snapshot.delivery.contains("未到截图时间"));
+    assert!(!snapshot.delivery.contains("已确认存储"));
+    assert!(snapshot.status.contains("已确认"));
+
+    let without_app = state.narrow(grant.id, Withdrawal::App).unwrap();
+    assert!(!state.current(&grant));
+    let (extra, later) = without_app.collect(false, || true).unwrap();
+    assert!(extra.screen.is_none());
+    assert_eq!(later.screen_reason, Some("未到截图时间"));
+    assert_eq!(later.app_reason, None);
+    assert_eq!(state.snapshot().screen_interval, Some(45));
+    let without_image = state.narrow(grant.id, Withdrawal::Screen).unwrap();
+    assert_eq!(state.snapshot().screen_interval, None);
+    assert_eq!(
+        without_image.collect(false, || true).unwrap().1,
+        Inclusion::default()
+    );
+}
+
+#[test]
+fn changed_image_interval_invalidates_only_grants_that_can_capture() {
+    for (screen, granted, current, expected) in [
+        (true, None, Some(45), false),
+        (true, Some(45), None, false),
+        (true, Some(45), Some(30), false),
+        (true, Some(45), Some(45), true),
+        (false, None, Some(45), true),
+    ] {
+        let grant = Arc::new(Grant {
+            scope: Scope {
+                screen,
+                ..Scope::default()
+            },
+            screen_timer: granted.map(ScreenTimer::new),
+            read_profile: Arc::new(move || {
+                let mut p = Profile::default();
+                p.prefs.screenshot.timed = current.is_some();
+                if let Some(seconds) = current {
+                    p.prefs.screenshot.seconds = seconds;
+                }
+                Some(p)
+            }),
+            ..synthetic()
+        });
+        let sharing = Sharing::default();
+        assert!(lock(&sharing.state).begin(grant.clone()));
+        assert_eq!(allowed(&sharing.state, &grant, None), expected);
+        if !expected {
+            assert_eq!(sharing.snapshot().status, "配置已变化");
+            assert!(sharing.snapshot().history.is_empty());
+        }
+    }
 }

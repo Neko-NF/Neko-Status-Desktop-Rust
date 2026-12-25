@@ -25,6 +25,50 @@ impl Drop for Fixture {
 
 const V2: &str = "Neko Next Electron/profile.v1.json";
 const V1: &str = "neko-status-desktop/neko-config.json";
+
+#[test]
+fn screenshot_migration_never_uses_legacy_capture_or_stale_manual_flags() {
+    let fixture = Fixture::new();
+    let parse = |raw: &str| {
+        fixture.put(
+            V1,
+            format!(r#"{{"reportInterval":15,"enableScreenshot":true,{raw}}}"#),
+        );
+        inspect(&fixture.0).unwrap()
+    };
+    for input in [
+        r#""screenshotMode":"manual","syncScreenshotInterval":false,"screenshotInterval":30"#,
+        r#""screenshotMode":"interval","syncScreenshotInterval":true"#,
+        r#""screenshotMode":"auto","syncScreenshotInterval":false"#,
+        r#""screenshotMode":"interval","screenshotInterval":9"#,
+        r#""screenshotMode":"interval","screenshotInterval":4294967296"#,
+        r#""screenshotInterval":60"#,
+        r#""syncScreenshotInterval":"false""#,
+    ] {
+        let preview = parse(input);
+        assert_eq!(preview.portable.screenshot, None);
+        assert_eq!(preview.ignored.len(), 1);
+    }
+    for (input, expected, timed) in [
+        (r#""syncScreenshotInterval":false"#, 60, true),
+        (
+            r#""screenshotMode":"interval","screenshotInterval":4294967295"#,
+            u32::MAX,
+            true,
+        ),
+        (
+            r#""screenshotMode":"auto","screenshotInterval":3600"#,
+            3600,
+            false,
+        ),
+    ] {
+        let preview = parse(input);
+        assert!(preview.ignored.is_empty());
+        let pref = preview.portable.screenshot.unwrap();
+        assert_eq!(pref.seconds, expected);
+        assert_eq!(pref.timed, timed);
+    }
+}
 const V2_DATA: &str = r#"{
     "version":1,
     "prefs":{"theme":"dark","reduced":true,"channel":"beta","interval":30},
@@ -42,8 +86,8 @@ fn only_portable_settings_survive_and_original_bytes_stay_untouched() {
     );
     let review = sources::list(&fixture.0).unwrap()[0].preview().unwrap();
     assert_eq!(review.source, SOURCES[0].1[0]);
-    assert_eq!(review.appearance.theme, Some(Mode::Dark));
-    assert_eq!(review.appearance.reduced, Some(true));
+    assert_eq!(review.portable.theme, Some(Mode::Dark));
+    assert_eq!(review.portable.reduced, Some(true));
     assert_eq!(review.interval, Some(30));
     assert_eq!(review.rules, ["Notes.exe"]);
     assert!(review.current());
@@ -72,9 +116,9 @@ fn legacy_merges_first_spelling_and_backup_expires_when_a_primary_appears() {
     );
     let review = inspect(&fixture.0).unwrap();
     assert_eq!(review.source, SOURCES[1].1[1]);
-    assert_eq!(review.appearance.theme, Some(Mode::Scheduled));
+    assert_eq!(review.portable.theme, Some(Mode::Scheduled));
     assert_eq!(
-        review.appearance.night,
+        review.portable.night,
         Some(crate::preferences::Night {
             start: 1080,
             end: 420
@@ -291,7 +335,7 @@ fn hard_links_are_not_sources_and_do_not_hide_other_candidates() {
     let choices = sources::list(&fixture.0).unwrap();
     assert_eq!(choices.len(), 1);
     assert_eq!(
-        choices[0].preview().unwrap().appearance.theme,
+        choices[0].preview().unwrap().portable.theme,
         Some(Mode::Dark)
     );
 }

@@ -7,6 +7,18 @@ use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
 
 type View = (AnyWindowHandle, WeakEntity<Desktop>);
 
+pub fn isolated_launch() {
+    // SAFETY: static, terminated text and no owner.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            w!("检测到旧版的隔离环境，Neko 未启动。请退出旧版测试环境，再从应用文件夹打开 Neko。"),
+            w!("Neko Desktop"),
+            MB_ICONWARNING,
+        );
+    }
+}
+
 pub fn host_error() {
     // SAFETY: static, nul-terminated UTF-16 strings and no owner.
     unsafe {

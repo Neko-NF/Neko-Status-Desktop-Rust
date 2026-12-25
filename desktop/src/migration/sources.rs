@@ -152,7 +152,7 @@ impl Source {
         inspected.push(Some(Sha256::digest(&*bytes).into()));
         Ok(Preview {
             source: self.label,
-            appearance: fields.appearance,
+            portable: fields.portable,
             interval: fields.interval,
             ignored: fields.ignored,
             rules: fields.rules,

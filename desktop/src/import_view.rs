@@ -108,7 +108,7 @@ fn period(input: &str) -> Option<u32> {
 
 impl Desktop {
     fn sync_period(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.invalid_period = false;
+        self.period_error = None;
         self.seconds.update(cx, |input, cx| {
             input.set_value(self.interval.to_string(), w, cx)
         });
@@ -130,10 +130,12 @@ impl Desktop {
                 .find(|(action, _, _)| *action == id)
                 .map(|v| v.1)
         };
-        self.invalid_period = requested.is_none();
+        self.period_error = requested
+            .is_none()
+            .then_some("请输入 5 到 3600 之间的整数。");
         if let Some(seconds) = requested {
             if self.persist && !self.profile.save(self.prefs, seconds) {
-                self.save_failed = true;
+                self.period_error = Some("上报间隔未保存。请检查文件权限后重试。");
             } else {
                 self.interval = seconds;
                 self.sync_period(w, cx);
@@ -199,13 +201,13 @@ impl Desktop {
             .child(times)
             .child(custom)
             .child(text(
-                match (self.invalid_period, demo) {
-                    (true, _) => "请输入 5 到 3600 之间的整数。",
-                    (false, true) => "演示期间不会上报。",
-                    (false, false) => "可设 5–3600 秒，下次开始上报时生效。",
-                },
+                self.period_error.unwrap_or(if demo {
+                    "演示期间不会上报。"
+                } else {
+                    "可设 5–3600 秒，下次开始上报时生效。"
+                }),
                 13.,
-                if self.invalid_period {
+                if self.period_error.is_some() {
                     p.danger
                 } else {
                     p.quiet
@@ -261,9 +263,9 @@ impl Desktop {
         } else if demo {
             "可预览示例，原设置不受影响。"
         } else if undo {
-            "可还原外观、关闭方式和上报间隔，移除导入的排除项。"
+            "可还原外观、关闭方式、上报与截图间隔，移除导入的排除项。"
         } else {
-            "导入主题、关闭方式、上报间隔和排除名单，保留原文件。"
+            "导入主题、关闭方式、上报与截图间隔和排除名单，保留原文件。"
         };
         panel
             .child(
@@ -316,6 +318,10 @@ impl Desktop {
                     "演示 · v1 主文件",
                     Preferences {
                         close: preferences::CloseAction::Ask,
+                        screenshot: preferences::ScreenshotTiming {
+                            timed: true,
+                            seconds: 300,
+                        },
                         mode: Mode::Dark,
                         accent: Accent::Custom(0x755bc4),
                         still: true,
@@ -343,7 +349,7 @@ impl Desktop {
             } else {
                 let file = file.ok_or(EXPIRED)?;
                 let rules = file.merged_rules(&self.profile.rules)?;
-                let next = file.appearance.apply(self.prefs);
+                let next = file.portable.apply(self.prefs);
                 let seconds = file.interval.unwrap_or(self.interval);
                 if rules == self.profile.rules && next == self.prefs && seconds == self.interval {
                     if !file.ignored.is_empty() {
@@ -426,6 +432,7 @@ impl Desktop {
                         self.prefs = self.profile.prefs;
                         self.interval = self.profile.interval;
                         self.sync_period(w, cx);
+                        self.image_time.sync(self.prefs.screenshot.seconds, w, cx);
                         self.sync_night(w, cx);
                         self.save_failed = false;
                         self.invalid = false;
@@ -484,7 +491,7 @@ impl Desktop {
             .when(review.backup, |e|e.child(text("这是备份，请核对最近添加的排除项是否齐全。",14.,p.warning)))
             .child(text(
                 if undo {
-                    "将恢复导入前的外观、关闭方式和上报间隔，移除导入的排除项。手动新增与删除的规则会保留。"
+                    "将恢复导入前的外观、关闭方式、上报与截图间隔，移除导入的排除项。手动新增与删除的规则会保留。"
                 } else {
                     "服务器、账号、上报权限和启动项保持不变。"
                 },
@@ -510,7 +517,7 @@ impl Desktop {
                 },
                 |e, labels| {
                     e.child(text(
-                        format!("无法识别{labels}，将保留本机设置。"),
+                        format!("未导入{labels}，将保留本机设置。"),
                         13.,
                         p.warning,
                     ))
@@ -599,6 +606,31 @@ impl Desktop {
                 "上报间隔",
                 format!("{} 秒  →  {} 秒", self.interval, review.seconds),
             ))
+            .when(self.prefs.screenshot != review.next.screenshot, |e| {
+                e.child(line(
+                    "截图间隔",
+                    format!(
+                        "{}  →  {}",
+                        settings::screenshot::frequency(self.prefs.screenshot.interval()),
+                        settings::screenshot::frequency(review.next.screenshot.interval())
+                    ),
+                ))
+                .when(
+                    !review.next.screenshot.timed
+                        && self.prefs.screenshot.seconds != review.next.screenshot.seconds,
+                    |e| {
+                        e.child(line(
+                            "备用定时间隔",
+                            format!(
+                                "{}  →  {}",
+                                settings::screenshot::duration(self.prefs.screenshot.seconds),
+                                settings::screenshot::duration(review.next.screenshot.seconds)
+                            ),
+                        ))
+                    },
+                )
+                .child(text("更改间隔不会开启截图。", 13., p.quiet))
+            })
             .when(review.seconds >= 300, |e| {
                 e.child(text(
                     "间隔达到 5 分钟，服务可能在下次上报前显示离线。",

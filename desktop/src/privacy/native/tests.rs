@@ -217,6 +217,45 @@ fn background_exclusion_checks_even_one_pixel_but_never_reads_background_titles(
 }
 
 #[test]
+fn only_an_own_window_before_copy_can_leave_the_interval_available() {
+    use crate::privacy::attachment::from_observation;
+    let own = Fixture::default();
+    own.window.set(super::Focus {
+        pid: std::process::id(),
+        ..own.window.get()
+    });
+    assert!(from_observation(own.run(both())).1.waiting_for_hide);
+    assert_eq!(own.seen(Copy), 0);
+
+    let fixture = |after: bool| Fixture {
+        layout: if after {
+            |s| {
+                if s.seen(Copy) == 0 {
+                    Ok(s.primary())
+                } else {
+                    Ok(own_background(s))
+                }
+            }
+        } else {
+            |s| Ok(own_background(s))
+        },
+        ..Fixture::default()
+    };
+    fn own_background(s: &Fixture) -> screen_guard::Layout {
+        let mut layout = background(s, [0, 0, 120, 120]);
+        layout.windows[1].0.pid = std::process::id();
+        layout
+    }
+    for after in [false, true] {
+        let source = fixture(after);
+        let (_, sent) = from_observation(source.run(both()));
+        assert!(!sent.screen);
+        assert_eq!(source.seen(Copy), usize::from(after));
+        assert_eq!(sent.waiting_for_hide, !after);
+    }
+}
+
+#[test]
 fn own_background_secondary_and_unavailable_layout_skip_only_the_picture() {
     let own = |s: &Fixture| {
         let mut layout = background(s, [1, 1, 2, 2]);

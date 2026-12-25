@@ -3,6 +3,7 @@
 mod ledger;
 #[cfg(test)]
 mod tests;
+mod timing;
 
 use crate::{
     conflict::{self, Conflict},
@@ -22,7 +23,10 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
+use timing::ScreenTimer;
 use zeroize::Zeroizing;
+
+use crate::preferences::SCREENSHOT_SECONDS;
 
 const EXIT_WAIT: Duration = Duration::from_millis(1200);
 
@@ -45,6 +49,7 @@ pub struct Snapshot {
     pub detail: String,
     pub receipt: String,
     pub scope: Scope,
+    pub screen_interval: Option<u32>,
     pub grant_id: uuid::Uuid,
     pub delivery: String,
     pub history: Vec<HistoryItem>,
@@ -92,6 +97,7 @@ pub(crate) fn begin_tray_exit() -> Option<ExitWait> {
 struct Grant {
     id: uuid::Uuid,
     scope: Scope,
+    screen_timer: Option<Arc<ScreenTimer>>,
     origin: String,
     key: Zeroizing<String>,
     vault: Arc<Mutex<Vault>>,
@@ -132,9 +138,11 @@ impl Grant {
         // Use the checked profile source captured at consent, even after the
         // window has closed. Appearance edits can change the file's revision
         // but must never silently change the cadence or any exclusion.
-        if !(self.read_profile)()
-            .is_some_and(|p| p.interval == self.interval && p.rules == self.rules)
-        {
+        if !(self.read_profile)().is_some_and(|p| {
+            p.interval == self.interval
+                && p.rules == self.rules
+                && (!self.scope.screen || self.screen_interval() == p.prefs.screenshot.interval())
+        }) {
             return Err(Stage::Profile);
         }
         (self.desktop)()?;
@@ -168,6 +176,7 @@ fn lock(state: &Mutex<Ledger>) -> MutexGuard<'_, Ledger> {
 /// grant is independent of that window and retains only the session epoch.
 pub struct Consent {
     pub scope: Scope,
+    pub screen_interval: Option<u32>,
     pub epoch: u64,
     pub window: guard::Foreground,
     pub minutes: u32,
@@ -182,8 +191,15 @@ impl Sharing {
         consent: Consent,
         profile: &Profile,
     ) -> bool {
+        if !consent.valid_timing()
+            || (consent.scope.screen
+                && consent.screen_interval != profile.prefs.screenshot.interval())
+        {
+            return false;
+        }
         let Consent {
             scope,
+            screen_interval,
             epoch,
             window,
             minutes,
@@ -205,6 +221,7 @@ impl Sharing {
         let grant = Arc::new(Grant {
             id: uuid::Uuid::new_v4(),
             scope,
+            screen_timer: screen_interval.map(ScreenTimer::new),
             origin: origin.to_owned(),
             key: Zeroizing::new(key.to_owned()),
             vault,
@@ -446,7 +463,8 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
         let retry = lock(state).retrying();
         let base = basic()?;
         let sampled = Instant::now();
-        let (extra, sent) = privacy::collect(g.scope, retry, &g.rules, || lock(state).current(g))
+        let (extra, sent) = g
+            .collect(retry, || lock(state).current(g))
             .ok_or(Error::Cancelled)?;
         protocol::report(&g.origin, &g.key, base, extra, &g.stop, || {
             allowed(state, g, Some((sent, sampled)))

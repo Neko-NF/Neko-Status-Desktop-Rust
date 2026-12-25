@@ -1,5 +1,6 @@
 //! Appearance and accent are independent. Save the user's seed, never the derived palette.
 use super::*;
+pub(crate) mod screenshot;
 const SWATCHES: [Intent; 7] = [Blue, Iris, Graphite, Lavender, Apricot, Sakura, Ocean];
 
 fn parse_color(value: &str) -> Option<u32> {
@@ -39,6 +40,7 @@ impl Desktop {
             Reset => {
                 self.prefs = Preferences {
                     close: self.prefs.close,
+                    screenshot: self.prefs.screenshot,
                     ..Preferences::default()
                 };
                 self.sync_night(w, cx);
@@ -307,6 +309,11 @@ impl Desktop {
         let layout = section().child(responsive("本次概览布局").child(layouts));
         let background = self.background_preferences(section(), cx);
         let reporting = self.report_preferences(section(), narrow, cx);
+        let reporting = if self.storage_unavailable() || self.host.borrow().snapshot().active {
+            reporting
+        } else {
+            self.screenshot_timing(reporting, narrow, cx)
+        };
         let transfer = self.import_options(section(), cx);
         let body = body
             .when_some(self.transfer.feedback(), |e, message| {
