@@ -1,12 +1,18 @@
 //! Screen-only eligibility checks around the two sides of the GDI copy.
 use super::{
     Attempt, Failure, Focus, Omitted, ScreenBlock, Source, UNAVAILABLE, Zeroizing, exclusion_key,
-    executable, mosaic,
+    executable,
 };
 use std::cell::Cell;
 
 #[cfg(all(windows, not(test)))]
 mod windows;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Protected,
+    Manual,
+}
 
 #[derive(PartialEq)]
 pub(super) struct Layout {
@@ -25,13 +31,20 @@ fn block(why: ScreenBlock) -> Failure {
 }
 
 impl Layout {
-    fn primary(mut self, focus: Focus, after_copy: bool) -> Attempt<Self> {
+    fn primary(mut self, focus: Focus, purpose: Purpose,after_copy:bool) -> Attempt<Self> {
         let [width, height] = self.size;
         self.windows.retain(|&(_, [left, top, right, bottom])| {
             left < width && top < height && right > 0 && bottom > 0
         });
-        if !self.windows.iter().any(|(owner, _)| *owner == focus) {
-            return Err(UNAVAILABLE);
+        let (_, [left, top, right, bottom]) = self
+            .windows
+            .iter()
+            .find(|(owner, _)| *owner == focus)
+            .ok_or(UNAVAILABLE)?;
+        if purpose == Purpose::Manual
+            && (*left < 0 || *top < 0 || *right > width || *bottom > height)
+        {
+            return Err(block(ScreenBlock::Secondary));
         }
         if self
             .windows
@@ -57,9 +70,6 @@ impl Layout {
         stable: &impl Fn() -> Attempt<()>,
     ) -> Attempt<Vec<(u32, S::Process)>> {
         let mut owners = Vec::new();
-        if rules.is_empty() {
-            return Ok(owners);
-        }
         let keys: Vec<_> = rules
             .iter()
             .map(|s| Zeroizing::new(exclusion_key(s)))
@@ -93,34 +103,47 @@ impl Layout {
     }
 }
 
-pub(super) fn capture(
+pub(super) fn capture<T>(
     source: &impl Inspect,
     focus: Focus,
     rules: &[String],
     current: &dyn Fn() -> bool,
     stable: impl Fn() -> Attempt<()>,
-) -> Attempt<Option<mosaic::Protected>> {
+    purpose: Purpose,
+    image: impl FnOnce(&dyn Fn() -> Attempt<[i32; 2]>) -> Attempt<Option<T>>,
+) -> Attempt<Option<T>> {
     let inspect = |after_copy| {
         let observed = source.layout(focus, current);
         stable()?;
-        observed.map_err(block)?.primary(focus, after_copy)
+        observed.map_err(block)?.primary(focus, purpose,after_copy)
     };
     let before = Cell::new(None);
-    let matched = Cell::new(false);
-    let image = source.image(|| {
+    let matched = Cell::new(None);
+    let image = image(&|| {
         stable()?;
-        if matched.get() {
-            return Ok(());
+        if purpose == Purpose::Protected
+            && let Some(size) = matched.get()
+        {
+            return Ok(size);
         }
-        let expected = before.take();
-        let layout = inspect(expected.is_some())?;
-        if let Some((expected, _owners)) = expected {
+        let previous=before.take();
+        let layout = inspect(previous.is_some())?;
+        let size = layout.size;
+        if let Some((expected, owners)) = previous {
             if layout != expected {
                 return Err(block(ScreenBlock::Changed));
             }
-            matched.set(true);
+            matched.set(Some(size));
+            if purpose == Purpose::Manual {
+                // Keep PIDs pinned and verify again after the longer PNG encode.
+                before.set(Some((expected, owners)));
+            }
         } else {
-            let owners = layout.check_rules(source, focus, rules, &stable)?;
+            let owners = if purpose == Purpose::Manual || !rules.is_empty() {
+                layout.check_rules(source, focus, rules, &stable)?
+            } else {
+                Vec::new()
+            };
             // Resolving additional process names can block. Recheck handles,
             // geometry and the display before the copy, keeping PIDs pinned.
             if !owners.is_empty() && inspect(false)? != layout {
@@ -128,9 +151,9 @@ pub(super) fn capture(
             }
             before.set(Some((layout, owners)));
         }
-        Ok(())
+        Ok(size)
     })?;
-    if image.is_some() && !matched.get() {
+    if image.is_some() && matched.get().is_none() {
         return Err(UNAVAILABLE);
     }
     Ok(image)

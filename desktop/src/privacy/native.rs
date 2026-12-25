@@ -1,7 +1,8 @@
 //! A single, post-validation observation. There is no timer, cache, file,
 //! network client or UI in this module. Tests supply a fictional desktop.
 use super::{
-    AppMode, attachment::AppInfo, exclusion_key, mosaic, shareable_title, valid_rule, valid_rules,
+    AppMode, attachment::AppInfo, exclusion_key, manual::Frame, mosaic, shareable_title,
+    valid_rule, valid_rules,
 };
 use zeroize::Zeroizing;
 
@@ -16,9 +17,9 @@ pub(super) struct Scope<'a> {
     pub(super) rules: &'a [String],
 }
 
-pub(super) struct Collection {
+pub(super) struct Collection<T = mosaic::Protected> {
     pub(super) app: Result<AppInfo, Omitted>,
-    pub(super) screen: Result<mosaic::Protected, Omitted>,
+    pub(super) screen: Result<T, Omitted>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,7 +58,7 @@ impl ScreenBlock {
 pub(super) struct Cancelled;
 
 impl Scope<'_> {
-    fn omit(&self, why: Omitted) -> Collection {
+    fn omit<T>(&self, why: Omitted) -> Collection<T> {
         Collection {
             app: Err(if self.app != AppMode::Off {
                 why
@@ -105,6 +106,7 @@ const WIDTH: usize = 96;
 const HEIGHT: usize = 60;
 
 mod screen_guard;
+use screen_guard::Purpose;
 
 trait Source {
     type Process;
@@ -136,7 +138,9 @@ fn collect_from(
     if !valid_rules(scope.rules) {
         return Ok(scope.omit(Omitted::Unavailable));
     }
-    let result = observe(&scope, source, &current);
+    let result = observe(&scope, source, &current, Purpose::Protected, |check| {
+        source.image(|| check().map(|_| ()))
+    });
     if !current() {
         return Err(Cancelled);
     }
@@ -147,11 +151,54 @@ fn collect_from(
     }
 }
 
-fn observe(
+#[cfg(all(windows, not(test)))]
+pub(super) fn manual(
+    rules: &[String],
+    epoch: u64,
+    current: impl Fn() -> bool,
+) -> Result<Frame, &'static str> {
+    manual_from(&windows::Desktop, rules, &current, |check| {
+        windows::clear(check, epoch, &current)
+    })
+}
+
+fn manual_from(
+    source: &impl screen_guard::Inspect,
+    rules: &[String],
+    current: impl Fn() -> bool,
+    image: impl FnOnce(&dyn Fn() -> Attempt<[i32; 2]>) -> Attempt<Option<Frame>>,
+) -> Result<Frame, &'static str> {
+    if !valid_rules(rules) {
+        return Err("请检查应用排除名单");
+    }
+    let scope = Scope {
+        app: AppMode::Off,
+        screen: true,
+        retry: false,
+        rules,
+    };
+    let result = observe(&scope, source, &current, Purpose::Manual, image);
+    if !current() {
+        return Err("已取消截图");
+    }
+    match result.and_then(|items| items.screen.map_err(Failure::Omit)) {
+        Ok(frame) => Ok(frame),
+        Err(Failure::Cancelled) => Err("已取消截图"),
+        Err(Failure::Omit(Omitted::Screen(reason))) => Err(reason.message()),
+        Err(Failure::Omit(Omitted::Locked)) => Err("请解锁桌面后重试"),
+        Err(Failure::Omit(Omitted::Excluded)) => Err(ScreenBlock::Excluded.message()),
+        Err(Failure::Omit(Omitted::UnknownOwner)) => Err("无法识别窗口所属应用"),
+        Err(Failure::Omit(_)) => Err("无法截取主屏，请保持窗口不变后重试"),
+    }
+}
+
+fn observe<T>(
     scope: &Scope<'_>,
     source: &impl screen_guard::Inspect,
     current: impl Fn() -> bool,
-) -> Attempt<Collection> {
+    purpose: Purpose,
+    image: impl FnOnce(&dyn Fn() -> Attempt<[i32; 2]>) -> Attempt<Option<T>>,
+) -> Attempt<Collection<T>> {
     // The input desktop and window owner checks can both block. If the
     // operation was revoked during either, do not start another observation.
     let foreground = || {
@@ -178,14 +225,23 @@ fn observe(
         }
         return Ok(items);
     }
-    let stable = || (foreground()? == focus).then_some(()).ok_or(UNAVAILABLE);
+    let stable = || {
+        (foreground()? == focus).then_some(()).ok_or(match purpose {
+            Purpose::Manual => Failure::Omit(Omitted::Screen(ScreenBlock::Changed)),
+            Purpose::Protected => UNAVAILABLE,
+        })
+    };
+    let unknown = || match purpose {
+        Purpose::Manual => Failure::Omit(Omitted::UnknownOwner),
+        Purpose::Protected => UNAVAILABLE,
+    };
     let identify = || {
         stable()?;
-        let process = source.open(focus.pid).ok_or(UNAVAILABLE)?;
+        let process = source.open(focus.pid).ok_or_else(unknown)?;
         let mut path = Zeroizing::new(vec![u16::MAX; 2048]);
         stable()?;
-        let units = source.path(&process, &mut path).ok_or(UNAVAILABLE)?;
-        let name = executable(&path, units).ok_or(UNAVAILABLE)?;
+        let units = source.path(&process, &mut path).ok_or_else(unknown)?;
+        let name = executable(&path, units).ok_or_else(unknown)?;
         stable()?;
         Ok((name, process))
     };
@@ -199,7 +255,7 @@ fn observe(
 
     // A UWP frame can display a different application's title. The host
     // basename cannot establish that the real app passed the exclusions.
-    if !scope.rules.is_empty() && hosted(&name) {
+    if (purpose == Purpose::Manual || !scope.rules.is_empty()) && hosted(&name) {
         return Err(Failure::Omit(Omitted::UnknownOwner));
     }
     let read = || {
@@ -223,16 +279,29 @@ fn observe(
     let first = caption.then(read).transpose()?;
     let screen = if scope.screen {
         stable()?;
-        let protected = match screen_guard::capture(source, focus, scope.rules, &current, stable) {
+        let picture = match screen_guard::capture(
+            source,
+            focus,
+            scope.rules,
+            &current,
+            stable,
+            purpose,
+            image,
+        ) {
             Err(Failure::Omit(why @ Omitted::Screen(_))) => Err(why),
             result => result?.ok_or(Omitted::Unavailable),
         };
+        if purpose == Purpose::Manual
+            && let Err(why) = picture
+        {
+            return Err(Failure::Omit(why));
+        }
         // Reopen and match the executable before another caption query.
         // A failed image still needs this check to keep an authorized title.
         if identify()?.0 != name || caption.then(read).transpose()? != first {
             return Err(UNAVAILABLE);
         }
-        protected
+        picture
     } else {
         Err(Omitted::Off)
     };

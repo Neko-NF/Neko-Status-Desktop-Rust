@@ -77,3 +77,27 @@ fn synthetic_memory_dc_scales_to_top_down_bgra_and_protected_png() {
     assert_eq!(rgb(2, 7), [16, 16, 240]);
     assert_eq!(rgb(13, 7), [240, 240, 240]);
 }
+
+#[test]
+fn clear_memory_dc_retains_aspect_and_color_in_final_preview() {
+    let source = canvas();
+    assert!(Thumbnail::new_sized(source.dc, [i32::MAX; 2]).is_none());
+    let size = [144, 90];
+    let target = Thumbnail::new_sized(source.dc, size).unwrap();
+    assert!(target.copy_from(source.dc, 2 * W, 2 * H));
+    let frame = manual::encode(
+        size,
+        target.read().unwrap(),
+        crate::desktop_guard::generation(),
+        &|| true,
+    )
+    .unwrap();
+    assert_eq!(frame.size(), (144, 90));
+    let pixels = frame.preview_bgra().unwrap();
+    let bgra = |x: usize, y: usize| pixels.as_chunks::<4>().0[y * 144 + x];
+    assert_eq!(bgra(20, 10), [0, 0, 255, 255]);
+    assert_eq!(bgra(120, 10), [0, 255, 0, 255]);
+    assert_eq!(bgra(20, 80), [255, 0, 0, 255]);
+    assert_eq!(bgra(120, 80), [255, 255, 255, 255]);
+    assert!(frame.confirm().is_some());
+}
