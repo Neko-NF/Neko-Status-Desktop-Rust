@@ -1,6 +1,7 @@
 //! One resident grant, never persisted. The worker owns slow calls. The small
 //! ledger lock covers only state transitions, so pause does not wait for I/O.
 mod ledger;
+pub(crate) mod single;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -98,6 +99,7 @@ struct Grant {
     id: uuid::Uuid,
     scope: Scope,
     screen_timer: Option<Arc<ScreenTimer>>,
+    single: Option<guard::Foreground>,
     origin: String,
     key: Zeroizing<String>,
     vault: Arc<Mutex<Vault>>,
@@ -132,6 +134,9 @@ impl Grant {
         if !self.live(stop) {
             return Err(Stage::Paused);
         }
+        if self.single.is_some_and(|window| !window.valid()) {
+            return Err(Stage::Paused);
+        }
         if !self.vault.lock().is_ok_and(|v| v.unchanged()) {
             return Err(Stage::Storage);
         }
@@ -140,13 +145,16 @@ impl Grant {
         // but must never silently change the cadence or any exclusion.
         if !(self.read_profile)().is_some_and(|p| {
             p.interval == self.interval
+                && !p.rules_pending()
                 && p.rules == self.rules
-                && (!self.scope.screen || self.screen_interval() == p.prefs.screenshot.interval())
+                && (self.single.is_some()
+                    || !self.scope.screen
+                    || self.screen_interval() == p.prefs.screenshot.interval())
         }) {
             return Err(Stage::Profile);
         }
         (self.desktop)()?;
-        if !self.live(stop) {
+        if !self.live(stop) || self.single.is_some_and(|window| !window.valid()) {
             return Err(Stage::Paused);
         }
         Ok(())
@@ -222,6 +230,7 @@ impl Sharing {
             id: uuid::Uuid::new_v4(),
             scope,
             screen_timer: screen_interval.map(ScreenTimer::new),
+            single: None,
             origin: origin.to_owned(),
             key: Zeroizing::new(key.to_owned()),
             vault,
@@ -258,6 +267,9 @@ impl Sharing {
     }
 
     fn launch(&mut self, grant: Arc<Grant>) -> bool {
+        if grant.single.is_some() {
+            return false;
+        }
         #[cfg(windows)]
         if let Ok(mut slot) = TRAY.lock() {
             *slot = Arc::downgrade(&grant);
@@ -329,6 +341,9 @@ impl ExitWait {
         stop: Arc<AtomicBool>,
         started: Instant,
     ) -> Option<Self> {
+        if grant.single.is_some() {
+            return None;
+        }
         let budget = grant.remaining().unwrap_or(EXIT_WAIT).min(EXIT_WAIT);
         let deadline = started + budget;
         if !grant.live(&stop) || Instant::now() >= deadline {

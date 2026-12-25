@@ -1,0 +1,142 @@
+use super::*;
+
+impl Desktop {
+    pub(super) fn watch_picture(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.picture.task = Some(cx.spawn_in(w, async move |weak, cx| {
+            let mut last = None;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                if !weak
+                    .update_in(cx, |s, w, cx| {
+                        let before = s.picture.scroll_step();
+                        let change = s.poll_picture(w);
+                        let step = s.picture.scroll_step();
+                        if before != step || change {
+                            if before != step && w.is_visible() && w.is_window_active() {
+                                let target = if s.picture.open() {
+                                    CancelPicture
+                                } else {
+                                    Privacy
+                                };
+                                s.keys[target as usize].focus(w, cx);
+                            }
+                            cx.notify()
+                        }
+                        let clock = match &s.picture.step {
+                            Step::Capture(_) | Step::Restoring { .. } | Step::Sending(..) => None,
+                            Step::Review(p) => Some((p.start.remaining(SECONDS), p.can_send())),
+                            _ => return false,
+                        };
+                        if clock != last {
+                            last = clock;
+                            cx.notify()
+                        }
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn poll_picture(&mut self, w: &mut Window) -> bool {
+        let window = guard::Foreground::read(w);
+        let epoch = self.picture.epoch;
+        let hwnd = self.picture.hwnd;
+        let foreground = || w.is_window_active() && w.is_visible() && window.valid();
+        if !self.picture.open() {
+            return false;
+        }
+        if epoch != guard::generation()
+            || !guard::monitor_ready()
+            || self.page != Page::Privacy
+            || hwnd != window.handle()
+            || self.ask_close
+        {
+            self.clear_picture(w);
+            return true;
+        }
+        match &mut self.picture.step {
+            Step::Capture(worker) => {
+                let mut result = match worker.rx.try_recv() {
+                    Ok(result) => result,
+                    Err(mpsc::TryRecvError::Empty) if worker.start.remaining(21) > 0 => {
+                        return false;
+                    }
+                    Err(_) => Err("截图中断或已超时，请重试。"),
+                };
+                if worker.start.remaining(21) == 0 {
+                    result = Err(DISCARD);
+                }
+                if !trigger::restore(hwnd, epoch) {
+                    self.picture.fail("未能恢复原窗口，截图已取消。", w);
+                } else {
+                    self.picture.step = Step::Restoring {
+                        since: Start::now(),
+                        result,
+                    };
+                }
+                true
+            }
+            Step::Restoring { since, .. } => {
+                if since.remaining(15) == 0 {
+                    self.picture.fail(DISCARD, w);
+                    return true;
+                }
+                if !foreground() {
+                    return false;
+                }
+                let Step::Restoring { result, .. } = self.picture.take(w) else {
+                    return false;
+                };
+                let preview = result.and_then(|(frame, pixels)| {
+                    if !self.ready_for_picture()
+                        || self.target() != self.picture.recipient
+                        || !self.profile.current()
+                        || !window.valid()
+                        || epoch != guard::generation()
+                    {
+                        return Err(DISCARD);
+                    }
+                    Preview::new(frame, pixels).ok_or("无法预览成图，已丢弃。")
+                });
+                match preview {
+                    Ok(view) => self.picture.step = Step::Review(view),
+                    Err(reason) => self.picture.fail(reason, w),
+                }
+                true
+            }
+            Step::Review(preview) => {
+                if !foreground() || preview.start.remaining(SECONDS) == 0 {
+                    self.picture.fail(DISCARD, w);
+                    return true;
+                }
+                if preview.painted.get() == Some(Err(())) {
+                    self.picture.fail("图片显示失败，已丢弃。", w);
+                    return true;
+                }
+                if !preview.ready && preview.seen() {
+                    preview.ready = true;
+                    return true;
+                }
+                false
+            }
+            Step::Sending(transfer, start) => {
+                if let Some(feedback) = transfer.poll() {
+                    self.picture.step = Step::Done(feedback);
+                } else if !foreground() || start.remaining(23) == 0 {
+                    self.picture
+                        .fail("未能确认发送结果，服务器仍可能收到图片。", w);
+                } else {
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}

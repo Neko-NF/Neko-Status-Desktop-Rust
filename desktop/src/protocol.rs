@@ -1,11 +1,12 @@
 //! Worker-only protocol. Only the resident handles account sessions and
 //! device keys. No transport error, raw reply or credential goes to the UI.
 pub(crate) mod account;
+pub(crate) mod bound;
 mod cooldown;
 mod identity;
 mod transport;
 
-use crate::privacy::Attachment;
+use crate::privacy::{Attachment, manual::ApprovedPng};
 use identity::Identity;
 use reqwest::Url;
 use serde_json::Value;
@@ -351,6 +352,13 @@ pub enum ImageStatus {
     Unknown,
 }
 
+// Keep the two authorizations disjoint through multipart construction.
+// In particular a manual image cannot travel alongside app information.
+enum ReportContent {
+    Scheduled(Attachment),
+    Manual(ApprovedPng),
+}
+
 /// Consume one privacy-checked snapshot. A positive status acknowledgement
 /// is independent of a missing or unsuccessful image receipt.
 pub fn report(
@@ -361,13 +369,54 @@ pub fn report(
     stop: &AtomicBool,
     on_dispatch: impl FnOnce() -> bool,
 ) -> Result<ImageStatus, Error> {
+    send_report(
+        target,
+        key,
+        basic,
+        ReportContent::Scheduled(extra),
+        stop,
+        on_dispatch,
+    )
+}
+
+/// A single user-confirmed image, after validating this device. The caller
+/// must recheck the same grant at dispatch and never replay a lost reply.
+pub fn report_once(
+    target: &str,
+    key: &str,
+    basic: Basic,
+    image: ApprovedPng,
+    stop: &AtomicBool,
+    on_dispatch: impl FnOnce() -> bool,
+) -> Result<ImageStatus, Error> {
+    send_report(
+        target,
+        key,
+        basic,
+        ReportContent::Manual(image),
+        stop,
+        on_dispatch,
+    )
+}
+
+fn send_report(
+    target: &str,
+    key: &str,
+    basic: Basic,
+    extra: ReportContent,
+    stop: &AtomicBool,
+    on_dispatch: impl FnOnce() -> bool,
+) -> Result<ImageStatus, Error> {
     if !valid_key(key)
         || basic.battery.is_some_and(|level| level > 100)
         || !matches!(basic.screen, None | Some("on" | "off"))
     {
         return Err(Error::Invalid);
     }
-    let attached = extra.screen.is_some();
+    let attached = match &extra {
+        ReportContent::Scheduled(fields) => fields.screen.is_some(),
+        ReportContent::Manual(_) => true,
+    };
     let reply = Request::Report { key, basic, extra }.dispatch(target, stop, on_dispatch)?;
     // A takeover can be reported AFTER processing. The caller must treat
     // delivery as unknown and stop this binding, not mark the report rejected.

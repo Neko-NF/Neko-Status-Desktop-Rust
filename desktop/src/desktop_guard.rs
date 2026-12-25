@@ -214,11 +214,24 @@ impl Foreground {
         }
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self {
+            #[cfg(windows)]
             hwnd: 0,
+            #[cfg(windows)]
             synthetic: true,
+        }
+    }
+
+    pub(crate) fn handle(self) -> isize {
+        #[cfg(windows)]
+        {
+            self.hwnd
+        }
+        #[cfg(not(windows))]
+        {
+            0
         }
     }
 

@@ -22,6 +22,7 @@ impl AsRef<[u8]> for ApprovedPng {
     }
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn capture(
     rules: &[String],
     epoch: u64,
@@ -158,6 +159,17 @@ pub(super) fn encode(
         epoch,
         previewed: Cell::new(false),
     })
+}
+
+#[cfg(test)]
+pub(crate) fn fixture() -> Frame {
+    let mut bgra = Zeroizing::new(Vec::new());
+    for y in 0..180u32 {
+        for x in 0..320u32 {
+            bgra.extend_from_slice(&[x as u8, y as u8, ((x ^ y) * 3) as u8, 255]);
+        }
+    }
+    encode([320, 180], bgra, desktop_guard::generation(), &|| true).unwrap()
 }
 
 #[cfg(test)]

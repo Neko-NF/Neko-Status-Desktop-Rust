@@ -1,0 +1,349 @@
+//! A clear picture only lives in this foreground window. Its worker may
+//! outlive the window but has no authority to display or send anything.
+use super::*;
+use crate::{
+    desktop_guard as guard,
+    privacy::manual::{
+        self,
+        trigger::{self, Method},
+    },
+    sharing::single,
+};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::SystemTime,
+};
+use zeroize::Zeroizing;
+mod monitor;
+mod view;
+
+const UNAVAILABLE: &str = "本机设置或桌面不可用。请先检查隐私规则和锁屏状态。";
+const DISCARD: &str = "已丢弃截图，请重新截取。";
+const SECONDS: u64 = 90;
+
+#[derive(Clone, Copy)]
+struct Start {
+    at: Instant,
+    wall: SystemTime,
+}
+impl Start {
+    fn now() -> Self {
+        Self {
+            at: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+    fn remaining(self, seconds: u64) -> u64 {
+        self.wall.elapsed().map_or(0, |elapsed| {
+            seconds.saturating_sub(elapsed.max(self.at.elapsed()).as_secs())
+        })
+    }
+}
+
+type PixelsBgra = Zeroizing<Vec<u8>>;
+type Captured = Result<(manual::Frame, PixelsBgra), &'static str>;
+struct Taking {
+    cancel: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Captured>,
+    start: Start,
+}
+impl Drop for Taking {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+struct Preview {
+    start: Start,
+    frame: manual::Frame,
+    display: Arc<RenderImage>,
+    painted: Rc<Cell<Option<Result<Instant, ()>>>>,
+    ready: bool,
+    zoom: bool,
+    confirm: Option<Instant>,
+}
+
+impl Preview {
+    fn new(frame: manual::Frame, mut pixels: PixelsBgra) -> Option<Self> {
+        let (width, height) = frame.size();
+        if pixels.len() != width as usize * height as usize * 4 {
+            return None;
+        }
+        let rgba = image::RgbaImage::from_raw(width, height, std::mem::take(&mut *pixels))?;
+        let display = Arc::new(RenderImage::new([image::Frame::new(rgba)]));
+        Some(Self {
+            frame,
+            display,
+            start: Start::now(),
+            painted: Default::default(),
+            ready: false,
+            zoom: false,
+            confirm: None,
+        })
+    }
+
+    fn seen(&self) -> bool {
+        self.painted
+            .get()
+            .is_some_and(|v| v.is_ok_and(|paint| paint.elapsed() >= Duration::from_millis(850)))
+    }
+    fn can_send(&self) -> bool {
+        self.ready
+            && !self.zoom
+            && self.seen()
+            && self.start.remaining(SECONDS) > 0
+            && self
+                .confirm
+                .is_some_and(|at| at.elapsed() >= Duration::from_millis(700))
+    }
+}
+
+#[derive(Default)]
+enum Step {
+    #[default]
+    Closed,
+    Choose,
+    Capture(Taking),
+    Restoring {
+        since: Start,
+        result: Captured,
+    },
+    Review(Preview),
+    Sending(single::Transfer, Start),
+    Done(single::Feedback),
+}
+#[derive(Default)]
+pub(super) struct Panel {
+    step: Step,
+    epoch: u64,
+    hwnd: isize,
+    recipient: Option<(uuid::Uuid, String)>,
+    task: Option<Task<()>>,
+}
+
+impl Panel {
+    pub fn open(&self) -> bool {
+        !matches!(self.step, Step::Closed)
+    }
+    pub fn scroll_step(&self) -> usize {
+        match self.step {
+            Step::Closed => 0,
+            Step::Choose => 1,
+            Step::Capture(_) | Step::Restoring { .. } => 2,
+            Step::Review(_) => 3,
+            Step::Sending(..) => 4,
+            Step::Done(_) => 5,
+        }
+    }
+    fn take(&mut self, w: &mut Window) -> Step {
+        let step = std::mem::take(&mut self.step);
+        if let Step::Review(view) = &step {
+            let _ = w.drop_image(view.display.clone());
+        }
+        step
+    }
+    fn fail(&mut self, reason: &'static str, w: &mut Window) {
+        self.take(w);
+        self.step = Step::Done(single::Feedback {
+            stored: false,
+            message: reason,
+        });
+    }
+}
+
+impl Desktop {
+    pub(super) fn clear_picture(&mut self, w: &mut Window) {
+        self.picture.take(w);
+        self.picture = Panel::default();
+    }
+
+    pub(super) fn picture_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.picture.step,
+            Step::Choose | Step::Review(_) | Step::Sending(..)
+        ) {
+            self.clear_picture(w);
+            self.keys[Privacy as usize].focus(w, cx);
+            cx.notify();
+        }
+    }
+
+    fn ready_for_picture(&self) -> bool {
+        self.persist
+            && !self.rehearse
+            && !self.host.borrow().preview()
+            && self.page == Page::Privacy
+            && !self.ask_close
+            && !self.storage_unavailable()
+            && !self.save_failed
+            && !self.connect.busy()
+            && !self.connect.draft_rules()
+            && !self.profile.rules_pending()
+            && !self.host.borrow().snapshot().active
+            && guard::monitor_ready()
+    }
+
+    fn target(&self) -> Option<(uuid::Uuid, String)> {
+        self.host
+            .borrow()
+            .recipient()
+            .map(|(id, site)| (id, site.to_owned()))
+    }
+
+    fn start_picture(&mut self, method: Method, w: &Window) -> Result<(), &'static str> {
+        let window = guard::Foreground::read(w);
+        let epoch = self.picture.epoch;
+        let hwnd = window.handle();
+        if !self.ready_for_picture()
+            || !window.valid()
+            || epoch != guard::generation()
+            || !self
+                .profile
+                .prepare_grant(|| window.valid() && epoch == guard::generation())
+        {
+            return Err(UNAVAILABLE);
+        }
+        let read = self.profile.share_reader().ok_or(UNAVAILABLE)?;
+        let rules = self.profile.rules.clone();
+        self.picture.hwnd = hwnd;
+        self.picture.recipient = self.target();
+        let start = Start::now();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("capture-main-display".into())
+            .spawn(move || {
+                let current = || !stop.load(Ordering::Acquire) && start.remaining(20) > 0;
+                let unchanged = || read().is_some_and(|p| p.rules == rules && !p.rules_pending());
+                let result = if start.at.elapsed() >= Duration::from_millis(100) {
+                    Err("未能及时开始截图，请重试。")
+                } else {
+                    trigger::run(method, hwnd, &rules, epoch, current, unchanged).and_then(
+                        |frame| {
+                            if !current() {
+                                return Err(DISCARD);
+                            }
+                            let pixels = frame.preview_bgra().ok_or("无法预览成图，已丢弃。")?;
+                            Ok((frame, pixels))
+                        },
+                    )
+                };
+                let _ = tx.send(result);
+            })
+            .map_err(|_| "无法开始截图，请稍后再试。")?;
+        self.picture.step = Step::Capture(Taking { cancel, rx, start });
+        Ok(())
+    }
+
+    fn submit_picture(&mut self, w: &mut Window) -> Result<(), &'static str> {
+        let window = guard::Foreground::read(w);
+        if !self.ready_for_picture()
+            || !window.valid()
+            || window.handle() != self.picture.hwnd
+            || self.picture.epoch != guard::generation()
+            || self.target() != self.picture.recipient
+            || !self.profile.current()
+            || !window.valid()
+        {
+            return Err(DISCARD);
+        }
+        let recipient = self.picture.recipient.as_ref().ok_or(DISCARD)?.0;
+        let Step::Review(view) = self.picture.take(w) else {
+            return Err(DISCARD);
+        };
+        if !view.can_send() {
+            return Err(DISCARD);
+        }
+        let start = Start::now();
+        let request = single::Request {
+            recipient,
+            epoch: self.picture.epoch,
+            window,
+            image: view.frame.confirm().ok_or(DISCARD)?,
+            at: start.at,
+            wall: start.wall,
+        };
+        let transfer = self
+            .host
+            .borrow_mut()
+            .send_screenshot(request, &self.profile)?;
+        self.picture.step = Step::Sending(transfer, start);
+        Ok(())
+    }
+
+    pub(super) fn picture_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Privacy || self.ask_close || !w.is_visible() || !w.is_window_active()
+        {
+            return;
+        }
+        let mut focus = CancelPicture;
+        match id {
+            CancelPicture if matches!(self.picture.step, Step::Sending(..)) => {
+                self.picture
+                    .fail("已停止发送。若截图已发出，服务器仍可能保留。", w);
+            }
+            CancelPicture if self.picture.open() => {
+                self.clear_picture(w);
+                focus = Privacy;
+            }
+            OpenPicture if !self.picture.open() && self.ready_for_picture() => {
+                self.picture.epoch = guard::generation();
+                self.picture.step = Step::Choose;
+            }
+            PictureLater | PictureKey if matches!(self.picture.step, Step::Choose) => {
+                let method = if id == PictureLater {
+                    Method::Delay
+                } else {
+                    Method::Shortcut
+                };
+                if let Err(reason) = self.start_picture(method, w) {
+                    self.picture.fail(reason, w)
+                } else {
+                    self.watch_picture(w, cx)
+                }
+            }
+            ZoomPicture => {
+                let Step::Review(view) = &mut self.picture.step else {
+                    return;
+                };
+                if !view.ready || view.confirm.is_some() {
+                    return;
+                }
+                view.zoom = !view.zoom;
+                if !view.zoom {
+                    view.painted.set(None);
+                    view.ready = false;
+                } else {
+                    focus = ZoomPicture;
+                }
+            }
+            SendPicture | BackToPicture | ConfirmPicture => {
+                let Step::Review(view) = &mut self.picture.step else {
+                    return;
+                };
+                if view.zoom || !view.seen() || !view.ready || self.picture.recipient.is_none() {
+                    return;
+                }
+                match id {
+                    SendPicture if view.confirm.is_none() => view.confirm = Some(Instant::now()),
+                    BackToPicture => view.confirm = None,
+                    ConfirmPicture if view.can_send() => {
+                        if let Err(reason) = self.submit_picture(w) {
+                            self.picture.fail(reason, w)
+                        }
+                    }
+                    _ => return,
+                }
+            }
+            _ => return,
+        }
+        self.keys[focus as usize].focus(w, cx);
+        cx.notify();
+    }
+}

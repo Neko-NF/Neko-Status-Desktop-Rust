@@ -77,6 +77,9 @@ impl Form {
     pub fn editing(&self) -> bool {
         self.editor.is_some()
     }
+    pub fn draft_rules(&self) -> bool {
+        self.reviewed.is_some() || self.editor.is_some()
+    }
     pub fn can_edit_rules(&self) -> bool {
         matches!(self.stage, Step::Closed | Step::Consent { .. })
     }

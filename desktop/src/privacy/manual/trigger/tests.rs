@@ -20,17 +20,20 @@ fn frame() -> Result<Frame, &'static str> {
 fn no_live_trigger_in_tests_or_after_revocation() {
     let epoch = crate::desktop_guard::generation();
     for method in [Method::Delay, Method::Shortcut] {
-        assert_eq!(run(method, 1, &[], epoch, || false).err(), Some(CANCELLED));
         assert_eq!(
-            run(method, 1, &[], epoch.wrapping_add(1), || true).err(),
+            run(method, 1, &[], epoch, || false, || true).err(),
             Some(CANCELLED)
         );
         assert_eq!(
-            run(method, 1, &["*".into()], epoch, || true).err(),
+            run(method, 1, &[], epoch.wrapping_add(1), || true, || true).err(),
+            Some(CANCELLED)
+        );
+        assert_eq!(
+            run(method, 1, &["*".into()], epoch, || true, || true).err(),
             Some("请检查应用排除名单")
         );
         assert_eq!(
-            run(method, 1, &[], epoch, || true).err(),
+            run(method, 1, &[], epoch, || true, || true).err(),
             Some("当前无法截图")
         );
     }
@@ -158,4 +161,32 @@ fn capture_requires_the_same_live_target_through_delivery() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn independent_cancel_actual_png_encoder_midway_and_at_finish() {
+    let epoch = crate::desktop_guard::generation();
+    for stop in [1, 3, 6, 8, 9, 10, 11, 12] {
+        let calls = Cell::new(0u64);
+        let status = || {
+            let call = calls.get() + 1;
+            calls.set(call);
+            if call == stop {
+                Err(CANCELLED)
+            } else {
+                Ok((ms(call), Some(3)))
+            }
+        };
+        let result = take(3, ms(0), status, |live| {
+            encode(
+                [16, 128],
+                Zeroizing::new(vec![200; 16 * 128 * 4]),
+                epoch,
+                live,
+            )
+            .ok_or("encoding failed")
+        });
+        assert_eq!(result.err(), Some(CANCELLED));
+        assert_eq!(calls.get(), stop);
+    }
 }

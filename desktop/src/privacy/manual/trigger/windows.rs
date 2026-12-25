@@ -9,8 +9,15 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError, HWND},
-    Graphics::Gdi::*,
-    System::{SystemInformation::GetTickCount, Threading::GetCurrentThreadId},
+    Graphics::{
+        Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        Gdi::*,
+    },
+    System::{
+        StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_IO},
+        SystemInformation::GetTickCount,
+        Threading::GetCurrentThreadId,
+    },
     UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -146,17 +153,51 @@ struct Window {
     tid: u32,
 }
 
+fn receives_input(tid: u32) -> bool {
+    let mut active = 0i32;
+    // SAFETY: borrowed thread desktop. UOI_IO only reports whether this
+    // is the input desktop. No names are read and no desktop is switched.
+    unsafe {
+        let desktop = GetThreadDesktop(tid);
+        !desktop.is_null()
+            && GetUserObjectInformationW(
+                desktop,
+                UOI_IO,
+                (&raw mut active).cast(),
+                size_of::<i32>() as u32,
+                null_mut(),
+            ) != 0
+            && active != 0
+    }
+}
+
 impl Window {
     fn read(hwnd: HWND) -> Option<Self> {
         let mut pid = 0;
+        let mut cloaked = 0u32;
         // SAFETY: borrowed window and local output. Never send a synchronous
         // message to the window or read its caption.
         unsafe {
             if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || GetAncestor(hwnd, GA_ROOT) != hwnd {
                 return None;
             }
+            // Windows can leave WS_VISIBLE set on another virtual desktop.
+            // Require a positive DWM check even when our window is minimized.
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            ) != 0
+                || cloaked != 0
+            {
+                return None;
+            }
             let tid = GetWindowThreadProcessId(hwnd, &mut pid);
-            (pid != 0 && tid != 0).then_some(Self { hwnd, pid, tid })
+            if pid == 0 || tid == 0 || (pid == std::process::id() && !receives_input(tid)) {
+                return None;
+            }
+            Some(Self { hwnd, pid, tid })
         }
     }
 
@@ -174,6 +215,30 @@ impl Window {
             && self.minimized() == Ok(false)
             && unsafe { GetCurrentThreadId() != self.tid && GetForegroundWindow() == self.hwnd }
     }
+}
+
+pub(super) fn restore(hwnd: isize, epoch: u64) -> bool {
+    let current = || desktop_guard::generation() == epoch && !desktop_guard::closing();
+    if !current() || !desktop_guard::available() {
+        return false;
+    }
+    let Some(window) = Window::read(hwnd as HWND) else {
+        return false;
+    };
+    // The live GPUI view must provide its own HWND on its owning thread.
+    // SAFETY: GetCurrentThreadId returns a scalar and takes no arguments.
+    if window.pid != std::process::id() || window.tid != unsafe { GetCurrentThreadId() } {
+        return false;
+    }
+    let Ok(minimized) = window.minimized() else {
+        return false;
+    };
+    if !desktop_guard::available() || !current() {
+        return false;
+    }
+    // SAFETY: this is the original, rechecked window owned by this thread.
+    // Never activate the window or override the user's chosen foreground.
+    !minimized || unsafe { ShowWindowAsync(window.hwnd, SW_SHOWNOACTIVATE) != 0 }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,6 +290,7 @@ pub(super) fn run(
     rules: &[String],
     epoch: u64,
     current: impl Fn() -> bool,
+    rules_current: impl Fn() -> bool,
 ) -> Result<Frame, &'static str> {
     let start = Instant::now();
     let wall = SystemTime::now();
@@ -272,6 +338,13 @@ pub(super) fn run(
         Ok((elapsed()?, observed))
     };
     wait::take(selected, fired, status, |live| {
-        super::super::capture(rules, epoch, live)
+        if !rules_current() || !live() {
+            return Err("设置已变化，未能截图");
+        }
+        let frame = super::super::capture(rules, epoch, live)?;
+        if !rules_current() || !live() {
+            return Err("设置已变化，已丢弃截图");
+        }
+        Ok(frame)
     })
 }

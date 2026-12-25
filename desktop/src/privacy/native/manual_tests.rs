@@ -182,3 +182,37 @@ fn invalid_or_revoked_operations_do_not_start_or_continue() {
         assert_eq!(s.seen(Copy), usize::from(stop == Some(Copy)));
     }
 }
+
+#[test]
+fn independent_primary_all_edges_unicode_sensitive_application() {
+    fn run(bounds: fn(&Fixture) -> Result<screen_guard::Layout, ScreenBlock>, blocked: bool) {
+        let s = Fixture {
+            layout: bounds,
+            ..Default::default()
+        };
+        let f = capture(&s, &["ς.EXE".into()]);
+        assert_eq!(f.is_err(), blocked);
+        if blocked {
+            assert_eq!(f.err(), Some("主屏有已排除的应用"));
+        }
+        assert_eq!(s.seen(Copy), usize::from(!blocked));
+        assert_eq!((s.seen(Length), s.seen(Step::Text)), (0, 0));
+    }
+    for (layout, blocked) in [
+        (
+            (|s| Ok(background(s, [-12, 0, 0, 12]))) as fn(&Fixture) -> _,
+            false,
+        ),
+        (|s| Ok(background(s, [-12, 0, 1, 12])), true),
+        (|s| Ok(background(s, [1920, 0, 2120, 1])), false),
+        (|s| Ok(background(s, [1919, 0, 2120, 1])), true),
+        (|s| Ok(background(s, [0, -12, 12, 0])), false),
+        (|s| Ok(background(s, [0, -12, 12, 1])), true),
+        (|s| Ok(background(s, [1919, 1080, 1920, 1110])), false),
+        (|s| Ok(background(s, [1919, 1079, 1920, 1110])), true),
+        (|s| Ok(background(s, [1919, 1079, 2010, 1110])), true),
+        (|s| Ok(background(s, [-100, -100, 1, 1])), true),
+    ] {
+        run(layout, blocked);
+    }
+}

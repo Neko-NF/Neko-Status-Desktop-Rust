@@ -6,6 +6,7 @@ fn synthetic() -> Grant {
         id: uuid::Uuid::new_v4(),
         scope: Scope::default(),
         screen_timer: None,
+        single: None,
         origin: "http://127.0.0.1".into(),
         key: Zeroizing::new("fixture-key".into()),
         vault: Arc::new(Mutex::new(Vault::fixture())),
@@ -133,6 +134,59 @@ fn either_clock_expiring_or_a_backwards_jump_prevents_dispatch() {
         assert_eq!(state.snapshot().status, "授权已到期");
         assert_eq!(state.snapshot().receipt, "尚无发送记录");
     }
+}
+
+#[test]
+fn clear_image_grant_is_one_shot_and_obeys_the_same_service_limits() {
+    let one = || {
+        Arc::new(Grant {
+            single: Some(guard::Foreground::fixture()),
+            limit: Some(Duration::from_secs(22)),
+            scope: Scope {
+                screen: true,
+                ..Scope::default()
+            },
+            ..synthetic()
+        })
+    };
+    let mut state = Ledger::default();
+    let grant = one();
+    let id = grant.id;
+    assert!(state.begin(grant.clone()));
+    assert!(!state.begin(Arc::new(synthetic())));
+    assert!(state.snapshot().detail.contains("清晰截图"));
+    assert!(state.narrow(id, Withdrawal::Screen).is_none());
+    assert!(!state.retry(id));
+    assert!(
+        ExitWait::begin(
+            grant.clone(),
+            true,
+            Arc::new(AtomicBool::new(false)),
+            Instant::now()
+        )
+        .is_none()
+    );
+    state.dispatch(Inclusion {
+        screen: true,
+        clear: true,
+        ..Default::default()
+    });
+    assert!(state.snapshot().detail.contains("仅发送这一次"));
+    state.finish(Ok(ImageStatus::Stored));
+    state.halt(Stage::Single("已结束"));
+    assert!(!state.active());
+    assert!(grant.stop.load(Ordering::Acquire));
+    assert!(state.snapshot().delivery.contains("清晰截图（仅一次）"));
+    assert_eq!(state.snapshot().history.len(), 1);
+
+    assert!(state.begin(one()));
+    state.finish(Err(Error::Limited(90)));
+    state.halt(Stage::Single("已结束"));
+    assert!(!state.begin(one()));
+    state.clear();
+    assert!(!state.begin(one()));
+    assert!(state.begin(Arc::new(synthetic())));
+    assert_eq!(state.snapshot().status, "服务限流");
 }
 
 #[test]

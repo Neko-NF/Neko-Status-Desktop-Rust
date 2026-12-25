@@ -31,7 +31,7 @@ fn block(why: ScreenBlock) -> Failure {
 }
 
 impl Layout {
-    fn primary(mut self, focus: Focus, purpose: Purpose,after_copy:bool) -> Attempt<Self> {
+    fn primary(mut self, focus: Focus, purpose: Purpose, after_copy: bool) -> Attempt<Self> {
         let [width, height] = self.size;
         self.windows.retain(|&(_, [left, top, right, bottom])| {
             left < width && top < height && right > 0 && bottom > 0
@@ -115,7 +115,7 @@ pub(super) fn capture<T>(
     let inspect = |after_copy| {
         let observed = source.layout(focus, current);
         stable()?;
-        observed.map_err(block)?.primary(focus, purpose,after_copy)
+        observed.map_err(block)?.primary(focus, purpose, after_copy)
     };
     let before = Cell::new(None);
     let matched = Cell::new(None);
@@ -126,7 +126,7 @@ pub(super) fn capture<T>(
         {
             return Ok(size);
         }
-        let previous=before.take();
+        let previous = before.take();
         let layout = inspect(previous.is_some())?;
         let size = layout.size;
         if let Some((expected, owners)) = previous {

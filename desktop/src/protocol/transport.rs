@@ -1,7 +1,7 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
 use super::{
-    Attachment, Basic, Error, Identity, ImageStatus, account::Operation, active,
+    Attachment, Basic, Error, Identity, ImageStatus, ReportContent, account::Operation, active,
     identity::instance, origin,
 };
 use bytes::Bytes;
@@ -87,7 +87,7 @@ pub(super) enum Request<'a> {
     Report {
         key: &'a str,
         basic: Basic,
-        extra: Attachment,
+        extra: ReportContent,
     },
     Exit {
         key: &'a str,
@@ -119,7 +119,7 @@ fn post<const N: usize>(
         .body(Bytes::from_owner(body)))
 }
 
-fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error> {
+fn report_form(key: &str, basic: Basic, extra: ReportContent) -> Result<Form, Error> {
     // Borrow the credentials and authorized app fields directly. No intermediate Value tree
     // or raw pixel/path input, and the two body buffers keep their wiping owners.
     #[derive(Serialize)]
@@ -141,7 +141,14 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
         screen_status: Option<&'a str>,
     }
 
-    let (app_name, package_name) = extra.app_fields();
+    let (fields, png) = match extra {
+        ReportContent::Scheduled(mut fields) => {
+            let image = fields.screen.take().map(Bytes::from_owner);
+            (fields, image)
+        }
+        ReportContent::Manual(image) => (Attachment::default(), Some(Bytes::from_owner(image))),
+    };
+    let (app_name, package_name) = fields.app_fields();
     // V2 resolves the key from data. Never echo the validation fingerprint:
     // a concurrent binding change could otherwise trigger a destructive rebind.
     let data = Data {
@@ -161,8 +168,8 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
     let mut json = Zeroizing::new(Vec::with_capacity(8 * 1024));
     serde_json::to_writer(&mut *json, &data).map_err(|_| Error::Invalid)?;
     let mut form = Form::new().part("data", Part::stream(Bytes::from_owner(json)));
-    if let Some(image) = extra.screen {
-        let png = Part::stream(Bytes::from_owner(image))
+    if let Some(image) = png {
+        let png = Part::stream(image)
             .file_name("screenshot.png")
             .mime_str("image/png")
             .map_err(|_| Error::Invalid)?;
@@ -509,7 +516,8 @@ async fn read(
     } else {
         MAX_REPLY
     };
-    let reply = read_json(response, limit).await?;
+    let mut reply = read_json(response, limit).await?;
+    reply.http_status = Some(status);
     // This route has no machine-readable name conflict code. Only its
     // specific negative envelope establishes an existing account.
     if duplicate
@@ -546,6 +554,8 @@ impl Drop for User {
 }
 
 pub(super) struct Reply {
+    // Only the transport assigns this. A JSON field is not an HTTP status.
+    pub(super) http_status: Option<u16>,
     pub(super) user: Option<User>,
     pub(super) refusal: Option<super::account::Refusal>,
     fields: Value,
@@ -655,6 +665,7 @@ impl<'de> Deserialize<'de> for Reply {
 
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Reply, A::Error> {
                 let mut reply = Reply {
+                    http_status: None,
                     fields: Value::Object(Map::new()),
                     image: ImageStatus::Unknown,
                     ready: false,

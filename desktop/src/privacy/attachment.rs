@@ -89,6 +89,7 @@ pub struct Inclusion {
     pub app_reason: Option<&'static str>,
     pub screen_reason: Option<&'static str>,
     pub waiting_for_hide: bool,
+    pub clear: bool,
 }
 
 #[cfg(test)]
@@ -127,6 +128,7 @@ pub(super) fn from_observation(result: super::native::Collection) -> (Attachment
             Err(_) => AppMode::Off,
         },
         screen: result.screen.is_ok(),
+        clear: false,
         waiting_for_hide: matches!(
             &result.screen,
             Err(Omitted::Screen(super::native::ScreenBlock::OwnWindow))

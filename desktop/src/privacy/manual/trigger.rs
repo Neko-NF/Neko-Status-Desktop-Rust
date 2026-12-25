@@ -24,6 +24,7 @@ pub(crate) fn run(
     rules: &[String],
     epoch: u64,
     current: impl Fn() -> bool,
+    rules_current: impl Fn() -> bool,
 ) -> Result<Frame, &'static str> {
     let live = || current() && epoch == desktop_guard::generation();
     if matches!(hwnd, 0 | -1) || !live() {
@@ -37,10 +38,30 @@ pub(crate) fn run(
         && !std::env::args_os().any(|arg| arg == "--demo" || arg == "--pair-lab")
         && desktop_guard::monitor_ready()
     {
-        return windows::run(method, hwnd, rules, epoch, || {
-            live() && !desktop_guard::closing()
-        });
+        return windows::run(
+            method,
+            hwnd,
+            rules,
+            epoch,
+            || live() && !desktop_guard::closing(),
+            rules_current,
+        );
     }
-    let _ = method;
+    let _ = (method, rules_current);
     Err("当前无法截图")
+}
+
+/// Called by the UI thread for its original, still-owned window. A true
+/// result only means no restoration is needed or a request was posted.
+/// Recheck actual presentation and foreground before displaying any pixels.
+pub(crate) fn restore(hwnd: isize, epoch: u64) -> bool {
+    if matches!(hwnd, 0 | -1) || desktop_guard::generation() != epoch {
+        return false;
+    }
+    #[cfg(all(windows, not(test)))]
+    {
+        windows::restore(hwnd, epoch)
+    }
+    #[cfg(any(not(windows), test))]
+    false
 }

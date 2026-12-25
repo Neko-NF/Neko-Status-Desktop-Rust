@@ -12,6 +12,7 @@ pub(super) enum Stage {
     Checking,
     Sending,
     Confirmed,
+    Single(&'static str),
     Reduced,
     Waiting(&'static str),
     Limited,
@@ -73,7 +74,7 @@ impl Ledger {
         self.grant.as_ref().is_some_and(|g| Arc::ptr_eq(g, grant)) && self.active()
     }
 
-    fn start_issue(&self) -> Option<&'static str> {
+    pub(super) fn start_issue(&self) -> Option<&'static str> {
         match self.stage {
             Stage::Denied => Some("设备验证未通过。请核对绑定，移除本机配对后重新连接。"),
             Stage::Storage => Some("本机凭据有变化。请退出并重开程序，核对设备后再上报。"),
@@ -81,8 +82,17 @@ impl Ledger {
         }
     }
 
+    pub(super) fn cooldown(&self, origin: &str) -> bool {
+        self.limits
+            .iter()
+            .any(|(site, until)| site == origin && *until > Instant::now())
+    }
+
     pub(super) fn begin(&mut self, grant: Arc<Grant>) -> bool {
-        if self.active() || self.start_issue().is_some() {
+        if self.active()
+            || self.start_issue().is_some()
+            || (grant.single.is_some() && self.cooldown(&grant.origin))
+        {
             return false;
         }
         self.prior = self.last_ack.is_some();
@@ -153,7 +163,11 @@ impl Ledger {
         if !self.active() || !matches!(self.stage, Stage::Waiting(_)) {
             return false;
         }
-        let Some(grant) = self.grant.as_ref().filter(|g| g.id == id) else {
+        let Some(grant) = self
+            .grant
+            .as_ref()
+            .filter(|g| g.id == id && g.single.is_none())
+        else {
             return false;
         };
         self.next = None;
@@ -173,7 +187,7 @@ impl Ledger {
             return None;
         }
         let old = self.grant.as_ref()?;
-        if old.id != id {
+        if old.id != id || old.single.is_some() {
             return None;
         }
         let scope = old.scope.without(remove);
@@ -185,6 +199,7 @@ impl Ledger {
             // A narrowed grant shares the original timer, including any
             // ongoing capture. Removing screenshots severs that link.
             screen_timer: old.screen_timer.clone().filter(|_| scope.screen),
+            single: None,
             id,
             origin: old.origin.clone(),
             key: old.key.clone(),
@@ -327,11 +342,18 @@ impl Ledger {
                 }
             }
         };
+        let once = self
+            .grant
+            .as_ref()
+            .is_some_and(|grant| grant.single.is_some());
         let (status, detail) = match self.stage {
+            Stage::Checking if once => ("正在验证", "清晰截图尚未发出".into()),
+            Stage::Sending if once => ("等待确认", "清晰截图 · 仅发送这一次".into()),
             Stage::Idle => ("未授权", "仅本机".into()),
             Stage::Checking => ("正在验证", format!("本次状态未发出 · {period}")),
             Stage::Sending => ("等待确认", format!("已交给网络 · {period}")),
             Stage::Reduced => ("范围已缩小", format!("下次按新范围发送 · {period}")),
+            Stage::Single(detail) => ("单次发送已结束", detail.into()),
             Stage::Confirmed => ("状态已确认", format!("每 {interval} 秒 · {period}")),
             Stage::Waiting(reason) => (
                 reason,
@@ -453,7 +475,11 @@ impl Receipt {
             AppMode::WithTitle => fields.push("标题和程序名"),
         }
         if self.included.screen {
-            fields.push("截图");
+            fields.push(if self.included.clear {
+                "清晰截图（仅一次）"
+            } else {
+                "截图"
+            });
         }
         let mut details = fields.join("、");
         match (self.included.app_reason, self.included.screen_reason) {
