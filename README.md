@@ -6,7 +6,7 @@
 
 ## 试用新的横向主窗口
 
-同一轮 Windows CI 的 `neko-desktop-dev-<完整 SHA>` 是独立的 [GPUI Kit 开发包](desktop/README.md)。解压后运行 `neko-desktop.exe`。在设置中切换明暗、七种强调色或自定义 HEX，对比分栏、侧边栏与工作台。用 `--demo` 看合成趋势，`--pair-lab` 仅在本机演练配对。此程序未接管托盘，关闭即退出。参阅[设计系统](docs/DESIGN-SYSTEM.md)和[窗口技术决策](docs/NATIVE.md)。
+同一轮 Windows CI 的 `neko-desktop-dev-<完整 SHA>` 是独立的 [GPUI Kit 开发包](desktop/README.md)。解压后运行 `neko-desktop.exe`。在设置中切换明暗、七种强调色或自定义 HEX，对比分栏、侧边栏与工作台。用 `--demo` 看合成趋势，`--pair-lab` 仅在本机演练配对。普通 Windows 模式内置常驻托盘。点 × 释放主窗，单击托盘或再次运行唤回。Ctrl+Q 完全退出。图标不可用时 × 直接退出。下文的 Win32 版本作为独立回退，建议一次只运行一个版本。参阅[设计系统](docs/DESIGN-SYSTEM.md)和[窗口技术决策](docs/NATIVE.md)。
 
 ## 试用离线托盘
 

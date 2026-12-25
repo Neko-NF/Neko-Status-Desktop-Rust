@@ -209,6 +209,10 @@ impl Desktop {
         .child(text(
             if self.save_failed {
                 "无法保存外观，当前选择仅本次有效。"
+            } else if self.tray && self.persist {
+                "外观自动保存在本机。关闭窗口或按 Ctrl+W 收起至托盘，Ctrl+Q 退出。"
+            } else if self.tray {
+                "演示期间不保存外观。关闭窗口或按 Ctrl+W 收起至托盘，Ctrl+Q 退出。"
             } else if !self.persist {
                 "演示期间不保存外观。Ctrl+W 最小化，关闭窗口即退出。"
             } else {

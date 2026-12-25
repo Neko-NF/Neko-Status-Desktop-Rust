@@ -3978,9 +3978,11 @@ dependencies = [
 
 [[package]]
 name = "neko-desktop"
-version = "0.2.0-dev.1"
+version = "0.2.0-dev.2"
 dependencies = [
+ "async-channel",
  "gpui-kit",
+ "raw-window-handle",
  "serde_json",
  "uuid",
  "windows 0.62.2",

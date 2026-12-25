@@ -1,0 +1,134 @@
+//! Bridge between the Windows host and the single GPUI application.
+//! Only weak references cross a close. No hidden view retains the graph or inputs.
+use super::{Desktop, History, flag, open_desktop, resident::*, startup_failure, system_accent};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, QuitMode, WeakEntity};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
+
+type View = (AnyWindowHandle, WeakEntity<Desktop>);
+
+pub fn host_error() {
+    // SAFETY: static, nul-terminated UTF-16 strings and no owner.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            w!("无法连接 Neko 的本机采样进程。请检查已有实例，稍后重试。"),
+            w!("Neko Desktop"),
+            MB_ICONERROR,
+        );
+    }
+}
+
+fn raise(handle: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
+    let result = handle.update(cx, |_, window, _| {
+        let RawWindowHandle::Win32(win) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+        else {
+            return None;
+        };
+        Some(win.hwnd.get())
+    });
+    let Ok(hwnd) = result else { return false };
+    if let Some(raw) = hwnd {
+        // SAFETY: fresh GPUI window on this thread, no intervening yield. Finish the
+        // GPUI borrow before USER32 dispatches activation. Respect foreground locks.
+        unsafe {
+            let hwnd = raw as _;
+            if IsIconic(hwnd) != 0 {
+                ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+    true
+}
+
+pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
+    gpui_kit::init(cx);
+    let mut guard = Some(guard);
+    cx.on_app_quit(move |_| {
+        drop(guard.take());
+        async {}
+    })
+    .detach();
+
+    // Serial consumption also serializes asynchronous window creation. A burst
+    // of launches or clicks can only raise the same window.
+    cx.spawn(async move |cx| {
+        let demo = flag("--demo");
+        let mut view: Option<View> = None;
+        let mut history = History::default();
+        let mut tray = false;
+        while let Ok(event) = events.recv().await {
+            if view.as_ref().is_some_and(|(handle, weak)| {
+                weak.upgrade().is_none() || !cx.update(|cx| cx.windows().contains(handle))
+            }) {
+                view = None;
+            }
+            match event {
+                Event::Exit => break,
+                Event::Open => {
+                    if let Some((window, _)) = &view
+                        && raise(*window, cx)
+                    {
+                        continue;
+                    }
+                }
+                Event::Tray(available) => {
+                    tray = available;
+                    cx.update(|cx| {
+                        cx.set_quit_mode(if tray {
+                            QuitMode::Explicit
+                        } else {
+                            QuitMode::LastWindowClosed
+                        })
+                    });
+                    if let Some((_, weak)) = &view
+                        && let Some(v) = weak.upgrade()
+                    {
+                        v.update(cx, |v, cx| {
+                            v.tray = tray;
+                            cx.notify();
+                        });
+                        continue;
+                    }
+                    // First registration opens the main view. A subsequent
+                    // registration failure must never leave an invisible host.
+                }
+                Event::Sample(latest) => {
+                    history = latest;
+                    if let Some((window, weak)) = &view
+                        && let Some(v) = weak.upgrade()
+                    {
+                        let _ = window.update(cx, |_, w, cx| {
+                            v.update(cx, |s, cx| {
+                                s.history = history.clone();
+                                if w.is_visible() {
+                                    cx.set_reduce_motion(
+                                        s.prefs.still || system_accent::reduce_motion(),
+                                    );
+                                    if s.prefs.accent == super::Accent::System
+                                        && s.scheme.ink(super::Accent::System) != s.ink
+                                    {
+                                        s.refresh_theme(w, cx, false);
+                                    }
+                                    cx.notify();
+                                }
+                            })
+                        });
+                    }
+                    continue;
+                }
+            }
+            let open = cx.update(|cx| open_desktop(cx, demo, history.clone(), tray));
+            match open.await {
+                Ok((handle, entity)) => view = Some((handle, entity.downgrade())),
+                Err(_) => {
+                    cx.update(startup_failure);
+                    return;
+                }
+            }
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}

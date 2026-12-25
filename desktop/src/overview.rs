@@ -10,10 +10,9 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
-        let compact = width < 560. && !split;
+        let compact = !split && (width < 560. || height < 150.);
         let show_art = self.scheme != Scheme::Contrast
-            && (split && height >= width * 0.45 + 346.
-                || !split && width >= 600. && height >= 120.);
+            && (split && height >= width * 0.45 + 346. || !split && width >= 640. && !compact);
         let mut hero = col()
             .relative()
             .bg(rgb(p.banner))
@@ -92,6 +91,15 @@ impl Desktop {
                 .child(text(k, 14., p.quiet))
                 .child(bold(v, 14., p.text))
         };
+        // Budget for the status, live range summary and art independently.
+        // Keep text clear of the image, including at intermediate snap sizes.
+        let room = height - if show_art { (width - 2.) * 0.45 } else { 0. };
+        let summary_fits = split && room >= 444.;
+        let spacing = if summary_fits {
+            ((room - 314.) / 10.).clamp(13., 22.)
+        } else {
+            ((room - 238.) / 6.).clamp(16., 24.)
+        };
         let bar = if compact {
             row().justify_between()
         } else {
@@ -103,7 +111,7 @@ impl Desktop {
         .when(split, |e| {
             e.justify_start()
                 .pt(px(28.))
-                .gap(px(18.))
+                .gap(px(spacing))
                 .child(div().h(px(1.)).bg(rgb(p.line)))
                 .child(extra("设备配对", self.pairing_text()))
                 .child(extra("允许分享", "无"))
@@ -114,7 +122,7 @@ impl Desktop {
                 .when(!compact, |e| e.mt(px(if split { 6. } else { 12. })))
                 .child(main.a11y_disabled(false)),
         );
-        let bar = bar.when(split && height >= 766., |bar| {
+        let bar = bar.when(summary_fits, |bar| {
             // Summarise the same observations as the plot. Gaps are not zeroes.
             let now = self.now();
             let summary = |metric: Metric, name: &'static str| {
@@ -153,11 +161,11 @@ impl Desktop {
         hero.child(bar)
     }
 
-    fn metrics(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
+    fn metrics(&self, width: f32, height: f32, window: &Window, cx: &Context<Self>) -> Div {
         let now = self.now();
         let p = self.ink;
         let dense = width < 580.;
-        let short = height < 300.;
+        let short = height < 380.;
         let current = self.history.current(now);
         let value = |m| {
             current.and_then(|s| s.value(m)).map_or_else(
@@ -205,8 +213,48 @@ impl Desktop {
                 .unwrap_or_default()
                 .to_string()
         });
+        let pad = if dense { 12. } else { 24. };
+        let size = if dense {
+            17.
+        } else if short {
+            23.
+        } else {
+            28.
+        };
+        let measure = |label: &str, size: f32, weight: FontWeight| {
+            let style = TextStyle {
+                font_family: UI_FONT.into(),
+                font_weight: weight,
+                ..window.text_style()
+            };
+            window
+                .text_system()
+                .shape_line(
+                    label.to_owned().into(),
+                    px(size),
+                    &[style.to_run(label.len())],
+                    None,
+                )
+                .width
+                .as_f32()
+        };
+        let lane = (width - 2. * pad - 2.) / 3.;
         let reading =
             |glyph: Icon, label: &'static str, tint: u32, value: String, info: Option<String>| {
+                // Reserve the full percentage so sampling near 100% cannot
+                // make the capacity blink. Narrow lanes retain the percentage.
+                let info = info.filter(|detail| {
+                    let digits = if matches!(glyph, Icon::Memory) {
+                        "100.0%"
+                    } else {
+                        &value
+                    };
+                    !dense
+                        && measure(digits, size, FontWeight::SEMIBOLD)
+                            + 18.
+                            + measure(detail, 13., FontWeight::NORMAL)
+                            <= lane
+                });
                 col()
                     .flex_1()
                     .gap(px(4.))
@@ -220,23 +268,10 @@ impl Desktop {
                         row()
                             .items_baseline()
                             .gap(px(10.))
-                            .child(bold(
-                                value,
-                                if dense {
-                                    17.
-                                } else if short {
-                                    23.
-                                } else {
-                                    28.
-                                },
-                                tint,
-                            ))
-                            .when_some(info.filter(|_| width >= 740.), |e, v| {
-                                e.child(text(v, 13., p.quiet))
-                            }),
+                            .child(bold(value, size, tint))
+                            .when_some(info, |e, v| e.child(text(v, 13., p.quiet))),
                     )
             };
-        let pad = if dense { 12. } else { 24. };
         let vertical = if short { 10. } else { 20. };
         let readings = row()
             .w_full()
@@ -283,7 +318,7 @@ impl Desktop {
                 },
                 p.text,
                 level,
-                plugged,
+                plugged.filter(|_| width >= 740.),
             ));
         let time = current.map_or_else(|| "读数已过期".into(), |s| format!("采样于 {}", s.clock));
         let legend = |name: &'static str, color: u32, round: bool| {
@@ -362,7 +397,13 @@ impl Desktop {
             )
     }
 
-    pub(super) fn overview(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn overview(
+        &self,
+        width: f32,
+        height: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let inline_demo = width < 580. && self.fixed.is_some();
         let pad = if width < 580. || height < 420. {
             10.
@@ -379,8 +420,9 @@ impl Desktop {
         let narrow = width < 560.;
         let hero_h = if narrow {
             76.
-        } else if height < 420. {
-            126.
+        } else if height < 510. || width < 640. || self.scheme == Scheme::Contrast {
+            // Protect the graph when snapped to half a laptop screen.
+            86.
         } else {
             (height * 0.30)
                 .clamp(154., 216.)
@@ -399,7 +441,7 @@ impl Desktop {
             (height - h - gap).max(if narrow { 204. } else { 275. })
         };
         let hero = self.hero(hero_w, h, split, inline_demo, cx);
-        let metrics = self.metrics(chart_w, chart_h, cx);
+        let metrics = self.metrics(chart_w, chart_h, window, cx);
         let content = if split {
             row().child(metrics).child(hero)
         } else {
