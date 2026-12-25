@@ -880,7 +880,7 @@ impl Desktop {
         match self.page {
             Page::Settings => {
                 let viewport = w.viewport_size();
-                let layouts = viewport.width.as_f32() >= 950. && viewport.height.as_f32() >= 544.;
+                let layouts = viewport.width.as_f32() >= 950. && viewport.height.as_f32() >= 600.;
                 return self.settings(body, narrow, area >= 916., layouts, cx);
             }
             Page::Notices => {
