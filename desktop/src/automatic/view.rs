@@ -170,7 +170,11 @@ impl Desktop {
                 let flag = pending.visible.clone();
                 flag.set(None);
                 let left = pending.left;
-                let label = format!("{left} 秒后开始上报");
+                let label = if pending.preflight.is_some() {
+                    "正在核对启动上报授权".to_owned()
+                } else {
+                    format!("{left} 秒后开始上报")
+                };
                 let visible = canvas(
                     |_, _, _| (),
                     move |bounds, _, w, _| {

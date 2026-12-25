@@ -27,7 +27,10 @@ impl Desktop {
                             cx.notify()
                         }
                         let clock = match &s.picture.step {
-                            Step::Capture(_) | Step::Restoring { .. } | Step::Sending(..) => None,
+                            Step::Capture(_)
+                            | Step::Restoring { .. }
+                            | Step::Checking(..)
+                            | Step::Sending(..) => None,
                             Step::Review(p) => Some((p.start.remaining(SECONDS), p.can_send())),
                             _ => return false,
                         };
@@ -135,6 +138,30 @@ impl Desktop {
                 };
                 preview.visibility.set(next);
                 state != next && !matches!(next, Visibility::Timing { .. })
+            }
+            Step::Checking(check, ..) => {
+                if !foreground() || !guard::screen_on() {
+                    self.picture.fail(DISCARD, w);
+                    return true;
+                }
+                let Some(result) = check.poll(&mut self.host.borrow_mut()) else {
+                    return false;
+                };
+                let Step::Checking(_, request, start) = self.picture.take(w) else {
+                    return false;
+                };
+                match result.and_then(|verified| {
+                    if !self.ready_for_picture() || self.target() != self.picture.recipient {
+                        return Err(DISCARD);
+                    }
+                    self.host
+                        .borrow_mut()
+                        .send_screenshot(*request, &self.profile, verified)
+                }) {
+                    Ok(transfer) => self.picture.step = Step::Sending(transfer, start),
+                    Err(reason) => self.picture.fail(reason, w),
+                }
+                true
             }
             Step::Sending(transfer, start) => {
                 if let Some(feedback) = transfer.poll() {

@@ -38,6 +38,7 @@ struct Pending {
     plan: Plan,
     visible: Rc<Cell<Option<guard::PaintedArea>>>,
     counter: Option<Countdown>,
+    preflight: Option<device::preflight::Preflight>,
     left: u32,
 }
 
@@ -104,7 +105,11 @@ impl Desktop {
 
     fn read_status(&mut self, warn_scope: bool, cx: &mut Context<Self>) {
         self.automatic.note = None;
-        if !self.persist || self.rehearse || self.host.borrow().preview() {
+        if !self.persist
+            || self.rehearse
+            || self.host.borrow().preview()
+            || self.host.borrow().state() == State::Removing
+        {
             self.automatic.stored = Stored::Off;
             return;
         }
@@ -206,6 +211,7 @@ impl Desktop {
             plan: *plan,
             visible: Default::default(),
             counter: None,
+            preflight: None,
             left: 15,
         });
         self.keys[CancelStartup as usize].focus(w, cx);

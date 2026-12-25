@@ -99,6 +99,10 @@ impl Desktop {
                 ))
                 .child(controls().child(cancel("取消截图"))),
             Step::Review(view) => self.review_picture(panel, view, w, cx),
+            Step::Checking(..) => panel
+                .child(self.picture_title("正在核对本机凭据"))
+                .child(note("截图尚未发出。"))
+                .child(controls().child(cancel("停止发送"))),
             Step::Sending(..) => {
                 let report = self.host.borrow().snapshot();
                 panel

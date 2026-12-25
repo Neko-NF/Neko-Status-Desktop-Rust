@@ -18,6 +18,8 @@ use std::{
 use zeroize::Zeroizing;
 
 pub(crate) mod automatic;
+pub(crate) mod preflight;
+mod removal;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -33,6 +35,7 @@ struct Identity {
 pub enum State {
     Local,
     Locked,
+    Removing,
     RemovalFailed,
     Paired { remembered: bool },
 }
@@ -196,9 +199,12 @@ impl Device {
         &mut self,
         request: crate::sharing::single::Request,
         profile: &crate::preferences::Profile,
+        verified: preflight::Verified,
     ) -> Result<crate::sharing::single::Transfer, &'static str> {
         const CHANGED: &str = "设备配对已变化。请核对后重新截图。";
-        if request.epoch != guard::generation() || !self.recheck() {
+        // The transfer worker checks the credential, desktop and foreground
+        // both before validation and immediately before the only dispatch.
+        if !verified.consume(self, request.epoch) || !matches!(self.state, State::Paired { .. }) {
             return Err(CHANGED);
         }
         let id = self
@@ -217,8 +223,8 @@ impl Device {
         })
     }
 
-    pub fn recheck(&mut self) -> bool {
-        if matches!(self.state, State::Locked | State::RemovalFailed) {
+    fn recheck(&mut self) -> bool {
+        if !matches!(self.state, State::Local | State::Paired { .. }) {
             return false;
         }
         let Some(vault) = &self.vault else {
@@ -232,23 +238,31 @@ impl Device {
             Err(std::sync::TryLockError::Poisoned(_)) => false,
         };
         if !current {
-            self.sharing.pause();
-            self.identity = None;
-            self.state = State::Locked;
-            return false;
+            self.lock_pairing();
         }
-        true
+        current
     }
 
-    pub fn begin(
+    fn lock_pairing(&mut self) {
+        self.sharing.pause();
+        self.identity = None;
+        self.state = State::Locked;
+    }
+
+    fn valid_check(&self, checked: Option<preflight::Verified>, epoch: u64) -> bool {
+        self.preview() || checked.is_some_and(|v| v.consume(self, epoch))
+    }
+
+    pub fn begin_checked(
         &mut self,
         site: &str,
         credentials: Credentials,
         remember: bool,
         epoch: u64,
         window: guard::Foreground,
+        checked: Option<preflight::Verified>,
     ) -> Result<Attempt, Failure> {
-        if self.state != State::Local || !self.recheck() {
+        if self.state != State::Local || !self.valid_check(checked, epoch) {
             return Err(Failure::Changed);
         }
         let preview = self.preview();
@@ -293,7 +307,12 @@ impl Device {
         })
     }
 
-    pub fn accept(&mut self, mut op: Attempt, active: impl Fn() -> bool) -> Result<(), Failure> {
+    pub fn accept_checked(
+        &mut self,
+        mut op: Attempt,
+        active: impl Fn() -> bool,
+        checked: Option<preflight::Verified>,
+    ) -> Result<(), Failure> {
         let candidate = op.candidate.take().ok_or(Failure::Interrupted)?;
         let valid = || {
             candidate.current()
@@ -301,10 +320,10 @@ impl Device {
                 && !op.stop.load(Ordering::Acquire)
                 && active()
         };
-        if self.state != State::Local || !self.recheck() {
+        if self.state != State::Local {
             return Err(Failure::Changed);
         }
-        if !valid() {
+        if !self.valid_check(checked, op.epoch) || !valid() {
             return Err(Failure::Interrupted);
         }
         if let Some(vault) = &mut self.vault
@@ -359,6 +378,7 @@ impl Device {
         &mut self,
         consent: crate::sharing::Consent,
         profile: &crate::preferences::Profile,
+        checked: Option<preflight::Verified>,
     ) -> bool {
         let crate::sharing::Consent {
             epoch,
@@ -367,10 +387,15 @@ impl Device {
             screen_interval,
             ..
         } = consent;
-        if !consent.valid_timing()
+        let confirmed = match &consent.startup {
+            Some((ticket, _)) => self.state == (State::Paired { remembered: true })
+                && checked.is_some_and(|v| v.consume_startup(self, epoch, ticket)),
+            None => self.valid_check(checked, epoch),
+        };
+        if !confirmed
+            || !consent.valid_timing()
             || self.snapshot().active
-            || (consent.startup.is_some() && self.state != (State::Paired { remembered: true }))
-            || !self.recheck()
+            || !matches!(self.state, State::Paired { .. })
             || epoch != guard::generation()
             || !matches!(minutes, 0 | 15 | 30 | 60)
         {
@@ -536,12 +561,17 @@ impl Device {
         self.sharing.exit(tray);
     }
 
-    pub fn forget(&mut self) {
+    fn clear_identity(&mut self) {
         self.pause();
         self.sharing.clear();
         self.rehearsal = None;
-        // Never depend on a working credential manager to stop using the key.
+        self.cold_start = None;
         self.identity = None;
+    }
+
+    // Roll back a failed write before releasing the candidate.
+    fn forget(&mut self) {
+        self.clear_identity();
         self.state = if let Some(vault) = &mut self.vault
             && !vault.try_lock().is_ok_and(|mut v| v.forget().is_ok())
         {
@@ -549,6 +579,48 @@ impl Device {
         } else {
             State::Local
         };
+    }
+}
+
+#[cfg(test)]
+impl Device {
+    fn checked_now(&mut self) -> Result<preflight::Verified, Failure> {
+        let pending = preflight::Preflight::begin(self, guard::generation())
+            .map_err(|_| Failure::Changed)?;
+        loop {
+            if let Some(result) = pending.poll(self) {
+                return result.map_err(|_| Failure::Changed);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn remove_and_wait(&mut self) {
+        let removal = self.remove().unwrap();
+        assert_eq!(self.state(), State::Removing);
+        assert!(self.identity.is_none() && !self.snapshot().active);
+        assert!(self.remove().is_none());
+        while !removal.done(self) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[cfg(windows)]
+    fn begin(
+        &mut self,
+        site: &str,
+        credentials: Credentials,
+        remember: bool,
+        epoch: u64,
+        window: guard::Foreground,
+    ) -> Result<Attempt, Failure> {
+        let checked = self.checked_now()?;
+        self.begin_checked(site, credentials, remember, epoch, window, Some(checked))
+    }
+
+    fn accept(&mut self, op: Attempt, active: impl Fn() -> bool) -> Result<(), Failure> {
+        let checked = self.checked_now()?;
+        self.accept_checked(op, active, Some(checked))
     }
 }
 
@@ -589,11 +661,11 @@ mod tests {
         drop(held);
         assert!(host.recheck());
         let held = vault.lock().unwrap();
-        host.forget();
+        assert!(host.remove().is_none());
         assert!(host.identity.is_none());
         assert_eq!(host.state(), State::RemovalFailed);
         drop(held);
-        host.forget();
+        host.remove_and_wait();
         assert_eq!(host.state(), State::Local);
     }
 
@@ -617,7 +689,8 @@ mod tests {
                 .unwrap()
                 .reopen_for_test();
             assert_eq!(matches!(loaded, Load::Remembered { .. }), remember);
-            host.forget();
+            host.remove_and_wait();
+            assert_eq!(host.state(), State::Local);
             assert_eq!(host.origin(), None);
             assert!(matches!(
                 host.vault.unwrap().lock().unwrap().reopen_for_test().1,
@@ -645,6 +718,23 @@ mod tests {
             let status = host.vault.unwrap().lock().unwrap().reopen_for_test().1;
             assert_eq!(matches!(status, Load::Empty), !denied);
         }
+    }
+
+    #[test]
+    fn accepting_a_pair_requires_this_devices_fresh_reply() {
+        let mut host = Device::new(Some(Vault::fixture()), Load::Empty);
+        let mut other = Device::new(Some(Vault::fixture()), Load::Empty);
+        for permit in [None, Some(other.checked_now().unwrap())] {
+            assert_eq!(
+                host.accept_checked(checked(true), || true, permit),
+                Err(Failure::Interrupted)
+            );
+        }
+        assert_eq!(host.state(), State::Local);
+        assert!(matches!(
+            host.vault.unwrap().lock().unwrap().reopen_for_test().1,
+            Load::Empty
+        ));
     }
 
     #[test]

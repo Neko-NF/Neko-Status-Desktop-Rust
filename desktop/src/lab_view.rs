@@ -8,7 +8,8 @@ impl Desktop {
             return match self.host.borrow().state() {
                 device::State::Local => "未配对",
                 device::State::Locked => "凭据待核对",
-                device::State::RemovalFailed => "未完全移除",
+                device::State::Removing => "移除中",
+                device::State::RemovalFailed => "移除未确认",
                 device::State::Paired { .. } if self.fixed.is_some() => "已模拟配对",
                 device::State::Paired { remembered: true } => "已记住",
                 device::State::Paired { remembered: false } => "仅本次运行",

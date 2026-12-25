@@ -99,7 +99,8 @@ fn pairing(state: State) -> Line {
         State::Locked => {
             row("凭据待核对", Error).note("请用原 Windows 账户重新打开，或移除本机配对。")
         }
-        State::RemovalFailed => row("未完全移除", Error).note("请在上报与隐私中重试移除。"),
+        State::Removing => row("移除中", Quiet),
+        State::RemovalFailed => row("移除未确认", Error).note("请在上报与隐私中重试移除。"),
     }
 }
 

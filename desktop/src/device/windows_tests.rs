@@ -49,7 +49,7 @@ fn after_restart(context: &str) {
     let (vault, load) = Vault::test_target(id);
     let mut restored = Device::new(Some(vault), load);
     check_paired(&mut restored, &origin);
-    restored.forget();
+    restored.remove_and_wait();
     assert_eq!(restored.state(), State::Local);
     assert!(restored.origin().is_none() && !restored.snapshot().active);
     assert!(matches!(Vault::test_target(id).1, Load::Empty));
