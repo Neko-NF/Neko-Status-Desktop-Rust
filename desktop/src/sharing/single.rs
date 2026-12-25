@@ -36,9 +36,16 @@ impl Transfer {
     }
 }
 
+fn refresh_tray() {
+    #[cfg(all(windows, not(test)))]
+    crate::resident::refresh();
+}
+
 impl Drop for Transfer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        if !self.stop.swap(true, Ordering::AcqRel) {
+            refresh_tray();
+        }
     }
 }
 
@@ -115,16 +122,22 @@ impl Sharing {
             self.pause();
             return Err(CHECK);
         }
+        // A transfer can begin and end between two regular tray ticks.
+        // Publish the label after releasing TRAY, and refresh again when
+        // the transfer ends, even if the review window has been closed.
+        refresh_tray();
         let (tx, receiver) = mpsc::sync_channel(1);
         if thread::Builder::new()
             .name("single-picture".into())
             .spawn(move || {
                 let reply = send(&state, &grant, image);
+                refresh_tray();
                 let _ = tx.send(reply);
             })
             .is_err()
         {
             self.pause();
+            refresh_tray();
             return Err("无法开始发送，请稍后重试。");
         }
         Ok(Transfer { stop, receiver })

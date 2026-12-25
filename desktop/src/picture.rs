@@ -21,6 +21,8 @@ use std::{
 use zeroize::Zeroizing;
 mod monitor;
 mod view;
+mod visibility;
+use visibility::Visibility;
 
 const UNAVAILABLE: &str = "本机设置或桌面不可用。请先检查隐私规则和锁屏状态。";
 const DISCARD: &str = "已丢弃截图，请重新截取。";
@@ -62,8 +64,7 @@ struct Preview {
     start: Start,
     frame: manual::Frame,
     display: Arc<RenderImage>,
-    painted: Rc<Cell<Option<Result<Instant, ()>>>>,
-    ready: bool,
+    visibility: Rc<Cell<Visibility>>,
     zoom: bool,
     confirm: Option<Instant>,
 }
@@ -80,22 +81,19 @@ impl Preview {
             frame,
             display,
             start: Start::now(),
-            painted: Default::default(),
-            ready: false,
+            visibility: Default::default(),
             zoom: false,
             confirm: None,
         })
     }
 
-    fn seen(&self) -> bool {
-        self.painted
-            .get()
-            .is_some_and(|v| v.is_ok_and(|paint| paint.elapsed() >= Duration::from_millis(850)))
+    fn reviewed(&self) -> bool {
+        self.visibility.get() == Visibility::Reviewed
     }
+
     fn can_send(&self) -> bool {
-        self.ready
+        self.reviewed()
             && !self.zoom
-            && self.seen()
             && self.start.remaining(SECONDS) > 0
             && self
                 .confirm
@@ -312,13 +310,13 @@ impl Desktop {
                 let Step::Review(view) = &mut self.picture.step else {
                     return;
                 };
-                if !view.ready || view.confirm.is_some() {
+                if !view.reviewed() || view.confirm.is_some() {
                     return;
                 }
                 view.zoom = !view.zoom;
                 if !view.zoom {
-                    view.painted.set(None);
-                    view.ready = false;
+                    view.visibility.set(Visibility::Waiting);
+                    focus = OpenPicture;
                 } else {
                     focus = ZoomPicture;
                 }
@@ -327,7 +325,7 @@ impl Desktop {
                 let Step::Review(view) = &mut self.picture.step else {
                     return;
                 };
-                if view.zoom || !view.seen() || !view.ready || self.picture.recipient.is_none() {
+                if view.zoom || !view.reviewed() || self.picture.recipient.is_none() {
                     return;
                 }
                 match id {

@@ -141,9 +141,23 @@ impl Desktop {
                     .child(self.picture_title("截图预览"))
                     .child(text(detail, 13., p.quiet)),
             )
-            .child(view.image(h, self.picture.epoch, p));
+            .child(
+                // The entry button is absent throughout review. Its focus
+                // handle now anchors the image, above the scrollable actions.
+                view.image(h, self.picture.epoch, p)
+                    .id("picture-review-image")
+                    .track_focus(&self.keys[OpenPicture as usize])
+                    .role(Role::Image)
+                    .aria_label("截图预览")
+                    .focus_visible(move |e| {
+                        e.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), rgb(p.focus).into())
+                                .spread_radius(px(2.)),
+                        ])
+                    }),
+            );
         let mut actions = controls().child(self.picture_button(CancelPicture, "丢弃截图", cx));
-        if view.zoom || (zoomable && view.ready && view.confirm.is_none()) {
+        if view.zoom || (zoomable && view.reviewed() && view.confirm.is_none()) {
             let label = if view.zoom {
                 "查看全图"
             } else {
@@ -164,10 +178,15 @@ impl Desktop {
                 } else {
                     actions = actions.child(text("确认发送一次", 14., p.quiet).a11y_disabled(true));
                 }
-            } else if view.ready && !view.zoom {
+            } else if view.reviewed() && !view.zoom {
                 actions = actions.child(self.picture_button(SendPicture, "发送截图", cx));
             } else if !view.zoom {
-                actions = actions.child(text("请先查看完整预览。", 14., p.quiet));
+                let hint = if view.visibility.get() == Visibility::Clipped {
+                    "向上滚动，查看完整截图"
+                } else {
+                    "请先查看完整截图"
+                };
+                actions = actions.child(text(hint, 14., p.quiet));
             }
         } else {
             panel = panel.child(text(
@@ -187,7 +206,7 @@ fn controls() -> Div {
 impl Preview {
     fn image(&self, height: f32, epoch: u64, p: Ink) -> Div {
         let display = self.display.clone();
-        let painted = self.painted.clone();
+        let visibility = self.visibility.clone();
         let picture = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -196,7 +215,7 @@ impl Preview {
                     || !window.is_window_active()
                     || !guard::Foreground::read(window).valid()
                 {
-                    painted.set(Some(Err(())));
+                    visibility.set(Visibility::Failed);
                     return;
                 }
                 let image = ObjectFit::Contain.get_bounds(bounds, display.size(0));
@@ -209,9 +228,9 @@ impl Preview {
                     .paint_image(bounds, image, Default::default(), display, 0, false)
                     .is_err()
                 {
-                    painted.set(Some(Err(())));
-                } else if full && painted.get().is_none() {
-                    painted.set(Some(Ok(Instant::now())));
+                    visibility.set(Visibility::Failed);
+                } else {
+                    visibility.set(visibility.get().paint(full, Instant::now()));
                 }
             },
         )

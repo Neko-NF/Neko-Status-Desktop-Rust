@@ -15,7 +15,9 @@ impl Desktop {
                         let step = s.picture.scroll_step();
                         if before != step || change {
                             if before != step && w.is_visible() && w.is_window_active() {
-                                let target = if s.picture.open() {
+                                let target = if matches!(s.picture.step, Step::Review(_)) {
+                                    OpenPicture
+                                } else if s.picture.open() {
                                     CancelPicture
                                 } else {
                                     Privacy
@@ -115,12 +117,12 @@ impl Desktop {
                     self.picture.fail(DISCARD, w);
                     return true;
                 }
-                if preview.painted.get() == Some(Err(())) {
+                if preview.visibility.get() == Visibility::Failed {
                     self.picture.fail("图片显示失败，已丢弃。", w);
                     return true;
                 }
-                if !preview.ready && preview.seen() {
-                    preview.ready = true;
+                if preview.visibility.get().elapsed(Instant::now()) {
+                    preview.visibility.set(Visibility::Reviewed);
                     return true;
                 }
                 false
