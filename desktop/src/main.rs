@@ -6,7 +6,9 @@ mod connection;
 mod design;
 mod desktop_guard;
 mod device;
+mod import_view;
 mod lab_view;
+mod migration;
 #[path = "../../src/monitor.rs"]
 mod monitor;
 mod motion;
@@ -113,6 +115,19 @@ enum Intent {
     Notes,
     Untitled,
     UnknownApp,
+    NormalTrial,
+    LockedTrial,
+    RetryTrial,
+    Every5,
+    Every10,
+    Every15,
+    Every30,
+    Every60,
+    Every120,
+    Every300,
+    PreviewSettings,
+    CancelImport,
+    CommitImport,
     Forget,
 }
 use Intent::*;
@@ -132,6 +147,8 @@ struct Desktop {
     fixed: Option<u64>,
     minutes: u8,
     interval: u32,
+    profile: preferences::Profile,
+    transfer: import_view::Transfer,
 
     hovered: bool,
     bell: motion::Bell,
@@ -168,11 +185,12 @@ impl Desktop {
             && !flag("--pair-lab")
             && (cfg!(windows)
                 || (cfg!(target_os = "linux") && std::env::var_os("XDG_STATE_HOME").is_some()));
-        let mut prefs = if persist {
-            Preferences::load()
+        let profile = if persist {
+            preferences::Profile::load()
         } else {
-            Preferences::default()
+            preferences::Profile::default()
         };
+        let mut prefs = profile.prefs;
         if flag("--dark") {
             prefs.mode = Mode::Dark;
         }
@@ -264,7 +282,9 @@ impl Desktop {
             tray,
             fixed,
             minutes: 5,
-            interval: 10,
+            interval: profile.interval,
+            profile,
+            transfer: Default::default(),
 
             hovered: false,
             bell: Default::default(),
@@ -353,7 +373,21 @@ impl Desktop {
         if matches!(id, Home | Back | Settings | Notices) {
             self.leave_lab(cx);
         }
+        if self.page == Page::Settings
+            && !matches!(id, CommitImport | CancelImport | PreviewSettings)
+        {
+            self.transfer.dismiss();
+        }
         match id {
+            PreviewSettings | CancelImport | CommitImport => {
+                return self.transfer_action(id, w, cx);
+            }
+            Every5 | Every10 | Every15 | Every30 | Every60 | Every120 | Every300 => {
+                self.change_interval(id, cx)
+            }
+            NormalTrial => self.trial.condition = privacy::preview::Condition::Normal,
+            LockedTrial => self.trial.condition = privacy::preview::Condition::Locked,
+            RetryTrial => self.trial.condition = privacy::preview::Condition::Retry,
             Pause => {
                 self.host.borrow_mut().pause();
                 self.connect = Default::default();
@@ -446,6 +480,9 @@ impl Desktop {
             (true, "1") => Home,
             (true, "2") => Privacy,
             (true, "t") => ToggleTheme,
+            (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
+                CancelImport
+            }
             (false, "escape") if self.page == Page::Privacy && self.connect.busy() => CancelDevice,
             (false, "escape") if self.page != Page::Overview => Back,
             _ => return,
@@ -473,6 +510,7 @@ impl Desktop {
                 | AcceptDevice
                 | ReviewShare
                 | StartShare
+                | CommitImport
                 | Pause
         );
         let primary = primary && !(id == Details && self.host.borrow().snapshot().active);
@@ -673,7 +711,7 @@ impl Desktop {
             .px(px(if narrow { 14. } else { 24. }))
             .py(px(12.));
         match self.page {
-            Page::Settings => return self.settings(body, narrow, cx),
+            Page::Settings => return self.settings(body, narrow, area >= 916., cx),
             Page::Notices => {
                 let report = self.host.borrow().snapshot();
                 let (heading, reason) = match current {
@@ -794,7 +832,7 @@ impl Render for Desktop {
                             .when(self.page != Page::Overview, |e| {
                                 e.p(px(if small {
                                     14.
-                                } else if self.page == Page::Privacy {
+                                } else if matches!(self.page, Page::Privacy | Page::Settings) {
                                     24.
                                 } else {
                                     36.
@@ -802,7 +840,10 @@ impl Render for Desktop {
                             })
                             .child(body.flex_none())
                             .overflow_y_scrollbar()
-                            .id(("body", self.page as usize)),
+                            .id((
+                                "body",
+                                self.page as usize + 4 * usize::from(self.transfer.busy()),
+                            )),
                     ),
             )
     }

@@ -1,6 +1,7 @@
 //! Local examples only. Keeping scope and observations separate lets an excluded
 //! process short-circuit even the title length query and image generation.
 mod mosaic;
+pub mod preview;
 
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use icu_properties::{
@@ -124,27 +125,43 @@ fn choose<'a, T>(
     }
 }
 
-pub fn trial(scene: usize, title: bool, screen: bool, rules: &[String]) -> Preview {
+fn evaluate(
+    scene: usize,
+    title: bool,
+    screen: bool,
+    rules: &[String],
+) -> Choice<'static, [[u32; 16]; 10]> {
     let (name, caption) = match scene {
         0 => (Some("Editor.exe"), "夜航计划.txt · 编辑器"),
         1 => (Some("Notes.exe"), "周末清单 · 便笺"),
         2 => (Some("Reader.exe"), ""),
         _ => (None, ""),
     };
-    let choice = choose(
+    choose(
         name,
         rules,
         title.then_some(|| Some(caption)),
         screen.then_some(|| mosaic::synthetic(scene)),
-    );
-    Preview {
-        title: choice.title.unwrap_or_else(Skip::label),
-        screen: choice
-            .screen
-            .map(|_| "16 × 10 色块")
-            .unwrap_or_else(Skip::label),
-        cells: choice.screen.ok(),
+    )
+}
+
+impl From<Choice<'static, [[u32; 16]; 10]>> for Preview {
+    fn from(choice: Choice<'static, [[u32; 16]; 10]>) -> Self {
+        Self {
+            title: choice.title.unwrap_or_else(Skip::label),
+            screen: choice
+                .screen
+                .map(|_| "16 × 10 色块")
+                .unwrap_or_else(Skip::label),
+            cells: choice.screen.ok(),
+        }
     }
+}
+
+// Keep the former independent-switch API for the original classifier tests.
+#[cfg(test)]
+fn trial(scene: usize, title: bool, screen: bool, rules: &[String]) -> Preview {
+    evaluate(scene, title, screen, rules).into()
 }
 
 #[cfg(test)]

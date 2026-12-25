@@ -84,6 +84,8 @@ pub fn available() -> bool {
 pub struct Foreground {
     #[cfg(windows)]
     hwnd: isize,
+    #[cfg(all(test, windows))]
+    synthetic: bool,
 }
 
 impl Foreground {
@@ -95,7 +97,11 @@ impl Foreground {
                 Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
                 _ => 0,
             };
-            Self { hwnd }
+            Self {
+                hwnd,
+                #[cfg(test)]
+                synthetic: false,
+            }
         }
         #[cfg(not(windows))]
         {
@@ -104,7 +110,19 @@ impl Foreground {
         }
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            hwnd: 0,
+            synthetic: true,
+        }
+    }
+
     pub fn valid(self) -> bool {
+        #[cfg(all(test, windows))]
+        if self.synthetic {
+            return true;
+        }
         #[cfg(windows)]
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::*;

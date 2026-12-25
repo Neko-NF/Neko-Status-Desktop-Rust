@@ -30,6 +30,7 @@ const CLOCK: usize = 1;
 const PAUSE: u32 = WM_APP + 5;
 const REFRESH: u32 = WM_APP + 6;
 
+#[cfg(not(test))]
 pub fn refresh() {
     // SAFETY: only a notification, with no borrowed memory or privileges.
     unsafe {

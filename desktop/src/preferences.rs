@@ -1,12 +1,9 @@
-//! Local appearance preferences only. Pairing, sharing and sensor data have no
-//! representation here. The caller can use defaults without touching the disk.
+//! Local preferences only. No identity, grants or sensor data.
 use crate::palette::{Accent, PRESETS, Scheme};
 use gpui_kit::WindowAppearance;
-use std::{
-    fs::{self, File},
-    io::{Read, Write},
-    path::PathBuf,
-};
+use std::path::PathBuf;
+mod profile;
+pub use profile::Profile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -34,8 +31,10 @@ impl Default for Preferences {
     }
 }
 
-fn path() -> Option<PathBuf> {
-    if std::env::args_os().any(|arg| arg == "--demo" || arg == "--pair-lab") {
+fn directory() -> Option<PathBuf> {
+    if std::env::var_os("NEKO_NEXT_HOME").is_some()
+        || std::env::args_os().any(|arg| arg == "--demo" || arg == "--pair-lab")
+    {
         return None;
     }
     // Linux runs synthetic observations. Only use a deliberately supplied state root.
@@ -45,8 +44,22 @@ fn path() -> Option<PathBuf> {
         "XDG_STATE_HOME"
     };
     let base = PathBuf::from(std::env::var_os(key)?);
-    base.is_absolute()
-        .then(|| base.join("NekoStatusDesktopRust/appearance-v1"))
+    if !base.is_absolute()
+        || base
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(base.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        {
+            return None;
+        }
+    }
+    Some(base.join("NekoStatusDesktopRust"))
 }
 
 impl Preferences {
@@ -63,23 +76,6 @@ impl Preferences {
             ),
         };
         if dark { Scheme::Night } else { Scheme::Day }
-    }
-
-    pub fn load() -> Self {
-        path()
-            .and_then(|path| {
-                if !path.symlink_metadata().ok()?.is_file() {
-                    return None;
-                }
-                let mut input = String::new();
-                File::open(path)
-                    .ok()?
-                    .take(64)
-                    .read_to_string(&mut input)
-                    .ok()?;
-                Self::parse(&input)
-            })
-            .unwrap_or_default()
     }
 
     /// One complete line. Preserve the chosen RGB, not its contrast-corrected derivative.
@@ -120,29 +116,6 @@ impl Preferences {
         };
         // Reject partial writes, appended data, extra fields and malformed RGBs.
         (prefs.encode()? == input).then_some(prefs)
-    }
-
-    pub fn save(&self) -> bool {
-        let (Some(path), Some(record)) = (path(), self.encode()) else {
-            return false;
-        };
-        let Some(parent) = path.parent() else {
-            return false;
-        };
-        if fs::create_dir_all(parent).is_err() {
-            return false;
-        }
-        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let Ok(mut file) = File::create_new(&tmp) else {
-            return false;
-        };
-        let result = file.write_all(record.as_bytes());
-        drop(file);
-        if result.and_then(|_| fs::rename(&tmp, &path)).is_err() {
-            let _ = fs::remove_file(tmp);
-            return false;
-        }
-        true
     }
 }
 

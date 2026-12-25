@@ -291,7 +291,7 @@ impl Device {
         minutes: u32,
         epoch: u64,
         window: guard::Foreground,
-        interval: u32,
+        profile: &crate::preferences::Profile,
     ) -> bool {
         if self.snapshot().active
             || !self.recheck()
@@ -313,9 +313,9 @@ impl Device {
                 vault.clone(),
                 minutes,
                 epoch,
-                interval,
+                profile,
             );
-            #[cfg(windows)]
+            #[cfg(all(windows, not(test)))]
             crate::resident::refresh();
             started
         } else {
@@ -356,7 +356,7 @@ impl Device {
             *paused = true;
         }
         self.sharing.pause();
-        #[cfg(windows)]
+        #[cfg(all(windows, not(test)))]
         if !self.preview() {
             crate::resident::refresh();
         }
@@ -487,3 +487,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests;
