@@ -112,7 +112,7 @@ pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), Star
                 owner.sink,
                 owner.icon,
                 no_tray,
-                (!demo).then_some((PAUSE, crate::sharing::is_live)),
+                (!demo).then_some((PAUSE, crate::sharing::tray_scope)),
             );
             sample(&tx);
             report_tray(owner.sink, &tx, tray.active);
@@ -316,7 +316,9 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         }
         tx.is_closed()
     });
-    if (closed || pending.exit || pending.open || pending.restore) && MENU.replace(false) {
+    if (closed || pending.exit || pending.open || pending.restore || msg == REFRESH)
+        && MENU.replace(false)
+    {
         // SAFETY: only cancel the active popup here. Its owner drops it after return.
         unsafe { EndMenu() };
     }

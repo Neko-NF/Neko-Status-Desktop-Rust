@@ -41,6 +41,9 @@ impl Desktop {
                 .border_color(rgb(p.line))
                 .rounded(px(14.))
         };
+        if self.connect.editing() {
+            return body.max_w(px(760.)).child(self.rule_panel(panel(), cx));
+        }
         let left = if self.rehearse {
             self.pairing_panel(cx)
         } else {
@@ -66,12 +69,35 @@ impl Desktop {
             (
                 "允许分享",
                 if report.active {
-                    "仅设备状态"
+                    report.scope.label()
                 } else {
                     "无"
                 },
             ),
-            ("窗口标题与截图", "不采集"),
+            (
+                "前台应用与标题",
+                if report.scope.title {
+                    if self.fixed.is_some() {
+                        "模拟允许"
+                    } else {
+                        "已允许"
+                    }
+                } else {
+                    "不采集"
+                },
+            ),
+            (
+                "主屏保护图",
+                if report.scope.screen {
+                    if self.fixed.is_some() {
+                        "模拟允许"
+                    } else {
+                        "已允许"
+                    }
+                } else {
+                    "不采集"
+                },
+            ),
             ("分享状态", report.status),
         ] {
             info = info.child(
@@ -87,6 +113,61 @@ impl Desktop {
             .when(report.status != "未授权", |e| {
                 e.child(text(report.detail, 13., p.quiet))
             });
+        if !report.delivery.is_empty() {
+            info = info.child(text(report.delivery, 13., p.quiet));
+        }
+        if report.active && (report.scope.title || report.scope.screen) {
+            let mut controls = row().flex_wrap().gap(px(8.));
+            for (id, label, on, off) in [
+                (WithdrawTitle, "撤回标题", report.scope.title, "标题已关闭"),
+                (
+                    WithdrawScreen,
+                    "撤回保护图",
+                    report.scope.screen,
+                    "保护图已关闭",
+                ),
+            ] {
+                if on {
+                    controls = controls.child(
+                        self.button(id, label, false, cx)
+                            .w(px(110.))
+                            .justify_center()
+                            .border_color(rgb(p.muted))
+                            .child(label)
+                            .a11y_disabled(false),
+                    );
+                } else {
+                    // A rapid second click must not hit the other permission.
+                    controls = controls.child(
+                        row()
+                            .w(px(110.))
+                            .h(px(36.))
+                            .justify_center()
+                            .child(text(off, 14., p.quiet)),
+                    );
+                }
+            }
+            info = info.child(controls).child(text(
+                "撤回后其他授权继续。已交给网络的内容仍可能送达。",
+                13.,
+                p.quiet,
+            ));
+        }
+        if !self.rehearse && !report.active && self.connect.can_edit_rules() {
+            info = info.child(div().h(px(1.)).bg(rgb(p.line))).child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(text(self.connect.rule_count(&self.profile), 14., p.quiet))
+                    .child(
+                        self.button(EditRules, "核对排除名单", false, cx)
+                            .border_color(rgb(p.muted))
+                            .child("核对名单")
+                            .a11y_disabled(false),
+                    ),
+            );
+        }
         // While entering credentials or reviewing consent, keep simulated
         // switches out of the decision and the live state alongside it.
         let (left, right) = if self.connect.busy() || report.active {

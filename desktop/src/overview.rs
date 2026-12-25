@@ -30,7 +30,7 @@ impl Desktop {
                 "正在分享"
             };
             let scope = if report.active {
-                "仅设备状态"
+                report.scope.label()
             } else {
                 "已停发"
             };
@@ -96,7 +96,11 @@ impl Desktop {
                     .flex_1()
                     .gap(px(4.))
                     .child(bold(
-                        format!("{heading} · {scope}"),
+                        if width < 450. && report.scope.title && report.scope.screen {
+                            format!("{heading} · 状态+标题+保护图")
+                        } else {
+                            format!("{heading} · {scope}")
+                        },
                         if compact { 14. } else { 18. },
                         p.text,
                     ))

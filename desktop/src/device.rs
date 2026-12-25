@@ -34,11 +34,19 @@ pub enum State {
     Paired { remembered: bool },
 }
 
+struct Simulation {
+    start: Instant,
+    minutes: u32,
+    paused: bool,
+    scope: crate::privacy::Scope,
+    id: uuid::Uuid,
+}
+
 pub struct Device {
     pub revisions: crate::preferences::Revisions,
     vault: Option<Arc<Mutex<Vault>>>,
     sharing: crate::sharing::Sharing,
-    rehearsal: Option<(Instant, u32, bool)>,
+    rehearsal: Option<Simulation>,
     limited_demo: bool,
     identity: Option<Identity>,
     state: State,
@@ -294,6 +302,7 @@ impl Device {
         epoch: u64,
         window: guard::Foreground,
         profile: &crate::preferences::Profile,
+        scope: crate::privacy::Scope,
     ) -> bool {
         if self.snapshot().active
             || !self.recheck()
@@ -314,6 +323,7 @@ impl Device {
                     epoch,
                     window,
                     minutes,
+                    scope,
                 },
                 profile,
             );
@@ -321,17 +331,33 @@ impl Device {
             crate::resident::refresh();
             started
         } else {
-            self.rehearsal = Some((Instant::now(), minutes, false));
+            self.rehearsal = Some(Simulation {
+                start: Instant::now(),
+                minutes,
+                paused: false,
+                scope,
+                id: uuid::Uuid::new_v4(),
+            });
             true
         }
     }
 
     pub fn snapshot(&self) -> crate::sharing::Snapshot {
-        if let Some((start, minutes, paused)) = self.rehearsal {
+        if let Some(Simulation {
+            start,
+            minutes,
+            paused,
+            scope,
+            id,
+        }) = self.rehearsal
+        {
             let active = !paused
                 && (minutes == 0 || start.elapsed() < Duration::from_secs(u64::from(minutes) * 60));
             return crate::sharing::Snapshot {
                 active,
+                scope: if active { scope } else { Default::default() },
+                grant_id: id,
+                delivery: String::new(),
                 status: if paused {
                     "模拟已暂停"
                 } else if active && self.limited_demo {
@@ -353,9 +379,22 @@ impl Device {
         self.sharing.snapshot()
     }
 
+    pub fn revoke(&mut self, id: uuid::Uuid, remove: crate::privacy::Scope) {
+        if let Some(sim) = &mut self.rehearsal {
+            if sim.id == id && !sim.paused {
+                sim.scope.title &= !remove.title;
+                sim.scope.screen &= !remove.screen;
+            }
+        } else {
+            self.sharing.revoke(id, remove);
+            #[cfg(all(windows, not(test)))]
+            crate::resident::refresh();
+        }
+    }
+
     pub fn pause(&mut self) {
-        if let Some((_, _, paused)) = &mut self.rehearsal {
-            *paused = true;
+        if let Some(sim) = &mut self.rehearsal {
+            sim.paused = true;
         }
         self.sharing.pause();
         #[cfg(all(windows, not(test)))]

@@ -49,7 +49,7 @@ fn authority_is_not_silently_reinterpreted() {
 
 #[test]
 fn ambiguous_replies_and_existing_bindings_never_authorize() {
-    let check = |v| binding(&serde_json::from_value(v).unwrap());
+    let check = |v: Value| binding(&serde_json::from_str(&v.to_string()).unwrap());
     let mut reply = json!({"success":true,"valid":true,"fingerprintMatch":false});
     assert_eq!(check(reply.clone()), Err(Error::Unconfirmed));
     reply["boundFingerprint"] = Value::Null;
@@ -76,6 +76,12 @@ fn ambiguous_replies_and_existing_bindings_never_authorize() {
         serde_json::from_str::<Reply>(r#"{"takeover":{"occurred":true,"occurred":false}}"#)
             .is_err()
     );
+    for wire in [
+        r#"{"success":{"$serde_json::private::RawValue":"true"},"valid":true,"fingerprintMatch":true}"#,
+        r#"{"success":true,"valid":true,"fingerprintMatch":false,"boundFingerprint":{"$serde_json::private::RawValue":"null"}}"#,
+    ] {
+        assert!(!serde_json::from_str::<Reply>(wire).is_ok_and(|reply| binding(&reply).is_ok()));
+    }
 }
 
 // Exercise the actual client with a fresh OS-assigned local port. No device
@@ -101,6 +107,16 @@ impl Fixture {
     }
 
     pub(crate) fn receive(&self, path: &str, auth: Option<&str>) -> (TcpStream, Value) {
+        let (stream, json, png) = self.receive_with_image(path, auth);
+        assert!(png.is_none());
+        (stream, json)
+    }
+
+    pub(crate) fn receive_with_image(
+        &self,
+        path: &str,
+        auth: Option<&str>,
+    ) -> (TcpStream, Value, Option<Vec<u8>>) {
         let start = Instant::now();
         let stream = loop {
             if let Ok((stream, _)) = self.0.accept() {
@@ -136,23 +152,42 @@ impl Fixture {
         assert_eq!(bearer.as_deref(), auth);
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
-        let json = if length == 0 {
-            Value::Null
+        let (json, png) = if length == 0 {
+            (Value::Null, None)
         } else if let Some(boundary) = boundary {
-            let data = std::str::from_utf8(&body)
-                .unwrap()
-                .strip_prefix(&format!(
-                    "--{boundary}\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\n"
-                ))
-                .unwrap()
-                .strip_suffix(&format!("\r\n--{boundary}--\r\n"))
-                .unwrap();
-            serde_json::from_str(data).unwrap()
+            multipart(&body, &boundary)
         } else {
-            serde_json::from_slice(&body).unwrap()
+            (serde_json::from_slice(&body).unwrap(), None)
         };
-        (stream, json)
+        (stream, json, png)
     }
+}
+
+// Only the data part is UTF-8. Check both dispositions and reject extra parts.
+fn multipart(body: &[u8], boundary: &str) -> (Value, Option<Vec<u8>>) {
+    let start = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\n");
+    let end = format!("\r\n--{boundary}--\r\n");
+    let data = body
+        .strip_prefix(start.as_bytes())
+        .unwrap()
+        .strip_suffix(end.as_bytes())
+        .unwrap();
+    let separator = format!("\r\n--{boundary}\r\n");
+    let split = |part: &[u8]| {
+        part.windows(separator.len())
+            .position(|chunk| chunk == separator.as_bytes())
+    };
+    let Some(at) = split(data) else {
+        return (serde_json::from_slice(data).unwrap(), None);
+    };
+    let image = data[at + separator.len()..].strip_prefix(
+        b"Content-Disposition: form-data; name=\"screenshot\"; filename=\"screenshot.png\"\r\nContent-Type: image/png\r\n\r\n"
+    ).unwrap();
+    assert!(split(image).is_none());
+    (
+        serde_json::from_slice(&data[..at]).unwrap(),
+        Some(image.to_vec()),
+    )
 }
 
 pub(crate) fn answer(mut stream: TcpStream, status: u16, fields: &str, body: &str) {
@@ -284,7 +319,14 @@ fn late_revocation_blocks_every_route_before_dispatch() {
         Err(Error::Cancelled)
     );
     assert_eq!(
-        report(&target, "fixture", basic(), &stop, || false),
+        report(
+            &target,
+            "fixture",
+            basic(),
+            Attachment::fixture(true, true),
+            &stop,
+            || false
+        ),
         Err(Error::Cancelled)
     );
     assert_eq!(
@@ -297,7 +339,12 @@ fn late_revocation_blocks_every_route_before_dispatch() {
 #[test]
 fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
     for (status, fields, body, expected) in [
-        (200, "", r#"{"success":true}"#, Ok(())),
+        (
+            200,
+            "",
+            r#"{"success":true,"screenshot":{"uploaded":true}}"#,
+            Ok(ImageStatus::None),
+        ),
         (
             200,
             "",
@@ -332,6 +379,7 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
                 &target,
                 "fixture-key",
                 basic(),
+                Attachment::default(),
                 &AtomicBool::new(false),
                 || true,
             )
@@ -349,6 +397,103 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
         answer(stream, status, fields, body);
         assert_eq!(worker.join().unwrap(), expected);
     }
+}
+
+#[test]
+fn title_and_protected_image_travel_independently_and_acknowledge_separately() {
+    for (title, screen, reply, expected) in [
+        (
+            true,
+            false,
+            r#"{"success":true,"screenshot":{"uploaded":false}}"#,
+            Ok(ImageStatus::None),
+        ),
+        (
+            false,
+            true,
+            r#"{"success":true,"screenshot":{"uploaded":true,"error":"Database update failed"}}"#,
+            Ok(ImageStatus::Failed),
+        ),
+        (
+            true,
+            true,
+            r#"{"success":true,"screenshot":{"uploaded":true,"error":null}}"#,
+            Ok(ImageStatus::Stored),
+        ),
+        (true, true, r#"{"success":true}"#, Ok(ImageStatus::Unknown)),
+        (
+            true,
+            true,
+            r#"{"success":true,"screenshot":{"uploaded":true},"takeover":{"occurred":true}}"#,
+            Err(Error::Conflict),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || {
+            report(
+                &target,
+                "fixture-key",
+                basic(),
+                Attachment::fixture(title, screen),
+                &AtomicBool::new(false),
+                || true,
+            )
+        });
+        let (stream, data, image) =
+            fixture.receive_with_image("POST /api/v2/status/report", Some("Bearer fixture-key"));
+        let expected_data = json!({
+            "deviceKey":"fixture-key","deviceFingerprint":"","clientVersion":env!("CARGO_PKG_VERSION"),
+            "appVersion":env!("CARGO_PKG_VERSION"),"runtimeSessionId":identity::instance(),
+            "appName": if title { "夜航计划.txt · 编辑器" } else { "隐身模式" },
+            "packageName": if title { "Editor.exe" } else { "" },
+            "status":"away","batteryLevel":27,"isCharging":false,"screenStatus":"on",
+        });
+        assert!(data == expected_data);
+        assert_eq!(image.is_some(), screen);
+        if let Some(bytes) = image {
+            let protected = Attachment::fixture(false, true).screen.unwrap();
+            assert!(bytes.as_slice() == protected.as_ref());
+            let info = png::Decoder::new(std::io::Cursor::new(bytes))
+                .read_info()
+                .unwrap();
+            assert_eq!(info.info().size(), (16, 10));
+        }
+        answer(stream, 200, "", reply);
+        assert_eq!(worker.join().unwrap(), expected);
+    }
+}
+
+#[test]
+fn invalid_image_receipts_cannot_claim_storage_or_erase_the_status_ack() {
+    for (raw, expected) in [
+        (r#"{"uploaded":true}"#, ImageStatus::Stored),
+        (r#"{"uploaded":false}"#, ImageStatus::Failed),
+        (r#"{"error":"failed"}"#, ImageStatus::Failed),
+        (r#"{"uploaded":"true"}"#, ImageStatus::Unknown),
+        (r#"{"uploaded":true,"error":{}}"#, ImageStatus::Unknown),
+        (
+            r#"{"uploaded":false,"\u0075ploaded":true}"#,
+            ImageStatus::Unknown,
+        ),
+        (
+            r#"{"uploaded":true,"error":"failed","error":null}"#,
+            ImageStatus::Unknown,
+        ),
+        ("[true,null]", ImageStatus::Unknown),
+        ("null", ImageStatus::Unknown),
+    ] {
+        let body = format!(r#"{{"success":true,"screenshot":{raw}}}"#);
+        let reply: Reply = serde_json::from_str(&body).unwrap();
+        assert!(reply.positive());
+        assert_eq!(reply.image, expected);
+    }
+    assert!(
+        serde_json::from_str::<Reply>(
+            r#"{"success":true,"screenshot":{"uploaded":false},"screenshot":{"uploaded":true}}"#
+        )
+        .is_err()
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+bytes = "1.12"
 serde_json = { version = "1", features = ["raw_value"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"

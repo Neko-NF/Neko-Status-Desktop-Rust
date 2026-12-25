@@ -176,3 +176,99 @@ fn grant_accepts_local_theme_after_window_reopen_but_rejects_external_equivalent
     ));
     assert!(read().is_none());
 }
+
+#[test]
+fn only_an_explicit_verified_save_clears_the_resident_warning() {
+    let dir = Fixture::new();
+    let mut first = dir.open();
+    first.save_rules(vec!["Local.exe".into()], || true).unwrap();
+    let file = dir.0.join(SETTINGS);
+    let before = fs::read(&file).unwrap();
+    let mut other = dir.open();
+    other.revisions = first.revisions.clone();
+    // Invalidate the window after writing the temporary file, before rename.
+    assert!(
+        first
+            .save_rules(vec!["Draft.exe".into()], || {
+                assert!(other.rules_pending());
+                dir.0.read_dir().unwrap().count() == 1
+            })
+            .is_err()
+    );
+    assert_eq!(dir.0.read_dir().unwrap().count(), 1);
+    assert_eq!(fs::read(file).unwrap(), before);
+    assert_eq!(first.rules, ["Local.exe"]);
+    drop(first);
+    assert!(other.rules_pending());
+    assert!(!dir.open().rules_pending()); // a different resident has no draft state
+    assert!(other.save(other.prefs, 30));
+    assert!(other.prepare_grant(|| true));
+    let reader = other.share_reader().unwrap();
+    assert!(reader().unwrap().rules_pending());
+    other.import(&dir.preview(), || true).unwrap();
+    assert!(other.rules_pending());
+    other.undo(|| true).unwrap();
+    assert!(other.rules_pending());
+    other.save_rules(other.rules.clone(), || true).unwrap();
+    assert!(!other.rules_pending());
+    assert!(!reader().unwrap().rules_pending());
+}
+
+#[test]
+fn editing_an_existing_v1_import_updates_rollback_without_resurrecting_rules() {
+    let dir = Fixture::new();
+    fs::write(dir.0.join(SETTINGS), concat!(
+        r#"{"version":1,"active":{"appearance":"light 0 false false\n","interval":60,"rules":["Notes.exe","Reader.exe","Σ.exe"]},"#,
+        r#""undo":{"appearance":"dark 0 false true\n","interval":15,"rules":["Notes.exe"]}}"#,
+    )).unwrap();
+    let mut profile = dir.open();
+    let edit = |profile: &mut Profile, list: &[&str]| {
+        profile
+            .save_rules(list.iter().map(|s| s.to_string()).collect(), || true)
+            .unwrap();
+    };
+    // Storage distinguishes final sigma from sigma, unlike the runtime matcher.
+    edit(&mut profile, &["READER.EXE", "Local.exe", "ς.exe", "Σ.exe"]);
+    let mut profile = dir.open();
+    assert_eq!(profile.rules, ["Local.exe", "ς.exe", "READER.EXE", "Σ.exe"]);
+    assert_eq!(profile.undo.as_ref().unwrap().rules, ["Local.exe", "ς.exe"]);
+    // Removing an imported rule and adding it again later makes it local.
+    edit(&mut profile, &["Local.exe", "ς.exe", "Σ.exe"]);
+    edit(&mut profile, &["Local.exe", "ς.exe", "Σ.exe", "Reader.exe"]);
+    dir.open().undo(|| true).unwrap();
+    let restored = dir.open();
+    assert_eq!(restored.rules, ["Local.exe", "ς.exe", "Reader.exe"]);
+    assert_eq!(restored.interval, 15);
+    assert_eq!(restored.prefs.mode, Mode::Dark);
+    assert!(restored.prefs.still);
+}
+
+#[test]
+fn invalid_duplicate_stale_and_poisoned_edits_fail_closed() {
+    let dir = Fixture::new();
+    let mut profile = dir.open();
+    assert!(
+        profile
+            .save_rules(vec!["X.exe".into(), "x.EXE".into()], || true)
+            .is_err()
+    );
+    assert!(profile.rules_pending());
+    assert!(!dir.0.join(SETTINGS).exists());
+    profile.save_rules(vec![], || true).unwrap();
+    assert!(!profile.rules_pending());
+    dir.open()
+        .save_rules(vec!["Other.exe".into()], || true)
+        .unwrap();
+    assert!(profile.save_rules(vec![], || true).is_err());
+    assert!(profile.rules_pending());
+    assert_eq!(dir.open().rules, ["Other.exe"]);
+    let mut fresh = dir.open();
+    let revisions = fresh.revisions.clone();
+    let _ = std::panic::catch_unwind(|| {
+        let _held = revisions.0.rules_pending.lock().unwrap();
+        panic!("simulated interrupted edit");
+    });
+    assert!(fresh.rules_pending());
+    assert!(fresh.save_rules(vec![], || true).is_err());
+    assert_eq!(dir.open().rules, ["Other.exe"]);
+}

@@ -80,6 +80,7 @@ pub fn window_art(night: bool, split: bool) -> Arc<Image> {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Check,
     Home,
     Shield,
     Settings,
@@ -96,6 +97,7 @@ impl Icon {
     // Original paths on a 24-unit grid. Bell has its own provenance and motion.
     pub fn draw(self, color: u32, side: f32) -> Svg {
         let path = match self {
+            Self::Check => "M4 12l5 5L20 6",
             Self::Home => "M3 10 12 3l9 7v9q0 2-2 2h-5v-7h-4v7H5q-2 0-2-2Z",
             Self::Shield => "M12 2Q8 5 4 5v6q0 7 8 11 8-4 8-11V5q-4 0-8-3ZM8.5 12l2.5 2.5 4.8-5",
             Self::Settings => {

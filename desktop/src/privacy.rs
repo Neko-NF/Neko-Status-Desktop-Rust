@@ -1,6 +1,11 @@
-//! Local examples only. Keeping scope and observations separate lets an excluded
+//! Keeping scope and observations separate lets an excluded
 //! process short-circuit even the title length query and image generation.
+mod attachment;
 mod mosaic;
+#[cfg(any(windows, test))]
+mod native;
+pub(crate) use attachment::{Attachment, Inclusion, Scope, collect};
+pub(crate) use mosaic::Protected;
 pub mod preview;
 
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};

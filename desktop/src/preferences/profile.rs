@@ -8,6 +8,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
@@ -57,6 +58,19 @@ struct Settings {
     undo: Option<Values>,
 }
 
+impl Settings {
+    fn validate(&self) -> Result<Preferences> {
+        let prefs = self.active.validate()?;
+        if let Some(prior) = &self.undo {
+            prior.validate()?;
+            if !self.active.rules.starts_with(&prior.rules) {
+                return Err(CHANGED);
+            }
+        }
+        Ok(prefs)
+    }
+}
+
 #[derive(PartialEq)]
 enum Revision {
     Initial(Option<[u8; 32]>),
@@ -66,7 +80,15 @@ enum Revision {
 // The resident keeps this across window destruction. Only a successful local
 // write or explicit new consent can advance the digest used by a live grant.
 #[derive(Clone, Default)]
-pub struct Revisions(Arc<Mutex<Option<[u8; 32]>>>);
+pub struct Revisions(Arc<Resident>);
+
+#[derive(Default)]
+struct Resident {
+    expected: Mutex<Option<[u8; 32]>>,
+    // Never put a failed draft, even its program names, into resident state.
+    // Serialize explicit rule edits independently of background grant reads.
+    rules_pending: Mutex<bool>,
+}
 
 pub struct Profile {
     revisions: Revisions,
@@ -123,13 +145,7 @@ impl Profile {
         if settings.version != 1 || serde_json::to_vec(&settings).map_err(|_| CHANGED)? != *bytes {
             return Err(CHANGED);
         }
-        let prefs = settings.active.validate()?;
-        if let Some(prior) = &settings.undo {
-            prior.validate()?;
-            if !settings.active.rules.starts_with(&prior.rules) {
-                return Err(CHANGED);
-            }
-        }
+        let prefs = settings.validate()?;
         Ok(Self {
             prefs,
             interval: settings.active.interval,
@@ -162,11 +178,12 @@ impl Profile {
             return None;
         };
         let revisions = self.revisions.clone();
-        *revisions.0.lock().ok()? = Some(*stamp);
+        *revisions.0.expected.lock().ok()? = Some(*stamp);
         let dir = dir.clone();
         Some(move || {
-            let expected = revisions.0.lock().ok()?;
-            let fresh = Self::open(dir.clone()).ok()?;
+            let expected = revisions.0.expected.lock().ok()?;
+            let mut fresh = Self::open(dir.clone()).ok()?;
+            fresh.revisions = revisions.clone();
             match fresh.storage.as_ref()?.1 {
                 Revision::Saved(stamp) if *expected == Some(stamp) => Some(fresh),
                 _ => None,
@@ -194,6 +211,54 @@ impl Profile {
         Values::new(prefs, interval, self.rules.clone())
             .and_then(|next| self.commit(next, self.undo.clone(), || true, || true))
             .is_ok()
+    }
+
+    pub fn rules_pending(&self) -> bool {
+        let resident = &self.revisions.0;
+        resident.expected.is_poisoned() || resident.rules_pending.try_lock().map_or(true, |v| *v)
+    }
+
+    pub(crate) fn retain_import_suffix(rules: &mut Vec<String>, imported: &[String]) -> usize {
+        let names: HashSet<_> = imported.iter().map(|s| s.to_lowercase()).collect();
+        let (local, retained): (Vec<_>, Vec<_>) = rules
+            .drain(..)
+            .partition(|s| !names.contains(&s.to_lowercase()));
+        let count = local.len();
+        *rules = local;
+        rules.extend(retained);
+        count
+    }
+
+    pub fn save_rules(&mut self, mut rules: Vec<String>, valid: impl Fn() -> bool) -> Result<()> {
+        let revisions = self.revisions.clone();
+        let mut pending = revisions.0.rules_pending.lock().map_err(|_| CHANGED)?;
+        *pending = true;
+        if !valid_rules(&rules) {
+            return Err("请检查排除名单中的程序名、重复项和 64 项上限。");
+        }
+
+        let mut undo = self.undo.clone();
+        if let Some(prior) = &mut undo {
+            // v1 encodes provenance by position. Only surviving entries from
+            // the imported suffix may disappear on rollback. Membership uses
+            // the profile's lowercase keys, not the broader runtime matcher.
+            let imported = self
+                .rules
+                .strip_prefix(prior.rules.as_slice())
+                .ok_or(CHANGED)?;
+            let count = Self::retain_import_suffix(&mut rules, imported);
+            prior.rules = rules[..count].to_vec();
+        }
+        let active = Values::new(self.prefs, self.interval, rules)?;
+        self.commit(active, undo, || true, valid).map_err(|err| {
+            if err == STALE {
+                "保存已取消，请重新核对排除名单。"
+            } else {
+                err
+            }
+        })?;
+        *pending = false;
+        Ok(())
     }
 
     pub fn import(&mut self, preview: &Preview, valid: impl Fn() -> bool) -> Result<()> {
@@ -248,12 +313,12 @@ impl Profile {
             Ok(())
         };
         verify()?;
-        let prefs = active.validate()?;
         let settings = Settings {
             version: 1,
             active,
             undo,
         };
+        let prefs = settings.validate()?;
         let bytes = serde_json::to_vec(&settings).map_err(|_| FAILED)?;
         if bytes.len() > LIMIT {
             return Err(FAILED);
@@ -263,7 +328,7 @@ impl Profile {
         let target = dir.join(SETTINGS);
         let tmp = dir.join(format!("settings-{}.tmp", uuid::Uuid::new_v4()));
         let revisions = self.revisions.clone();
-        let mut expected = revisions.0.lock().map_err(|_| CHANGED)?;
+        let mut expected = revisions.0.expected.lock().map_err(|_| CHANGED)?;
         let mut file = File::create_new(&tmp).map_err(|_| FAILED)?;
         let result = (|| {
             let written = file.write_all(&bytes).and_then(|_| file.sync_all());
