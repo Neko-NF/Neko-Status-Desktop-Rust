@@ -1,10 +1,16 @@
 name: Neko desktop evaluation
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        required: true
+        type: boolean
   pull_request:
     paths:
       - .github/workflows/neko-evaluation.yml
       - tools/ci/desktop-*.ps1
+      - tools/ci/candidate*.ps1
       - tools/ci/desktop_notices.py
       - tools/ci/licenses/**
   push:
@@ -18,7 +24,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: neko-evaluation-${{ github.event_name }}-${{ github.ref }}
+  group: neko-evaluation-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   windows:
@@ -42,22 +48,30 @@ jobs:
           Copy-Item desktop/assets/icons/PulsoIcon-LICENSE.txt,desktop/README.md out/desktop/
           python tools/ci/desktop_notices.py out/desktop/THIRD-PARTY.txt
           ./tools/ci/desktop-release.ps1 -Exe $exe -Resources out/desktop -OutDir out/desktop-evaluation
+      - name: Rehearse the separate desktop package from original Cargo outputs
+        id: distribution
+        run: |
+          ./tools/ci/candidate.ps1 -BinDir "$PWD/desktop/target/x86_64-pc-windows-msvc/release" -Resources "$PWD/out/desktop" -OutDir "$PWD/out/distribution" -Unpacked "$PWD/out/clean"
+          $clean = (Get-FileHash -LiteralPath out/clean/neko-desktop.exe -Algorithm SHA256).Hash
+          if ($clean -ne (Get-FileHash -LiteralPath out/desktop-evaluation/unpacked/neko-desktop.exe -Algorithm SHA256).Hash) {
+            throw 'Evaluation and clean distribution EXEs differ.'
+          }
       - name: Check extracted synthetic views
         timeout-minutes: 5
         id: views
         run: |
-          ./tools/ci/desktop-window.ps1 -Exe "$PWD/out/desktop-evaluation/unpacked/neko-desktop.exe" -OutDir out/evaluation-views -IncludePages
+          ./tools/ci/desktop-window.ps1 -Exe "$PWD/out/clean/neko-desktop.exe" -OutDir out/evaluation-views -IncludePages
       - name: Require usable window content
         if: steps.views.outputs.result != 'captured'
         run: throw 'No complete synthetic views for this release build.'
       - name: Exercise tray, window recovery and clean exit
         timeout-minutes: 3
-        run: ./tools/ci/desktop-resident.ps1 -Exe "$PWD/out/desktop-evaluation/unpacked/neko-desktop.exe"
+        run: ./tools/ci/desktop-resident.ps1 -Exe "$PWD/out/clean/neko-desktop.exe"
       - name: Measure visible and hidden synthetic process
         timeout-minutes: 6
         run: |
           $wanted = (Get-FileHash -LiteralPath desktop/target/x86_64-pc-windows-msvc/release/neko-desktop.exe -Algorithm SHA256).Hash
-          ./tools/ci/desktop-soak.ps1 -Exe "$PWD/out/desktop-evaluation/unpacked/neko-desktop.exe" -ExpectedSha256 $wanted -OutDir out/desktop-soak -Cycles 10 -IdleSeconds 15
+          ./tools/ci/desktop-soak.ps1 -Exe "$PWD/out/clean/neko-desktop.exe" -ExpectedSha256 $wanted -OutDir out/desktop-soak -Cycles 10 -IdleSeconds 15
           if (!(Test-Path out/desktop-soak/desktop-soak.json -PathType Leaf)) { throw 'Missing measurements.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -69,3 +83,26 @@ jobs:
             out/desktop-soak/desktop-soak.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Keep the internal packaging rehearsal separate from release inputs
+        if: steps.distribution.outputs.publishable == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neko-desktop-rehearsal-${{ github.sha }}
+          path: out/distribution/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Require a release version on the candidate path
+        if: inputs.candidate && steps.distribution.outputs.publishable != 'true'
+        run: throw 'Internal build cannot be a release candidate.'
+      - name: Store reviewed-layout inputs for the acceptance workflow
+        if: inputs.candidate && steps.distribution.outputs.publishable == 'true' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neko-candidate-${{ github.sha }}
+          path: |
+            out/distribution/Neko-Status-Desktop-Rust-windows-x64.zip
+            out/distribution/NOTES.md
+            out/distribution/VERSION
+          if-no-files-found: error
+          retention-days: 21

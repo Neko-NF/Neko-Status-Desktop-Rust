@@ -12,7 +12,7 @@
 
 ## 试用离线托盘
 
-在本仓库 [Windows CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-windows.yml?query=branch%3Ahandoff+event%3Apush) 选择默认分支 `handoff` 合并后的成功 push 运行。核对完整提交号，下载 `neko-candidate-<完整 SHA>`，解压后把其中的 `Neko-Status-Desktop-Rust-windows-x64.zip` 再解压到空目录，保留说明和第三方声明，双击 `neko-status.exe`。PR 预览仅供开发核对。正式版和预发布均未上线。详见[使用限制和回退](docs/NOTES.md)。
+在本仓库 [Windows CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-windows.yml?query=branch%3Ahandoff+event%3Apush) 选择默认分支 `handoff` 合并后的成功 push 运行。核对完整提交号，下载 `neko-offline-dev-<完整 SHA>`，解压后把其中的 `Neko-Status-Desktop-Rust-windows-x64.zip` 再解压到空目录，保留说明和第三方声明，双击 `neko-status.exe`。PR 预览仅供开发核对。正式版和预发布均未上线。详见[使用限制和回退](docs/NOTES.md)。
 
 | 操作 | 效果 |
 | --- | --- |

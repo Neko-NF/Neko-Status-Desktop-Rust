@@ -12,16 +12,17 @@
 - [PR #7](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/7) 已合入 974613e。[Windows PR 虚拟机](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51809221680) 优化配置、30 张客户区、10 次重开及解压校验通过。对照默认分支独立运行。
 - [Windows 隔离评估](../desktop/README.md#Windows-隔离评估) 独立构建 GPUI release 配置并回读压缩包，复查解压后文件与托盘，测量合成负载。单独看 [Neko desktop evaluation](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-evaluation.yml) 的实际结论、工件和受测 SHA。评估包无候选资格。普通 Windows CI 继续承担测试、开发包和 Win32 独立回退。
 
+- [PR #8](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/8) 已合入 cc5e868。[Windows PR CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51811656403) 桌面 86 项、根项目 4 项通过。已核对原生菜单四种范围、跨进程配对与解除。
 - [附加分享与排除名单](../desktop/README.md#附加内容与排除名单) 在 Ctrl+2 里试用。选择设备状态后再独立开启标题、保护图，核对风险后开始模拟，双击撤回标题不会连带撤回保护图。核对名单可添加、移除和保留导入后的手工编辑。普通 Windows 在每轮验证后才尝试按授权读取，状态和图片回执分开。开发只用合成窗口和回环服务，真实桌面与服务验收仍未完成。
 
 ## 验证与缺口
 
 Linux X11 软件 Vulkan 运行真 GPUI，复看三布局、七套明暗主题、HEX 与重启、键盘、高对比、动效和配对。按 100%、125%、150%、175%、200% 分别启动，测试分屏尺寸、最大化与还原。Wine 隔离运行 Win32 合成窗口，以 Windows 客户区复核相同数据和尺寸。修复 Win32 扩窗残影、连击意外确认、解除配对延迟、次按钮按下文字、插画解码、曲线混色、极窄页脚、滚动焦点与最大化留白。动作与复核记录在 PR。Windows 探针区分图形初始化、窗口内容与交互验收，检查日志和实际图片。Linux 上的 Wine 缺少 icuuc.dll，未用它冒充 GPUI Windows 验证。
 
-尚未完成交互式 Windows Explorer 托盘实操、Snap、混合 DPI、系统强调色切换、中文输入法、Narrator、强制颜色、唤醒和实测资源验证。Win32 回退程序仍可独立运行，切换前先退出。开发包未签名且禁止公开发布。项目自有代码与品牌已确认可分发。mac 0.1.1 已附上游声明与所选 Apache 正文。seahash 4.1.0 附原项目 TFS 署名与后补 MIT 文本，发布版本的署名仍需核对。正式版前要独立审核完整依赖许可。不得将未审开发包改名放行。
+尚未完成交互式 Windows Explorer 托盘实操、Snap、混合 DPI、系统强调色切换、中文输入法、Narrator、强制颜色、唤醒和实测资源验证。Win32 回退程序仍可独立运行，切换前先退出。开发包未签名且禁止公开发布。项目自有代码与品牌已确认可分发。mac 0.1.1 已附上游声明与所选 Apache 正文。seahash 4.1.0 附原项目 TFS 署名与后补 MIT 文本，另附 Debian 同一原包的下游署名及 MIT 正文，发布版本仍需独立核对。正式版前要独立审核完整依赖许可。不得将未审开发包改名放行。
 
 ## 从这里继续
 
 1. 先核对默认分支、在途 PR、CI、标签和发布。优先续接现有未完成的 PR，已合并则从最新默认分支另开。另一写入者活跃就跳过。唯一聊天计划已建立，首次真实定时写入仍待核实。Actions 管理和变量接口返回 403，不推断变量为空，不启用备用付费路线。
 2. 复核 Windows 普通模式凭据、来源确认、重启不恢复授权、清除和断网。补 Explorer 重启、菜单退出、跨屏、资源与快捷面板。真实服务兼容只在获得许可的隔离环境验证。确认可靠性与成本前保留单入口退路。
-3. 按 [MISSION](MISSION.md) 继续 E 可选项隐私和 F 旧版兼容、回退核验、G 桌面验收、H 驻留测量、I 至 K 候选和发布。补齐可信验收适配器和正式打包，核对许可、签名状态、回退、标签和附件二次下载。首个正式版核验完成才停止。
+3. 按 [MISSION](MISSION.md) 继续 E 可选项隐私和 F 旧版兼容、回退核验、G 桌面验收、H 驻留测量、I 至 K 候选和发布。核对[受信验收来源与候选](AUTOMATION.md#3-可信验收适配器)，未接入独立实测报告时不可放行。核对许可、签名状态、回退、标签和附件二次下载。首个正式版核验完成才停止。

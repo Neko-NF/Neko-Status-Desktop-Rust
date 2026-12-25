@@ -208,6 +208,7 @@ def supplement(package, checksum, revision, records, entries):
         mirror = "https://github.com/redox-unofficial-mirrors/seahash"
         original = "6252f0c8d4a0df9b2dc0c6464cb2489dbe8859b0eb727e19c14e6af1ee432394"
         added = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        debian = "268296361f3ec03e3dfb8a893c35318226119c818f5e8b7866d209e24beda60f"
         records.extend([
             "4.1.0 发布清单声明 MIT，以上作者取自清单。",
             "https://docs.rs/crate/seahash/4.1.0/source/Cargo.toml.orig",
@@ -216,11 +217,18 @@ def supplement(package, checksum, revision, records, entries):
             f"https://github.com/redox-os/tfs/blob/{tfs}/LICENSE    SHA-256 {original}",
             f"https://github.com/redox-os/tfs/tree/{tfs}/seahash",
             f"{mirror}/compare/{first}...{revision}",
-            "后续合并 !8 仅补入 MIT 正文。两份镜像一致，未列版权人。仍需向上游核对 4.1.0 署名。",
+            "后续合并 !8 仅补入 MIT 正文。两份镜像一致，未列版权人。",
+            "同一原包的 Debian 发行归属与 MIT 正文作为补充。年份由下游维护者整理，仍需独立核对。",
+            "https://deb.debian.org/debian/pool/main/r/rust-seahash/rust-seahash_4.1.0-1.dsc",
+            "https://metadata.ftp-master.debian.org/changelogs/main/r/rust-seahash/"
+            f"rust-seahash_4.1.0-1_copyright    SHA-256 {debian}",
             "https://gitlab.redox-os.org/redox-os/seahash/-/merge_requests/8",
             f"{mirror}/blob/{merged}/LICENSE    SHA-256 {added}",
             f"https://github.com/aleksa2808/seahash/blob/{merged}/LICENSE",
         ])
+        entries["Debian rust-seahash 4.1.0-1 (downstream attribution)"] = local_notice(
+            "SeaHash-Debian-copyright.txt", debian
+        )
         entries["TFS LICENSE (original SeaHash sources)"] = local_notice("SeaHash-TFS-LICENSE.txt", original)
         entries["SeaHash LICENSE (post-release, via mirrors)"] = local_notice("SeaHash-LICENSE.txt", added)
     elif "MIT" in (package["license"] or ""):

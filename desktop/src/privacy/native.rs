@@ -3,7 +3,7 @@
 use super::{exclusion_key, mosaic, shareable_title, valid_rule, valid_rules};
 use zeroize::Zeroizing;
 
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 mod windows;
 
 pub(super) struct Scope<'a> {
