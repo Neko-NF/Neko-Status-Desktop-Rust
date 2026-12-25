@@ -110,7 +110,9 @@ impl Desktop {
                     .child(bold("关闭窗口", 20., p.text)),
             )
             .child(text(
-                if active {
+                if active && self.fixed.is_some() {
+                    "最小化后继续模拟，不会向服务器发送数据。"
+                } else if active {
                     "最小化后会继续上报。退出程序会停止上报。"
                 } else {
                     "最小化后 Neko 会继续在后台运行。"
