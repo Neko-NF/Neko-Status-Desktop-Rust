@@ -165,13 +165,55 @@ fn both<'a>() -> Scope<'a> {
 
 #[test]
 fn revoked_permission_between_sensitive_reads_stops_before_the_next_one() {
-    for (previous, prohibited) in [(Open, Path), (Length, Text), (Prepare, Copy)] {
+    for (previous, prohibited) in [
+        (Open, Path),
+        (Length, Text),
+        (Prepare, Copy),
+        (Inspect, Copy),
+    ] {
         let fixture = Fixture::default();
         let current = || !fixture.events.borrow().contains(&previous);
         assert!(collect_from(both(), &fixture, || true, current).is_err());
         let events = fixture.events.borrow();
         assert!(events.contains(&previous));
         assert!(!events.contains(&prohibited));
+    }
+}
+
+#[test]
+fn revocation_during_background_checks_or_refocus_stops_the_copy() {
+    for change_focus in [true, false] {
+        let fixture = Fixture {
+            layout: |s| Ok(background(s, [0, 0, 20, 20])),
+            ..Default::default()
+        };
+        let scope = Scope {
+            rules: &["Other.exe".into()],
+            ..both()
+        };
+        let result = collect_from(
+            scope,
+            &fixture,
+            || true,
+            || {
+                if fixture.seen(Path) < 2 {
+                    return true;
+                }
+                if change_focus {
+                    fixture.locked.set(true);
+                }
+                change_focus
+            },
+        );
+        if change_focus {
+            blocked(
+                result.unwrap_or_else(|_| panic!("lock should omit data")),
+                Omitted::Locked,
+            );
+        } else {
+            assert!(result.is_err());
+        }
+        assert_eq!((fixture.seen(Path), fixture.seen(Copy)), (2, 0));
     }
 }
 

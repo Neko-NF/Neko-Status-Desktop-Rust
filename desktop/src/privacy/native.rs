@@ -149,13 +149,7 @@ fn collect_from(
         &current,
         &recheck,
         Purpose::Protected,
-        |check| {
-            source.image(|| {
-                recheck().then_some(()).ok_or(Failure::Cancelled)?;
-                // Keep the fast focus, exclusion and layout checks last.
-                check().map(drop)
-            })
-        },
+        |check| source.image(|| check().map(drop)),
     );
     if !current() {
         return Err(Cancelled);
@@ -311,7 +305,19 @@ fn observe<T>(
             &current,
             stable,
             purpose,
-            image,
+            |check| {
+                image(&|| {
+                    authorized()?;
+                    let size = check()?;
+                    // Enumerating windows and checking their owners can block.
+                    // A different sign-in may have withdrawn permission since.
+                    if purpose == Purpose::Protected {
+                        authorized()?;
+                        stable()?;
+                    }
+                    Ok(size)
+                })
+            },
         ) {
             Err(Failure::Omit(why @ Omitted::Screen(_))) => Err(why),
             result => result?.ok_or(Omitted::Unavailable),
