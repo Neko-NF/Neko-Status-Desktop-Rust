@@ -29,7 +29,10 @@ impl Exclusions {
             return false;
         }
         let listed = |s: &str| self.0.contains(&Zeroizing::new(exclusion_key(s)));
-        listed(name) || legacy_prefix(name).is_some_and(listed)
+        let legacy = name.trim_start_matches('\'');
+        listed(name)
+            || (legacy != name && listed(legacy))
+            || legacy_prefix(legacy).is_some_and(listed)
     }
 
     #[cfg(any(windows, test))]
@@ -135,6 +138,8 @@ mod tests {
         ]);
         for name in [
             "NOTES.EXE",
+            "'Notes.exe",
+            "''Notes.eXe.2.exe",
             "Notes.eXe.2.exe",
             "Notes.exe-随记.exe",
             "笔记.EXE.COPY.exe",
@@ -147,10 +152,19 @@ mod tests {
             "Notes.exe1.exe",
             "Notes.exe_.exe",
             "MyNotes.exe",
+            "My'Notes.exe",
             "笔记.exe",
         ] {
             assert!(!rules.contains(name), "{name}");
         }
+    }
+
+    #[test]
+    fn real_apostrophes_remain_available_to_exact_rules_only() {
+        let rules = Exclusions::new(&["'Notes.exe".into()]);
+        assert!(rules.contains("'Notes.exe"));
+        assert!(!rules.contains("Notes.exe"));
+        assert!(legacy_rule("'Notes.exe").is_none());
     }
 
     #[test]
