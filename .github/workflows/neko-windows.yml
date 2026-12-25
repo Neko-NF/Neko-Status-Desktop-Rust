@@ -122,3 +122,48 @@ jobs:
             out/candidate/VERSION
           if-no-files-found: error
           retention-days: 21
+
+  desktop:
+    name: Neko / GPUI desktop
+    runs-on: windows-2025
+    needs: inventory
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check desktop toolchain
+        id: rust
+        run: |
+          rustup component add rustfmt
+          "version=$(rustc -V)" >> $env:GITHUB_OUTPUT
+          cargo fmt --manifest-path desktop/Cargo.toml --all -- --check
+      # Separate from the release tree. Never cache profiles, settings or credentials.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop/target/debug
+          key: neko-gpui-dev-msvc-${{ steps.rust.outputs.version }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', '.cargo/config.toml') }}
+      - name: Build and test locked GPUI application
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --manifest-path desktop/Cargo.toml --locked
+          cargo build --manifest-path desktop/Cargo.toml --locked
+      - name: Collect unsigned desktop experiment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path out/desktop | Out-Null
+          Copy-Item desktop/target/debug/neko-desktop.exe out/desktop/
+          Copy-Item desktop/assets/icons/PulsoIcon-LICENSE.txt out/desktop/
+          Copy-Item desktop/README.md out/desktop/
+          python tools/ci/desktop_notices.py out/desktop/THIRD-PARTY.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neko-desktop-dev-${{ github.sha }}
+          path: out/desktop/
+          if-no-files-found: error
+          retention-days: 14

@@ -92,6 +92,39 @@ pub struct History {
     previous: Option<Times>,
 }
 impl History {
+    /// One deterministic fixture for both desktop renderers.
+    #[cfg_attr(all(test, not(windows)), allow(dead_code))]
+    pub fn demo(&mut self, stale: bool, failed: bool) -> u64 {
+        let mut fixed_now = 0;
+        let mut busy = 0;
+        for i in 0..60u64 {
+            let t = i as f64;
+            let value = (24.
+                + 8. * (t * 0.4).sin()
+                + 6. * (t * 1.7).sin()
+                + if [7, 31, 49].contains(&i) { 41. } else { 0. }) as u64;
+            busy += value;
+            let used = (8000. + 900. * (t * 0.13).sin() + 5. * t + 220. * (t * 1.2).sin()) as u64;
+            fixed_now = i * INTERVAL;
+            if (18..22).contains(&i) {
+                continue;
+            }
+            let valid = !failed || i != 59;
+            let times = valid.then_some(Times {
+                kernel: (i + 1) * 100,
+                user: 0,
+                idle: (i + 1) * 100 - busy,
+                processors: 8,
+            });
+            let memory = valid.then_some((16384 << 20, (16384 - used) << 20));
+            let power = valid.then(|| Power::read(1, 1, 84));
+            self.observe(fixed_now, "14:32:05".into(), times, memory, power);
+        }
+        if stale {
+            fixed_now += 16_000;
+        }
+        fixed_now
+    }
     pub fn observe(
         &mut self,
         at: u64,
