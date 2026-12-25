@@ -4,7 +4,11 @@
 
 打开即可看 CPU、内存和电源。每 5 秒采样，最多 60 个点。第一笔 CPU 需要等待下一次采样。图表按真实时间排布，断线表示没有可靠读数。退出会清空历史。这个版本不会联网、收集前台标题、截屏或读写旧配置。
 
-## 试用
+## 试用新的横向主窗口
+
+同一轮 Windows CI 的 `neko-desktop-dev-<完整 SHA>` 是独立的 [GPUI Kit 开发包](desktop/README.md)。解压后运行 `neko-desktop.exe`。在设置中切换明暗、七种强调色或自定义 HEX，对比分栏、侧边栏与工作台。用 `--demo` 看合成趋势，`--pair-lab` 仅在本机演练配对。此程序未接管托盘，关闭即退出。参阅[设计系统](docs/DESIGN-SYSTEM.md)和[窗口技术决策](docs/NATIVE.md)。
+
+## 试用离线托盘
 
 在本仓库 [Windows CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-windows.yml?query=branch%3Ahandoff+event%3Apush) 选择默认分支 `handoff` 合并后的成功 push 运行。核对完整提交号，下载 `neko-candidate-<完整 SHA>`，解压后把其中的 `Neko-Status-Desktop-Rust-windows-x64.zip` 再解压到空目录，保留说明和第三方声明，双击 `neko-status.exe`。PR 预览仅供开发核对。正式版和预发布均未上线。详见[使用限制和回退](docs/NOTES.md)。
 
@@ -36,7 +40,7 @@ $exe = ".\target\x86_64-pc-windows-msvc\release\neko-status.exe"
 在仓库根目录运行 Cargo，让 [.cargo/config.toml](.cargo/config.toml) 对 x64 MSVC 生效。开发 ZIP 从 v0.1.0-dev.2 起静态链接 C 运行库，CI 用 dumpbin 检查 EXE 的导入表。遇到 `link.exe` 缺失时检查 C++ 组件和 SDK。上面的窗口子系统不打印控制台输出。在 Linux 可用 `cargo test --locked` 检查采样模型，运行桌面版需要 Windows。提交贡献前请读 [CONTRIBUTING](CONTRIBUTING.md) 和 [UI 标准](docs/UI-QUALITY.md)。
 
 - [主窗、按钮和快捷键](src/win/view.rs) 与 [图表](src/win/view/dashboard.rs) 只消费本机快照。[宿主](src/win/mod.rs) 接收计时器和系统事件。[托盘](src/win/tray.rs) 负责单个菜单和通知图标。
-- [采样规则](src/monitor.rs) 与 [系统读数](src/win/sensors.rs) 分离。CPU 用相邻两次总时间差扣除空闲时间，跨 15 秒或计数不连续时留空。内存是物理总量减可用量。没有协议实现，未来约束见[协议手册](handbook/02-protocol.md)。
+- [采样规则](src/monitor.rs) 与 [系统读数](src/win/sensors.rs) 分离。CPU 用相邻两次总时间差扣除空闲时间，跨 15 秒或计数不连续时留空。内存是物理总量减可用量。根托盘不联机，配对演练独立于此。完整协议约束见[协议手册](handbook/02-protocol.md)。
 - `& $exe --demo --compact --dark` 固定合成数据。还可用 `--wide`、`--failed`、`--stale`，每次先退出上一个演示窗口。`--no-tray` 在启动时模拟通知区域不可用。演示和普通实例互相独立。
 - 在干净会话用 PowerShell 7 运行 `./tools/ci/window.ps1 -Exe $exe -OutDir ./out/views`。输出目录必须是新目录。仅对刚启动的演示进程调用 [PrintWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-printwindow)，采集客户区。核对实际尺寸及 DPI，窗口受工作区限制。此脚本关闭托盘，测试两种主题和退出。真实托盘、键盘读屏、缩放和休眠需另行实操。
 - [选型依据](docs/NATIVE.md) · [当前进度](docs/NEXT.md) · [验收与发布](docs/AUTOMATION.md)

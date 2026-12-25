@@ -16,6 +16,8 @@
 
 ### 1. Windows 构建与打包
 
+根托盘程序和 `desktop/` 主窗开发包分别构建。两者均核对 C/C++ 运行库导入。GPUI 探针仅对自己启动的合成实例进行窗口级采集。图形会话或合成器不可用时查日志中的明确缺口，不生成通过证明。程序异常、错色、部分视图丢失应失败。开发包、CI 成功和旧托盘小窗截图均不能替代 [UI 验收](UI-QUALITY.md)。正式候选必须覆盖实际打包的那一套主窗及托盘。
+
 `.github/workflows/neko-windows.yml` 在 push、pull_request 与手动调度时检查。没有根 Cargo.toml 的初始交接只做清单检查。建立 Rust 工程后，根目录必须有 Cargo.toml 和 Cargo.lock。发布目标为 x86_64-pc-windows-msvc。工具链和脚本需与实际项目同步。按锁定依赖运行格式、Clippy、行为检查和 release 构建。若普通 PR 与工作分支推送重复构建，主代理可按实际分支收窄 push 范围，但保留默认分支的 push 构建。`neko-preview-<SHA>` 仅含预览 EXE，可能尚缺运行资源。
 
 尽早实现 `tools/ci/package.ps1`，带两个字符串参数 `-BinDir` 和 `-OutDir`。输入是已构建的 Windows 文件夹，输出只能来自列明的产品文件和必要资源。不得扫描、复制用户设置或把开发凭据打包。签名若可用，应在受控阶段完成并对最终字节重新核验，不将签名密钥给模型。默认分支 push 成功后将以下三个文件作为 `neko-candidate-<完整 SHA>` 上传。

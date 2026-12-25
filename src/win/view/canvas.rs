@@ -266,31 +266,33 @@ impl Colors {
                 };
             }
         }
+        // The standalone fallback mirrors the Neko Blue tokens in desktop/src/palette.rs.
+        // It never reads the main window's preferences or overrides Windows forced colors.
         if dark {
             Self {
-                bg: 0x131e28,
-                text: 0xf0f5f9,
-                muted: 0xa6bac9,
-                card: 0x1c2b38,
-                rule: 0x3a4b58,
-                tint: 0x203943,
-                cpu: 0x50d4bc,
-                memory: 0xa1b2ff,
-                action: 0x79e3ce,
-                on_action: 0x103430,
+                bg: 0x17181c,
+                text: 0xe8eaf0,
+                muted: 0xb5bdce,
+                card: 0x23252c,
+                rule: 0x3c414c,
+                tint: 0x252b39,
+                cpu: 0x91aeff,
+                memory: 0xf2b382,
+                action: 0x91aeff,
+                on_action: 0x101623,
                 hc: false,
             }
         } else {
             Self {
-                bg: 0xf4f7f9,
-                text: 0x172b3d,
-                muted: 0x536976,
+                bg: 0xf7f8fa,
+                text: 0x20232b,
+                muted: 0x535f74,
                 card: 0xffffff,
-                rule: 0xd5e0e7,
-                tint: 0xdff3ed,
-                cpu: 0x007c68,
-                memory: 0x535db9,
-                action: 0x076955,
+                rule: 0xdce1ea,
+                tint: 0xeff2f9,
+                cpu: 0x4767c4,
+                memory: 0xa25124,
+                action: 0x4767c4,
                 on_action: 0xffffff,
                 hc: false,
             }
