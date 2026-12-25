@@ -10,6 +10,9 @@ using System.Runtime.InteropServices;
 public static class NekoResidentProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     public static extern IntPtr FindWindow(string cls, string title);
+    // PowerShell coerces $null to an empty string for a string parameter.
+    // The native lookup needs a null pointer to match either diagnostic title.
+    public static IntPtr Host(string cls) { return FindWindow(cls, null); }
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
@@ -51,7 +54,7 @@ function Invoke-SecondLaunch($Options) {
 
 function Test-Resident([bool]$Disabled) {
     $cls = 'NekoDesktop.Demo.v1'
-    if ([NekoResidentProbe]::FindWindow($cls,$null) -ne [IntPtr]::Zero) {
+    if ([NekoResidentProbe]::Host($cls) -ne [IntPtr]::Zero) {
         throw 'A demo host already exists. Use a clean test session.'
     }
     $options = @('--demo','--ci-probe','--tray','--light')
@@ -59,7 +62,7 @@ function Test-Resident([bool]$Disabled) {
     $app = Start-Process -FilePath $Exe -ArgumentList $options -PassThru
     try {
         $window = Get-DemoWindow $app
-        $sink = [NekoResidentProbe]::FindWindow($cls,$null)
+        $sink = [NekoResidentProbe]::Host($cls)
         if (!(Test-Owner $app $sink)) { throw 'No owned demo host.' }
         [void][NekoResidentProbe]::ShowWindowAsync($window,6)
         $timer = [Diagnostics.Stopwatch]::StartNew()
