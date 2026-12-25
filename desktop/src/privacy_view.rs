@@ -458,7 +458,7 @@ impl Desktop {
             )
             .child(text(
                 format!(
-                    "本机规则 {} 条，仅检查前台。色块仍可能透露配色与布局。",
+                    "本机规则 {} 条。此处只模拟前台，截图色块仍可能透露配色与布局。",
                     self.profile.rules.len()
                 ),
                 13.,

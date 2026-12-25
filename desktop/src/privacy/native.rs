@@ -5,6 +5,7 @@ use super::{
 };
 use zeroize::Zeroizing;
 
+pub(super) mod picker;
 #[cfg(windows)]
 mod windows;
 
@@ -26,8 +27,31 @@ pub(super) enum Omitted {
     Retry,
     Locked,
     Excluded,
+    UnknownOwner,
+    Screen(ScreenBlock),
     Unavailable,
     NoCaption,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScreenBlock {
+    OwnWindow,
+    Excluded,
+    Secondary,
+    Changed,
+    Unknown,
+}
+
+impl ScreenBlock {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::OwnWindow => "请先最小化 Neko",
+            Self::Excluded => "主屏有已排除的应用",
+            Self::Secondary => "请将当前窗口移到主屏",
+            Self::Changed => "主屏或窗口已变化",
+            Self::Unknown => "无法确认主屏窗口",
+        }
+    }
 }
 
 pub(super) struct Cancelled;
@@ -80,6 +104,8 @@ const UNAVAILABLE: Failure = Failure::Omit(Omitted::Unavailable);
 const WIDTH: usize = 96;
 const HEIGHT: usize = 60;
 
+mod screen_guard;
+
 trait Source {
     type Process;
     fn unlocked(&self) -> bool;
@@ -95,7 +121,7 @@ trait Source {
 
 fn collect_from(
     scope: Scope<'_>,
-    source: &impl Source,
+    source: &impl screen_guard::Inspect,
     current: impl Fn() -> bool,
 ) -> Result<Collection, Cancelled> {
     if !current() {
@@ -123,7 +149,7 @@ fn collect_from(
 
 fn observe(
     scope: &Scope<'_>,
-    source: &impl Source,
+    source: &impl screen_guard::Inspect,
     current: impl Fn() -> bool,
 ) -> Attempt<Collection> {
     // The input desktop and window owner checks can both block. If the
@@ -142,12 +168,15 @@ fn observe(
         current().then_some(found).ok_or(Failure::Cancelled)
     };
     let focus = foreground()?;
-    if matches!(focus.hwnd, 0 | -1)
-        || focus.tid == 0
-        || focus.pid == 0
-        || focus.pid == std::process::id()
-    {
+    if matches!(focus.hwnd, 0 | -1) || focus.tid == 0 || focus.pid == 0 {
         return Err(UNAVAILABLE);
+    }
+    if focus.pid == std::process::id() {
+        let mut items = scope.omit(Omitted::Unavailable);
+        if scope.screen {
+            items.screen = Err(Omitted::Screen(ScreenBlock::OwnWindow));
+        }
+        return Ok(items);
     }
     let stable = || (foreground()? == focus).then_some(()).ok_or(UNAVAILABLE);
     let identify = || {
@@ -168,6 +197,11 @@ fn observe(
         return Err(Failure::Omit(Omitted::Excluded));
     }
 
+    // A UWP frame can display a different application's title. The host
+    // basename cannot establish that the real app passed the exclusions.
+    if !scope.rules.is_empty() && hosted(&name) {
+        return Err(Failure::Omit(Omitted::UnknownOwner));
+    }
     let read = || {
         stable()?;
         let units = source.length(focus).ok_or(UNAVAILABLE)?;
@@ -189,13 +223,16 @@ fn observe(
     let first = caption.then(read).transpose()?;
     let screen = if scope.screen {
         stable()?;
-        let protected = source.image(stable)?;
+        let protected = match screen_guard::capture(source, focus, scope.rules, &current, stable) {
+            Err(Failure::Omit(why @ Omitted::Screen(_))) => Err(why),
+            result => result?.ok_or(Omitted::Unavailable),
+        };
         // Reopen and match the executable before another caption query.
         // A failed image still needs this check to keep an authorized title.
         if identify()?.0 != name || caption.then(read).transpose()? != first {
             return Err(UNAVAILABLE);
         }
-        protected.ok_or(Omitted::Unavailable)
+        protected
     } else {
         Err(Omitted::Off)
     };
@@ -221,6 +258,10 @@ fn observe(
 enum Text {
     Skipped(usize),
     Read(Zeroizing<String>),
+}
+
+fn hosted(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ApplicationFrameHost.exe")
 }
 
 fn exact(buffer: &[u16], units: usize) -> Option<Zeroizing<String>> {
