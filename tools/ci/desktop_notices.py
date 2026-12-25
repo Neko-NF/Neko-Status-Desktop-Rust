@@ -89,6 +89,41 @@ ROOT_MIT = {
 }
 
 
+def local_notice(filename, checksum):
+    # Windows checkouts may convert LF to CRLF. Never download texts at build time.
+    text = Path(__file__).with_name("licenses").joinpath(filename).read_text(encoding="utf-8")
+    if hashlib.sha256(text.encode()).hexdigest() != checksum:
+        raise ValueError(f"Unexpected supplemental license text in {filename}")
+    return text
+
+
+def embedded_notices(name, revision, records, entries):
+    # The crates' Apache files alone do not cover these adapted MIT snippets.
+    if name not in {"gpui", "gpui_renderer_d3d11"}:
+        return
+    if revision != "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9":
+        raise ValueError(f"Recheck embedded rendering notices for {name}")
+    shader = name == "gpui_renderer_d3d11"
+    location = "shaders.hlsl#L1291" if shader else "platform.rs#L1838"
+    source = f"https://github.com/zed-industries/gpui/blob/{revision}/crates/{name}/src/"
+    records.extend([
+        source + location,
+        "https://github.com/microsoft/terminal/blob/1283c0f5b99a2961673249fa77c6b986efb5086c/LICENSE",
+    ])
+    entries["Microsoft Terminal (MIT)"] = local_notice(
+        "Terminal-LICENSE.txt", "ad0cf28f3381ca9bb0bf101d127402d44c17bfa0991e1a00bff7ae6679e9dada"
+    )
+    if shader:
+        slug = "https://github.com/EricLengyel/Slug/blob/be3c13eb7d63f9e8aa5c583e42d92c374cb91d98/"
+        records.extend([source + "shaders.hlsl#L1085", slug + "LICENSE-MIT", slug + "NOTICE"])
+        entries["Slug LICENSE-MIT"] = local_notice(
+            "Slug-LICENSE-MIT.txt", "8b284b866415649e107444b72f35f6931ba2adcddef2febb83b25ed99b10f0f0"
+        )
+        entries["Slug NOTICE"] = local_notice(
+            "Slug-NOTICE.txt", "37d1aff22dfd8feae3ec59fe279ede7f3309c4078ddc1f48662c7be48f26c628"
+        )
+
+
 def dependencies():
     data = json.loads(subprocess.check_output([
         "cargo", "metadata", "--format-version", "1", "--locked",
@@ -173,8 +208,29 @@ def main(destination):
             unresolved.append(f"{name} {version}")
             records.append("No notice file in crate. Review upstream attribution before distribution.")
             records.extend(package["authors"])
-            if "MIT" in (package["license"] or ""):
+            # mac predates Cargo's VCS metadata. Its entire published tree matches
+            # the release commit, including the README declaring Rust's dual terms.
+            if name == "mac" and checksum == "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4":
+                records.extend([
+                    "本开发包选择 Apache-2.0。清单与 README 声明双许可，归档未附单独版权文本。",
+                    "https://github.com/reem/rust-mac/blob/66afc663b68a65633ea165c742b5a9c6734581c2/README.md#license",
+                    "https://www.apache.org/licenses/LICENSE-2.0.txt",
+                ])
+                entries["Apache License 2.0 (ASF)"] = local_notice(
+                    "Apache-2.0.txt", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+                )
+            elif "MIT" in (package["license"] or ""):
+                if name == "seahash" and revision == "94b632aeac099031c373599313d5b5f0acbbaec0":
+                    records.extend([
+                        "发布清单声明 MIT。上游后续合并 !8 仅增补许可文本，未列版权人。",
+                        "合并记录经镜像核对，仍待直接核实上游。以上作者取自清单。",
+                        "https://docs.rs/crate/seahash/4.1.0/source/Cargo.toml.orig",
+                        "https://gitlab.redox-os.org/redox-os/seahash/-/merge_requests/8",
+                        "https://gitlab.redox-os.org/redox-os/seahash/-/blob/74c02182146d1edd7c91a9e6eddefc7390682a70/LICENSE",
+                        "https://opensource.org/license/mit",
+                    ])
                 entries["MIT terms (copyright notice not verified)"] = MIT
+        embedded_notices(name, revision, records, entries)
         for filename, content in sorted(entries.items()):
             number = documents.setdefault(content, len(documents) + 1)
             records.append(f"    [{number}] {filename}")

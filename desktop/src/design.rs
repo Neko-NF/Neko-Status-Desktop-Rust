@@ -2,6 +2,11 @@
 use gpui_kit::{prelude::*, *};
 use std::sync::Arc;
 
+pub const UI_FONT: &str = if cfg!(windows) {
+    "Microsoft YaHei UI"
+} else {
+    "Noto Sans CJK SC"
+};
 pub const MAX_BODY: f32 = 1840.;
 
 pub fn row() -> Div {

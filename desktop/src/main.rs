@@ -1,5 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! Desktop candidate. Standalone until the notification host and UI can share a lifecycle.
+//! GPUI only owns the visible surface. The Windows resident owns live samples.
 mod chart;
 mod design;
 mod lab_view;
@@ -12,8 +12,12 @@ mod palette;
 mod placement;
 mod preferences;
 #[cfg(windows)]
+mod resident;
+#[cfg(windows)]
 #[path = "../../src/win/sensors.rs"]
 mod sensors;
+#[cfg(windows)]
+mod session;
 mod settings;
 mod system_accent;
 
@@ -94,6 +98,7 @@ struct Desktop {
     layout: Layout,
     page: Page,
     history: History,
+    tray: bool,
     fixed: Option<u64>,
     minutes: u8,
 
@@ -113,37 +118,15 @@ fn flag(name: &str) -> bool {
 }
 
 impl Desktop {
-    fn new(demo: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        demo: bool,
+        mut history: History,
+        tray: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         placement::track(window, cx, !demo);
-        let mut history = History::default();
         let fixed = demo.then(|| history.demo(flag("--stale"), flag("--failed")));
-        #[cfg(windows)]
-        if !demo {
-            sensors::sample(&mut history);
-            cx.spawn_in(window, async move |weak, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(monitor::INTERVAL))
-                        .await;
-                    if weak
-                        .update_in(cx, |s, w, cx| {
-                            sensors::sample(&mut s.history);
-                            cx.set_reduce_motion(s.prefs.still || system_accent::reduce_motion());
-                            if s.prefs.accent == Accent::System
-                                && s.scheme.ink(Accent::System) != s.ink
-                            {
-                                s.refresh_theme(w, cx, false);
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
         let keys = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         keys[Home as usize].focus(window, cx);
         let persist = !flag("--demo")
@@ -228,6 +211,7 @@ impl Desktop {
             layout,
             page: Page::Overview,
             history,
+            tray,
             fixed,
             minutes: 5,
 
@@ -346,7 +330,12 @@ impl Desktop {
             }
             (true, "w") => {
                 self.leave_lab(cx);
-                w.minimize_window();
+                cx.stop_propagation();
+                if self.tray {
+                    w.remove_window();
+                } else {
+                    w.minimize_window();
+                }
                 return;
             }
             (true, ",") => Settings,
@@ -631,20 +620,15 @@ impl Render for Desktop {
                 68.
             };
         let body = if self.page == Page::Overview {
-            self.overview(area, tall, cx)
+            self.overview(area, tall, w, cx)
         } else {
             self.secondary(small, cx)
-        };
-        let font = if cfg!(windows) {
-            "Microsoft YaHei UI"
-        } else {
-            "Noto Sans CJK SC"
         };
         div()
             .flex()
             .when(!side, |e| e.flex_col())
             .size_full()
-            .font_family(font)
+            .font_family(UI_FONT)
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
             .on_key_down(cx.listener(Self::key))
@@ -687,9 +671,12 @@ fn startup_failure(cx: &mut App) {
     cx.quit();
 }
 
-fn open_desktop(cx: &mut App) {
-    let demo = !cfg!(windows) || flag("--demo") || flag("--pair-lab");
-    gpui_kit::init(cx);
+fn open_desktop(
+    cx: &mut App,
+    demo: bool,
+    history: History,
+    tray: bool,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Desktop>)>> {
     let mut options = placement::options(cx, !demo);
     if let Some(bar) = &mut options.titlebar {
         bar.title = Some(
@@ -701,9 +688,14 @@ fn open_desktop(cx: &mut App) {
             .into(),
         );
     }
-    let task = gpui_kit::open_window(options, cx, move |w, cx| {
-        cx.new(|cx| Desktop::new(demo, w, cx))
-    });
+    gpui_kit::open_window(options, cx, move |w, cx| {
+        cx.new(|cx| Desktop::new(demo, history, tray, w, cx))
+    })
+}
+
+fn standalone(cx: &mut App) {
+    gpui_kit::init(cx);
+    let task = open_desktop(cx, true, History::default(), false);
     cx.spawn(async move |cx| {
         if task.await.is_err() {
             cx.update(startup_failure);
@@ -715,22 +707,42 @@ fn open_desktop(cx: &mut App) {
 fn main() {
     let app = gpui_kit::application();
     #[cfg(not(windows))]
-    app.run(open_desktop);
+    app.run(standalone);
     #[cfg(windows)]
     // The default GPUI Windows startup panics if graphics initialization fails.
     // Attach explicitly so that failing Direct3D can leave a visible recovery path.
-    app.with_windowing(WindowingRequest::Headless).run(|cx| {
-        let graphics =
-            cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
-        cx.spawn(async move |cx| {
-            if graphics.await.is_ok() {
-                cx.update(open_desktop);
-            } else if flag("--demo") && flag("--ci-probe") {
-                std::process::exit(77);
-            } else {
-                cx.update(startup_failure);
+    {
+        // A pairing rehearsal never participates in the resident app, even when
+        // --tray is present. Standard demo probes keep the close-to-exit contract.
+        let host = if flag("--pair-lab") || (flag("--demo") && !flag("--tray")) {
+            None
+        } else {
+            match resident::start(flag("--demo"), flag("--no-tray")) {
+                Ok(host) => Some(host),
+                Err(resident::StartError::AlreadyRunning) => return,
+                Err(resident::StartError::Unavailable) => return session::host_error(),
             }
-        })
-        .detach();
-    });
+        };
+        app.with_windowing(WindowingRequest::Headless)
+            .run(move |cx| {
+                let graphics = cx
+                    .request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+                cx.spawn(async move |cx| {
+                    if graphics.await.is_ok() {
+                        if let Some((guard, events)) = host {
+                            cx.update(|cx| session::run(guard, events, cx));
+                        } else {
+                            cx.update(standalone);
+                        }
+                    } else if flag("--demo") && flag("--ci-probe") {
+                        drop(host);
+                        std::process::exit(77);
+                    } else {
+                        drop(host);
+                        cx.update(startup_failure);
+                    }
+                })
+                .detach();
+            });
+    }
 }

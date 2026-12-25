@@ -167,3 +167,7 @@ jobs:
           path: out/desktop-views/*.png
           if-no-files-found: error
           retention-days: 14
+      - name: Exercise GPUI resident and no-tray recovery
+        if: steps.probe.outputs.views == 'true'
+        timeout-minutes: 2
+        run: ./tools/ci/desktop-resident.ps1 -Exe "$PWD/out/desktop/neko-desktop.exe"

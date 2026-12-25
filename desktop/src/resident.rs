@@ -1,0 +1,339 @@
+//! The shell, popup menu and sampling clock belong to a single Win32 thread.
+//! Only owned snapshots and commands cross into the GPUI event loop.
+use crate::{
+    monitor::{History, INTERVAL},
+    sensors,
+};
+use async_channel::{Receiver, Sender, WeakSender};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    ptr::{null, null_mut},
+    sync::mpsc,
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        UI::WindowsAndMessaging::*,
+    },
+    core::w,
+};
+
+#[path = "../../src/win/tray.rs"]
+mod tray;
+
+const SHOW: u32 = WM_APP + 1;
+const QUIT: u32 = WM_APP + 4;
+const CLOCK: usize = 1;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+pub enum Event {
+    Open,
+    Exit,
+    Sample(History),
+    Tray(bool),
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    AlreadyRunning,
+    Unavailable,
+}
+
+pub struct Guard {
+    sink: usize,
+    events: WeakSender<Event>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(events) = self.events.upgrade() {
+            events.close();
+        }
+        if let Some(worker) = self.worker.take() {
+            // The receiver may have closed first. Wake the pump in either case.
+            // SAFETY: WM_NULL carries no pointer or command, even after HWND reuse.
+            if !worker.is_finished() {
+                unsafe { PostMessageW(self.sink as HWND, WM_NULL, 0, 0) };
+            }
+            let _ = worker.join();
+        }
+    }
+}
+
+pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), StartError> {
+    let (tx, rx) = async_channel::bounded(8);
+    let events = tx.downgrade();
+    let (ready, result) = mpsc::sync_channel(1);
+    let worker = thread::Builder::new()
+        .name("neko-resident".into())
+        .spawn(move || {
+            DEMO.set(demo);
+            CHANNEL.with(|slot| {
+                let _ = slot.set(tx.clone());
+            });
+            let owner = match Owner::create(demo, no_tray) {
+                Ok(owner) => owner,
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
+            let mut tray = tray::Tray::new(owner.sink, owner.icon, no_tray);
+            let _ = tx.try_send(Event::Tray(tray.active));
+            sample(&tx);
+            if ready.send(Ok(owner.sink as usize)).is_ok() {
+                dispatch(&mut tray, &tx);
+            }
+            // Drop the shell registration and menu before their owner and icon.
+            drop(tray);
+            drop(owner);
+        })
+        .map_err(|_| StartError::Unavailable)?;
+    match result.recv().unwrap_or(Err(StartError::Unavailable)) {
+        Ok(sink) => Ok((
+            Guard {
+                sink,
+                events,
+                worker: Some(worker),
+            },
+            rx,
+        )),
+        Err(error) => {
+            let _ = worker.join();
+            Err(error)
+        }
+    }
+}
+
+struct Owner {
+    mutex: HANDLE,
+    instance: HINSTANCE,
+    class: *const u16,
+    sink: HWND,
+    icon: HICON,
+}
+
+impl Owner {
+    fn create(demo: bool, no_tray: bool) -> Result<Self, StartError> {
+        let (class, lock) = if demo {
+            (w!("NekoDesktop.Demo.v1"), w!("Local\\NekoDesktop.Demo.v1"))
+        } else {
+            (
+                w!("NekoDesktop.Resident.v1"),
+                w!("Local\\NekoDesktop.Resident.v1"),
+            )
+        };
+        // SAFETY: static UTF-16 names. All GUI handles stay on this thread.
+        unsafe {
+            let mutex = CreateMutexW(null(), 0, lock);
+            if mutex.is_null() {
+                return Err(StartError::Unavailable);
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(mutex);
+                // Another process can be between CreateMutex and CreateWindow.
+                for _ in 0..20 {
+                    let other = FindWindowW(class, null());
+                    if !other.is_null() && PostMessageW(other, SHOW, 0, 0) != 0 {
+                        return Err(StartError::AlreadyRunning);
+                    }
+                    thread::sleep(Duration::from_millis(40));
+                }
+                return Err(StartError::Unavailable);
+            }
+
+            let instance = GetModuleHandleW(null());
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(resident),
+                hInstance: instance,
+                lpszClassName: class,
+                ..Default::default()
+            };
+            if instance.is_null() || RegisterClassW(&wc) == 0 {
+                CloseHandle(mutex);
+                return Err(StartError::Unavailable);
+            }
+            TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+            // Explorer broadcasts reach hidden top-level windows, not HWND_MESSAGE.
+            let owner = Self {
+                mutex,
+                instance,
+                class,
+                sink: CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    class,
+                    null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    instance,
+                    null(),
+                ),
+                icon: if no_tray || TASKBAR.get() == 0 {
+                    null_mut()
+                } else {
+                    tray::icon()
+                },
+            };
+            if owner.sink.is_null() || SetTimer(owner.sink, CLOCK, INTERVAL as u32, None) == 0 {
+                return Err(StartError::Unavailable);
+            }
+            Ok(owner)
+        }
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        // SAFETY: created here, used after the dispatch loop or during startup rollback.
+        unsafe {
+            if !self.sink.is_null() {
+                KillTimer(self.sink, CLOCK);
+                DestroyWindow(self.sink);
+            }
+            UnregisterClassW(self.class, self.instance);
+            if !self.icon.is_null() {
+                DestroyIcon(self.icon);
+            }
+            CloseHandle(self.mutex);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Pending {
+    open: bool,
+    exit: bool,
+    tick: bool,
+    restore: bool,
+    menu: Option<(usize, isize)>,
+}
+
+thread_local! {
+    static DEMO: Cell<bool> = const { Cell::new(false) };
+    static TASKBAR: Cell<u32> = const { Cell::new(0) };
+    static MENU: Cell<bool> = const { Cell::new(false) };
+    static CHANNEL: OnceCell<Sender<Event>> = const { OnceCell::new() };
+    static HISTORY: RefCell<History> = RefCell::new(History::default());
+    static PENDING: Cell<Pending> = Cell::default();
+}
+
+fn sample(tx: &Sender<Event>) {
+    if DEMO.get() || tx.is_closed() {
+        return;
+    }
+    HISTORY.with(|history| {
+        if let Ok(mut history) = history.try_borrow_mut() {
+            sensors::sample(&mut history);
+            // Preserve ongoing observations while the UI is busy. Later snapshots
+            // contain the entire rolling history. Reserve space for commands.
+            if tx.len() < 2 {
+                let _ = tx.try_send(Event::Sample(history.clone()));
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    let mut pending = PENDING.get();
+    match msg {
+        WM_TIMER if wp == CLOCK => pending.tick = true,
+        WM_POWERBROADCAST if wp == PBT_APMRESUMEAUTOMATIC as usize => pending.tick = true,
+        WM_CLOSE => pending.exit = true,
+        WM_ENDSESSION if wp != 0 => pending.exit = true,
+        SHOW => pending.open = true,
+        WM_NULL => {}
+        _ if msg != 0 && msg == TASKBAR.get() => pending.restore = true,
+        tray::NOTIFY if tray::is_action(lp) && !MENU.get() => pending.menu = Some((wp, lp)),
+        // SAFETY: forward the unchanged message on its owning thread.
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    PENDING.set(pending);
+    let closed = CHANNEL.with(|slot| {
+        let Some(tx) = slot.get() else { return true };
+        // The shell's modal loop dispatches timers even while TrackPopupMenu is active.
+        if (msg == WM_TIMER || msg == WM_POWERBROADCAST) && !pending.exit {
+            sample(tx);
+        }
+        tx.is_closed()
+    });
+    if (closed || pending.exit || pending.open || pending.restore) && MENU.replace(false) {
+        // SAFETY: only cancel the active popup here. Its owner drops it after return.
+        unsafe { EndMenu() };
+    }
+    // GetMessage can dispatch a sent broadcast and keep waiting. Make sure
+    // Explorer restarts and synchronous close requests reach the outer loop.
+    // SAFETY: post to the sink processing this message, with no borrowed data.
+    unsafe {
+        if msg != WM_NULL && InSendMessage() != 0 {
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+        }
+    }
+    isize::from(msg == WM_POWERBROADCAST)
+}
+
+fn dispatch(tray: &mut tray::Tray, tx: &Sender<Event>) {
+    let mut msg = MSG::default();
+    let mut open = false;
+    let mut active = tray.active;
+    while !tx.is_closed() {
+        // SAFETY: this is the private shell thread, not GPUI's message pump.
+        unsafe {
+            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        while !tx.is_closed() {
+            let pending = PENDING.take();
+            if pending.exit {
+                let _ = tx.force_send(Event::Exit);
+                return;
+            }
+            if pending.restore {
+                tray.add();
+            } else if pending.tick {
+                tray.check();
+            }
+            if active != tray.active {
+                active = tray.active;
+                let _ = tx.force_send(Event::Tray(active));
+            }
+            open |= pending.open;
+            if let Some((wp, lp)) = pending.menu {
+                MENU.set(true);
+                let action = tray.event(wp, lp);
+                MENU.set(false);
+                match action {
+                    Some(QUIT) => {
+                        let _ = tx.force_send(Event::Exit);
+                        return;
+                    }
+                    Some(SHOW) => open = true,
+                    _ => {}
+                }
+                continue;
+            }
+            if open && tx.len() < 6 {
+                let _ = tx.try_send(Event::Open);
+                open = false;
+            }
+            break;
+        }
+    }
+    if !tx.is_closed() {
+        let _ = tx.force_send(Event::Exit);
+    }
+}
