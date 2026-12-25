@@ -10,6 +10,14 @@ mod editor;
 mod view;
 use editor::{Editor, Mode};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Deadlines {
+    remaining: u64,
+    ready: bool,
+    active: bool,
+    renewable: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     editor: Option<Editor>,
@@ -108,6 +116,48 @@ impl Desktop {
         }
     }
 
+    // Only redraw for a visible deadline, including the end of the
+    // confirmation guard. The panel has no periodic network activity.
+    fn account_deadlines(&self) -> Deadlines {
+        if let Some(form) = &self.user.editor {
+            return Deadlines {
+                remaining: form.seconds(&self.user.site),
+                ..Default::default()
+            };
+        }
+        let host = self.host.borrow();
+        let Status::Known(who) = host.account.status() else {
+            return Deadlines::default();
+        };
+        let now = account::now();
+        let (remaining, ready) = match self.user.confirm {
+            Some((id, at)) => (
+                match id {
+                    SignOut => Operation::Logout.seconds(who.site),
+                    RenewLogin => Operation::Refresh.seconds(who.site),
+                    _ => 0,
+                },
+                at.elapsed() >= Duration::from_millis(600),
+            ),
+            None => (Operation::Me.seconds(who.site), false),
+        };
+        Deadlines {
+            remaining,
+            ready,
+            active: who.expires.is_some_and(|e| e > now),
+            renewable: !who.check_password && who.renewal_until > now,
+        }
+    }
+
+    fn keep_account_focus(&self, deadlines: Deadlines, w: &mut Window, cx: &mut Context<Self>) {
+        let focused = |id: Intent| self.keys[id as usize].is_focused(w);
+        if (!deadlines.active && (focused(ChangePassword) || focused(RefreshProfile)))
+            || (!deadlines.renewable && focused(RenewLogin))
+        {
+            self.keys[AccountPage as usize].focus(w, cx);
+        }
+    }
+
     pub(super) fn open_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !w.is_visible() || !w.is_window_active() || self.ask_close {
             return;
@@ -124,6 +174,7 @@ impl Desktop {
         self.keys[AccountPage as usize].focus(w, cx);
         self.user.task = Some(cx.spawn_in(w, async move |weak, cx| {
             let mut delay = 100;
+            let mut last = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(delay))
@@ -140,7 +191,10 @@ impl Desktop {
                             return false;
                         }
                         let finished = s.host.borrow_mut().account.poll();
-                        if finished {
+                        // Cleanup after a blur can finish while the user is
+                        // already back on this page. It need not be our poll
+                        // that consumes the result.
+                        if finished || (s.user.waiting && !s.host.borrow().account.busy()) {
                             s.after_account(w, cx);
                         }
                         delay = if s.user.waiting
@@ -149,9 +203,11 @@ impl Desktop {
                             }) {
                             100
                         } else {
-                            1000
+                            500
                         };
-                        if !s.user.waiting {
+                        let deadlines = s.account_deadlines();
+                        if !s.user.waiting && last.replace(deadlines) != Some(deadlines) {
+                            s.keep_account_focus(deadlines, w, cx);
                             cx.notify()
                         }
                         true

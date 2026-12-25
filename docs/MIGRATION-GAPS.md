@@ -7,7 +7,7 @@
 |编号|发现与影响|下一次有判别力的验证|
 |---|---|---|
 |02、17|S health 仅存活，health/ready 还查数据库。旧版任意 HTTP 及写入式探测会误导。|用户发起无凭据 GET，只认 HTTP 200、成功信封、status 和 database 均 ready。原服务已回读。Windows 复验 404、HTML、503、Retry-After、取消、改址。探测不能代表已配对。|
-|03、04|S auth/register 成功已创建桌面会话，重名 409。auth/login 可带 256×256 PNG 头像，统一 96 KiB 上限可能误拒。lib/desktop-auth.ts 对刷新令牌和 clientInstanceId 绑定并轮换。|注册需主动确认，超时不自动重发。登录和注册成功回复单设 512 KiB 上限。已隔离实测注册、注销、另行登录换钥与重名。尚缺持续登录、改密、离线恢复与换服清理。刷新令牌只能轮换一次，注销刷新会话不能证明已有访问令牌立刻失效。|
+|03、04|S auth/register 成功已创建桌面会话，重名 409。auth/login 可带 256×256 PNG 头像，统一 96 KiB 上限可能误拒。lib/desktop-auth.ts 对刷新令牌和 clientInstanceId 绑定并轮换。|注册需主动确认，超时不自动重发。登录和注册成功回复单设 512 KiB 上限。已隔离实测注册、注销、另行登录换钥与重名。独立登录后可主动刷新、续期与改密。续期先移除旧记录，丢回执要重新登录。仅本机退出不请求服务器。待实测锁屏、重启、离线、换服与 WinCred 故障，补头像和资料编辑。刷新令牌只能轮换一次，注销刷新会话不能证明已有访问令牌立刻失效。|
 |05、05b|S auth/device-key 按账号、指纹和 purpose 处理。device/validate 只读，403 即使有 valid 也拒绝。显式未绑定不能宣称远端绑定。v2/status/report 第 129–163 行可能重绑、清空历史。|逐轮验证，报告用空指纹。禁止用先查再写模拟条件绑定。对空绑定手输密钥，需核实服务新增不覆盖接口或同等方案。|
 |07、08、12|S v2/status/report 需要 multipart 的 data.deviceKey，保存前删除。相同 appName 且相隔不足 10 分钟可合并。缺图或媒体可能沿用旧值。devices 用小于 5 分钟，widget/status 用 15 分钟。|空库确认仅应用的名称，图像停发后旧图可留存。核对显示分组和真实屏幕、电池缺测。状态成功不推断图片成功。校验 lifecycle 事件回显，断网和撤销后不补传，不承诺立即离线或删除旧图。独立 device/meta 不得绕过停发。|
 |09–11|16×10 保护图仍可看出背景布局。只开图也须本地读前台程序名。已支持窗口列表。有名单且本轮允许截图时另核对主屏相交进程。透明、遮挡、瞬态和跨屏有误判风险。旧版独立截图节奏、清晰度、直接点选和立即截图仍是有效差异。|先验证真实选区、最终像素预览、单次确认、遮挡与整张跳过。清晰图只能手动预览成图后确认发送。验证定时和自动仅发送保护图，独立间隔生效，失败不回落原图。|
@@ -30,7 +30,7 @@
 - v2 安装与便携同用 `%APPDATA%\Neko Next Electron\profile.v1.json` 和 `.bak`。开发版 `Neko Next Electron Dev`、隔离根 `NEKO_NEXT_HOME` 和 `legacy` 不作为普通导入源。见 `client/host/main.ts:20–35,396–397`、`store.ts:445–452`。v2 备份可能无地址、无凭据。勿把其它同名 profile 或浏览器缓存当设置。
 - Rust `desktop/src/migration/sources.rs` 在 Windows 普通模式响应预览。按 v2、四个 v1 目录，每个主文件在备份前，列举最多十份可打开文件的来源和修改时间。仅列举时不读正文。参照 [VS Code 配置预览](https://code.visualstudio.com/docs/configure/profiles)，先选一份，再核对与当前设置的差异。只解析所选文件，不拼接多份或自动改选。旧文件只读。v2 限 128 KiB，v1 限 4 MiB，验证 UTF-8、重复键、深度、普通文件和路径，拒绝硬链接及重解析点。
 - 为防旧版恢复主文件后继续导入更旧的备份，预览和提交还核对排在前面各路径的缺失、错误或元数据状态，复算可读且未超限文件的字节摘要。预览不占用文件，确认时用 [FILE_SHARE_READ](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) 持有所选来源，直到本机替换完成。没有跨目录事务。核实本机磁盘较慢或十份配置接近上限时同步提交的耗时。
-- Rust `desktop/src/preferences.rs`、`preferences/profile.rs` 写 `%LOCALAPPDATA%\NekoStatusDesktopRust\settings-v1`，格式为 `version=1`、`active`、`undo`，两组值均含 `appearance`（模式、深色时段、主题色、备用色、高对比与减动）、`interval`、`rules`。仅无新文件时读旧 Rust `appearance-v1`。暂存、同步、回读、复查、同目录替换和目标回读完成才更新内存。导入前值与当前值同文件，能撤回一次导入，无法靠它修复整份损坏文件。WinCred 用户级 `Neko-NF/NekoStatusDesktopRust/device-v1` 另存经确认的服务源和设备密钥，授权只在内存。
+- Rust `desktop/src/preferences.rs`、`preferences/profile.rs` 写 `%LOCALAPPDATA%\NekoStatusDesktopRust\settings-v1`，格式为 `version=1`、`active`、`undo`，两组值均含 `appearance`（模式、深色时段、主题色、备用色、高对比与减动）、`interval`、`rules`。仅无新文件时读旧 Rust `appearance-v1`。暂存、同步、回读、复查、同目录替换和目标回读完成才更新内存。导入前值与当前值同文件，能撤回一次导入，无法靠它修复整份损坏文件。WinCred 用户级 `Neko-NF/NekoStatusDesktopRust/device-v1` 另存经确认的服务源和设备密钥，分享授权只在内存。用户勾选「记住登录」时，独立的 `account-v1` 保存版本、服务源、UID、登录实例、续期到期时间和刷新令牌及校验值，密码和访问令牌不落盘。不从旧配置恢复，导入和回退不改这两项。
 
 | main 键与默认或含义 | rewrite-v2 对应项 | Rust 行为与剩余工作 |
 | --- | --- | --- |

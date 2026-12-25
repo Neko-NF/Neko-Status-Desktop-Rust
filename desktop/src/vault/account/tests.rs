@@ -231,3 +231,36 @@ fn cancellation_cleanup_cannot_erase_an_external_replacement() {
     assert_eq!(result, Err(AccountError::Unverified));
     assert!(memory.read().unwrap().unwrap() == other);
 }
+
+#[test]
+fn recheck_identity_after_desktop_validation_before_mutating_the_slot() {
+    let memory = Memory::default();
+    let original = item(Uuid::new_v4(), FIRST);
+    let other = encode(&item(Uuid::new_v4(), "different")).unwrap();
+    let replace_during_check = || {
+        let checks = allow_checks(1);
+        let memory = memory.clone();
+        let other = other.clone();
+        move || {
+            if !checks() {
+                memory.0.lock().unwrap().bytes = Some(other.clone());
+            }
+            true
+        }
+    };
+    let mut writer = AccountVault::load(memory.clone()).0;
+    assert_eq!(
+        writer.save(&original, replace_during_check()),
+        Err(AccountError::Locked)
+    );
+    assert!(memory.read().unwrap().unwrap() == other);
+    memory.0.lock().unwrap().bytes = Some(encode(&original).unwrap());
+    let mut reader = AccountVault::load(memory.clone()).0;
+    assert!(reader.unchanged());
+    assert!(matches!(
+        reader.take(replace_during_check()),
+        Err(AccountError::Locked)
+    ));
+    assert!(!reader.unchanged());
+    assert!(memory.read().unwrap().unwrap() == other);
+}

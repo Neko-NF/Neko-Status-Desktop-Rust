@@ -382,3 +382,70 @@ impl Member {
         State::Known(self).finish(Problem(failure(fault)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(name: &str) -> Profile {
+        Profile {
+            id: 7,
+            username: name.into(),
+            email: None,
+            admin: false,
+        }
+    }
+
+    fn pending(delivery: Delivery) -> Outcome {
+        let site = "https://example.org";
+        let until = 1_900_000_000;
+        let secret = Renewal::restore(
+            site,
+            7,
+            uuid::Uuid::new_v4(),
+            until,
+            Zeroizing::new("temporary-account-credential".into()),
+        )
+        .unwrap();
+        Outcome {
+            state: State::Known(Box::new(Member {
+                origin: site.into(),
+                uid: 7,
+                renewal_until: until,
+                material: Material::Temporary(secret),
+                profile: Some(profile("before")),
+                access: None,
+                check_password: false,
+            })),
+            message: Some(Done("ok")),
+            delivery,
+        }
+    }
+
+    #[test]
+    fn profile_is_published_only_while_the_request_is_current() {
+        for valid in [false, true] {
+            let result = pending(Delivery::Profile(profile("after")))
+                .publish(Job::Remote(Operation::Me), valid);
+            let State::Known(member) = result.state else {
+                panic!("lost session")
+            };
+            assert_eq!(
+                member.profile.as_ref().unwrap().username,
+                if valid { "after" } else { "before" }
+            );
+            assert_eq!(matches!(result.message, Some(Done(_))), valid);
+        }
+    }
+
+    #[test]
+    fn stale_results_never_reopen_an_account() {
+        for (delivery, job) in [
+            (Delivery::NewSession, Job::Remote(Operation::Login)),
+            (Delivery::LocalRead, Job::Read),
+        ] {
+            let result = pending(delivery).publish(job, false);
+            assert!(matches!(result.state, State::Unopened));
+        }
+    }
+}
