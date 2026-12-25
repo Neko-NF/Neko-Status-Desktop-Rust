@@ -827,6 +827,68 @@ fn manual_report_consumes_the_reviewed_png_once_without_app_data() {
 }
 
 #[test]
+fn a_known_limit_outlives_the_grant_and_covers_manual_and_periodic_reports() {
+    for on_validation in [false, true] {
+        let server = Fixture::new();
+        let site = server.target();
+        thread::scope(|scope| {
+            let _peer = scope.spawn(|| {
+                let route = format!("GET /api/device/validate?fingerprint={FP}");
+                let (stream, _) = server.receive(
+                    if on_validation {
+                        &route
+                    } else {
+                        "POST /api/v2/status/report"
+                    },
+                    Some("Bearer fixture"),
+                );
+                answer(
+                    stream,
+                    if on_validation { 503 } else { 429 },
+                    "Retry-After: 120\r\n",
+                    "",
+                );
+            });
+            let stop = AtomicBool::new(false);
+            let reason = if on_validation {
+                bound::validate(&site, "fixture", &stop, || true).unwrap_err()
+            } else {
+                report(
+                    &site,
+                    "fixture",
+                    basic(),
+                    Attachment::default(),
+                    &stop,
+                    || true,
+                )
+                .unwrap_err()
+            };
+            assert!(matches!(
+                reason,
+                Error::Limited(120) | Error::Unavailable(120)
+            ));
+        });
+        // No delivery ledger or active worker survives in this test.
+        let stop = AtomicBool::new(false);
+        assert!(pairing_delay(false).seconds(&site) >= 115);
+        assert!(validate(&site, "fixture", &stop, || panic!("sent")).is_err());
+        assert!(
+            report_once(
+                &site,
+                "fixture",
+                7,
+                basic(),
+                approved_image(),
+                &stop,
+                || panic!("sent")
+            )
+            .is_err()
+        );
+        assert!(server.idle());
+    }
+}
+
+#[test]
 fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
     for (status, fields, body, expected) in [
         (

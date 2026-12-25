@@ -27,12 +27,13 @@ const KEY: u32 = VK_F8 as u32;
 
 thread_local! {
     static CHANGES: Cell<u64> = const { Cell::new(0) };
+    static WAITING_FOR_OTHER: Cell<Option<isize>> = const { Cell::new(None) };
 }
 
 unsafe extern "system" fn changed(
     _: HWINEVENTHOOK,
     _: u32,
-    _: HWND,
+    hwnd: HWND,
     _: i32,
     _: i32,
     _: u32,
@@ -41,11 +42,18 @@ unsafe extern "system" fn changed(
     // No borrowed context or desktop data survives this callback. Out-of-
     // context callbacks run on the registering thread when it pumps messages.
     let _ = CHANGES.try_with(|count| count.set(count.get().wrapping_add(1)));
+    // Latch a return to Neko even if it is already minimized again by
+    // the next poll. No external window handle is retained.
+    let _ = WAITING_FOR_OTHER.try_with(|owner| {
+        if owner.get() == Some(hwnd as isize) {
+            owner.set(None);
+        }
+    });
 }
 
 struct Watch(HWINEVENTHOOK);
 impl Watch {
-    fn install() -> Result<Self, &'static str> {
+    fn install(owner: isize) -> Result<Self, &'static str> {
         // SAFETY: the callback is static and does not dereference arguments.
         // Only foreground transitions during this one operation are observed.
         let hook = unsafe {
@@ -62,6 +70,7 @@ impl Watch {
         if hook.is_null() {
             return Err("无法确认窗口切换，请重试");
         }
+        WAITING_FOR_OTHER.set(Some(owner));
         Ok(Self(hook))
     }
 }
@@ -70,6 +79,7 @@ impl Drop for Watch {
     fn drop(&mut self) {
         // SAFETY: owned by the installing worker until this scope ends.
         unsafe { UnhookWinEvent(self.0) };
+        WAITING_FOR_OTHER.set(None);
     }
 }
 
@@ -116,7 +126,7 @@ fn pump(shortcut: bool) -> Result<Option<Duration>, &'static str> {
         // SAFETY: this single-use worker owns no UI windows. Never block
         // awaiting a key. Pumping delivers pending foreground transitions.
         if unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
-            return Ok(age);
+            return WAITING_FOR_OTHER.get().map(|_| age).ok_or(CANCELLED);
         }
         if msg.message == WM_QUIT {
             return Err(CANCELLED);
@@ -301,7 +311,7 @@ pub(super) fn run(
     let original = Window::read(hwnd as HWND)
         .filter(|w| w.active())
         .ok_or(CANCELLED)?;
-    let _watch = Watch::install()?;
+    let _watch = Watch::install(hwnd)?;
     let mut key = Shortcut::register(method)?;
     if !current() || !desktop_guard::available() || !original.active() || !current() {
         return Err(CANCELLED);

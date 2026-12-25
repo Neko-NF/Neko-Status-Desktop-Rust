@@ -83,9 +83,11 @@ impl Ledger {
     }
 
     pub(super) fn cooldown(&self, origin: &str) -> bool {
-        self.limits
-            .iter()
-            .any(|(site, until)| site == origin && *until > Instant::now())
+        crate::protocol::pairing_delay(false).seconds(origin) > 0
+            || self
+                .limits
+                .iter()
+                .any(|(site, until)| site == origin && *until > Instant::now())
     }
 
     pub(super) fn begin(&mut self, grant: Arc<Grant>) -> bool {
