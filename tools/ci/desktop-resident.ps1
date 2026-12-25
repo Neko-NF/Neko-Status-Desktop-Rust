@@ -85,9 +85,35 @@ public static class NekoResidentProbe {
         uint thread = DemoThread(app, sink);
         return GetGUIThreadInfo(thread, ref info) && (info.flags & 4) != 0 && info.menuOwner == sink;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MenuBarInfo {
+        public uint size;
+        public int left, top, right, bottom;
+        public IntPtr menu, submenu;
+        public uint focus;
+    }
+    private delegate bool ThreadWindow(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, ThreadWindow callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool GetMenuBarInfo(IntPtr hwnd, int id, int item, ref MenuBarInfo info);
+    [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr menu, uint command, uint flags);
+    public static string Selection(System.Diagnostics.Process app, IntPtr sink) {
+        uint thread = DemoThread(app, sink);
+        string selection = "unavailable";
+        EnumThreadWindows(thread, (window, data) => {
+            var info = new MenuBarInfo { size = (uint)Marshal.SizeOf<MenuBarInfo>() };
+            // OBJID_CLIENT identifies the popup. Check command IDs on the
+            // demo thread without reading any screen pixels or menu labels.
+            if (!GetMenuBarInfo(window, -4, 0, ref info) || info.menu == IntPtr.Zero) return true;
+            uint exit = GetMenuState(info.menu, 11, 0);
+            if (exit == uint.MaxValue) return true;
+            selection = (exit & 0x80) != 0 ? "exit" : "not-exit";
+            return false;
+        }, IntPtr.Zero);
+        return selection;
+    }
     public static void Post(System.Diagnostics.Process app, IntPtr sink, uint msg, int wp, int lp) {
         DemoThread(app, sink);
-        if (msg == 0x100 && !MenuActive(app, sink))
+        if ((msg == 0x100 || msg == 0x102) && !MenuActive(app, sink))
             throw new InvalidOperationException("Demo menu lost before selection.");
         if (!PostMessageW(sink, msg, (IntPtr)wp, (IntPtr)lp))
             throw new InvalidOperationException("Failed to post to the owned demo host.");
@@ -183,12 +209,20 @@ function Test-TrayRecovery($App, [IntPtr]$Sink) {
         if ($timer.Elapsed.TotalSeconds -gt 5) { throw 'Native popup not active on demo thread.' }
         Start-Sleep -Milliseconds 25
     }
-    # TrackPopupMenu returns the selected command synchronously. Queue End and
-    # Enter only on the checked menu owner, never send system-wide input.
+    # End changes selection. Deliver the translated Return character to the
+    # modal loop rather than relying on translation of a posted keydown.
+    Start-Sleep -Milliseconds 200
     [NekoResidentProbe]::Post($App, $Sink, 0x100, 0x23, 0x014f0001)
-    [NekoResidentProbe]::Post($App, $Sink, 0x100, 0x0d, 0x001c0001)
-    if (!$App.WaitForExit(8000) -or $App.ExitCode -ne 0 -or
-        [NekoResidentProbe]::IsWindow($Sink) -or [NekoResidentProbe]::IsWindow($reopened)) {
+    Start-Sleep -Milliseconds 250
+    $selection = [NekoResidentProbe]::Selection($App, $Sink)
+    Write-Host "Demo popup highlight after End: $selection."
+    [NekoResidentProbe]::Post($App, $Sink, 0x102, 0x0d, 0x001c0001)
+    if (!$App.WaitForExit(8000)) {
+        $active = [NekoResidentProbe]::MenuActive($App, $Sink)
+        throw "Demo still running after menu selection. Popup active: $active."
+    }
+    if ($App.ExitCode -ne 0 -or [NekoResidentProbe]::IsWindow($Sink) -or
+        [NekoResidentProbe]::IsWindow($reopened)) {
         throw 'Selecting Exit in the native popup did not shut down the demo cleanly.'
     }
     Write-Host 'Owned demo popup selection and normal exit passed.'
