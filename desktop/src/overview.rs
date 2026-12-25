@@ -1,10 +1,16 @@
 use super::*;
 
 impl Desktop {
-    fn hero(&self, width: f32, height: f32, split: bool, cx: &Context<Self>) -> Div {
+    fn hero(
+        &self,
+        width: f32,
+        height: f32,
+        split: bool,
+        inline_demo: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let p = self.ink;
         let compact = width < 560. && !split;
-        let demo = self.fixed.is_some();
         let show_art = self.scheme != Scheme::Contrast
             && (split && height >= width * 0.45 + 346.
                 || !split && width >= 600. && height >= 120.);
@@ -39,7 +45,7 @@ impl Desktop {
                     ),
             );
         }
-        let title = if compact && demo {
+        let title = if inline_demo {
             "仅本机 · 演示"
         } else {
             "仅本机"
@@ -106,7 +112,7 @@ impl Desktop {
         .child(
             row()
                 .when(!compact, |e| e.mt(px(if split { 6. } else { 12. })))
-                .child(main),
+                .child(main.a11y_disabled(false)),
         );
         let bar = bar.when(split && height >= 766., |bar| {
             // Summarise the same observations as the plot. Gaps are not zeroes.
@@ -300,6 +306,7 @@ impl Desktop {
                     if dense { 11. } else { 13. },
                     if selected { p.accent } else { p.quiet },
                 ))
+                .a11y_disabled(false)
         };
         let heading = row()
             .justify_between()
@@ -348,14 +355,15 @@ impl Desktop {
                         } else {
                             "每 5 秒采样，断线表示缺测"
                         },
-                        12.,
+                        if dense { 12. } else { 13. },
                         p.quiet,
                     ))
-                    .child(text(time, 12., p.quiet)),
+                    .child(text(time, if dense { 12. } else { 13. }, p.quiet)),
             )
     }
 
     pub(super) fn overview(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
+        let inline_demo = width < 580. && self.fixed.is_some();
         let pad = if width < 580. || height < 420. {
             10.
         } else if width < 940. {
@@ -390,7 +398,7 @@ impl Desktop {
         } else {
             (height - h - gap).max(if narrow { 204. } else { 275. })
         };
-        let hero = self.hero(hero_w, h, split, cx);
+        let hero = self.hero(hero_w, h, split, inline_demo, cx);
         let metrics = self.metrics(chart_w, chart_h, cx);
         let content = if split {
             row().child(metrics).child(hero)

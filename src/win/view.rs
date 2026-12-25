@@ -144,6 +144,11 @@ fn arrange(hwnd: HWND) {
             let child = GetDlgItem(hwnd, id as _);
             if !child.is_null() {
                 MoveWindow(child, scale(x), scale(y), scale(width), scale(height), 1);
+                // MoveWindow may preserve the old client pixels and repaint only
+                // newly exposed strips. The entire owner-drawn chart reflows.
+                if id == INFO {
+                    InvalidateRect(child, null(), 0);
+                }
             }
         };
         place(INFO, 0, 0, w, h - row);

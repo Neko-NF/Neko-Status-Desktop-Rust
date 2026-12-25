@@ -540,7 +540,7 @@ impl Desktop {
                 .border_b_1()
                 .border_color(rgb(p.line))
                 .child(text(name, 14., p.text))
-                .child(bold(value, 14., p.accent))
+                .child(bold(value, 14., p.text))
         };
         let mut body = col().gap(px(12.)).w_full().max_w(px(780.)).child(
             row()

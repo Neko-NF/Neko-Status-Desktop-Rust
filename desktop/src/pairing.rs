@@ -22,7 +22,6 @@ const LOGOUT: &str = "/api/auth/logout";
 // SHA-256 of the fixed handbook fixture, never derived from the current computer.
 const FINGERPRINT: &str = "c0aaa52662e17ef850a5e047c91a0bfd7741ba109c485f0aff02bcca3037e2fd";
 const WAIT: Duration = Duration::from_secs(20);
-const CLICK_GUARD: Duration = Duration::from_millis(500);
 type Result<T> = std::result::Result<T, ()>;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -66,7 +65,7 @@ pub struct Lab {
     status: Status,
     op: Option<Operation>,
     pending_origin: Option<SocketAddr>,
-    paired: Option<(Device, Instant)>,
+    paired: Option<Device>,
 }
 
 impl Lab {
@@ -77,7 +76,7 @@ impl Lab {
     pub fn origin(&self) -> Option<String> {
         self.paired
             .as_ref()
-            .map(|(device, _)| device.origin)
+            .map(|device| device.origin)
             .or(self.pending_origin)
             .map(|addr| format!("http://{addr}"))
     }
@@ -118,7 +117,7 @@ impl Lab {
                     changed = true;
                 }
                 Ok(Event::Accepted(device)) => {
-                    self.paired = Some((device, Instant::now()));
+                    self.paired = Some(device);
                     self.status = Status::Paired;
                     break;
                 }
@@ -149,13 +148,7 @@ impl Lab {
     }
 
     pub fn cancel(&mut self) {
-        if self
-            .paired
-            .as_ref()
-            .is_some_and(|(_, accepted)| accepted.elapsed() < CLICK_GUARD)
-        {
-            return;
-        }
+        // Confirm and forget have separate hit targets. Never debounce revocation.
         *self = Self::default();
     }
 }
@@ -298,9 +291,7 @@ mod tests {
         lab.confirm();
         lab.confirm();
         wait(&mut lab, Status::Paired);
-        lab.cancel(); // Same button location still protected against a double click.
-        assert_eq!(lab.status(), Status::Paired);
-        lab.paired.as_mut().unwrap().1 -= CLICK_GUARD;
+        // An immediate withdrawal must take effect, even inside a double-click interval.
         lab.cancel();
         assert_eq!(lab.status(), Status::Local);
         assert!(lab.origin().is_none());

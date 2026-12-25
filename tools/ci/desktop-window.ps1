@@ -34,13 +34,19 @@ function Assert-Demo($App, $Handle) {
 
 # Poll for both lines and the asynchronously decoded SVG. This only rejects
 # missing content and wrong themes. A person must still review the six images.
-function Test-Frame($Bitmap, $Mode) {
+function Test-Frame($Bitmap, $Mode, $Accent) {
     $w = $Bitmap.Width
     $h = $Bitmap.Height
     $header = $Bitmap.GetPixel(4,4)
     $colors = [Collections.Generic.HashSet[int]]::new()
     $scene = [Collections.Generic.HashSet[int]]::new()
     $blue = $warm = 0
+    # Check image pixels using the quantized accent, not the uncorrected input seed.
+    $primary = if ($Mode -eq 'light') {
+        @(0x4767c4,0x6658cf,0x475569,0x7e5aae,0xac511b,0xb0456e,0x1e6eb0)[$Accent]
+    } else {
+        @(0x91aeff,0xaea2ff,0xc8d2de,0xc5a7f0,0xf5ad79,0xf39abb,0x83c5ff)[$Accent]
+    }
     $step = [Math]::Max(4,[int]($w / 210))
     for ($x=4; $x -lt $w; $x+=$step) {
         for ($y=4; $y -lt $h; $y+=$step) {
@@ -57,11 +63,15 @@ function Test-Frame($Bitmap, $Mode) {
     }
     if ($colors.Count -lt 2) { return 'blank' }
     if (($Mode -eq 'light') -ne ($header.GetBrightness() -gt 0.5)) { return 'wrong theme' }
+    if ($Accent -gt 0) {
+        if (!$colors.Contains($primary) -or $scene.Count -lt 40) { return 'wrong accent or missing illustration' }
+        return 'ready'
+    }
     if ($scene.Count -lt 40 -or $blue -lt 3 -or $warm -lt 3) { return 'incomplete chart or scene' }
     return 'ready'
 }
 
-function Save-Demo($App, $Handle, $Mode, $Width, $Height) {
+function Save-Demo($App, $Handle, $Mode, $Width, $Height, $Accent) {
     Assert-Demo $App $Handle
     $outer = New-Object NekoDesktopProbe+Rect
     $inner = New-Object NekoDesktopProbe+Rect
@@ -77,6 +87,7 @@ function Save-Demo($App, $Handle, $Mode, $Width, $Height) {
         throw 'Cannot resize GPUI window.'
     }
     $name = "${Width}x${Height}-$Mode"
+    if ($Accent -gt 0) { $name += "-accent-$Accent" }
     Write-Host "$name client $w x $h at $dpi DPI"
     if (![NekoDesktopProbe]::GetClientRect($Handle,[ref]$inner)) { throw 'Cannot read resized client.' }
     if ($inner.right -ne $w -or $inner.bottom -ne $h) {
@@ -115,7 +126,7 @@ function Save-Demo($App, $Handle, $Mode, $Width, $Height) {
             } finally { $graphics.Dispose() }
             Assert-Demo $App $Handle
             if (!$ok) { continue }
-            $result = Test-Frame $bitmap $Mode
+            $result = Test-Frame $bitmap $Mode $Accent
             if ($result -eq 'ready') {
                 $bitmap.Save((Join-Path $OutDir "$name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
                 return $true
@@ -127,8 +138,10 @@ function Save-Demo($App, $Handle, $Mode, $Width, $Height) {
     } finally { $bitmap.Dispose() }
 }
 
-function Invoke-Demo($Mode) {
-    $app = Start-Process -FilePath $Exe -ArgumentList @('--demo','--ci-probe',"--$Mode") -PassThru
+function Invoke-Demo($Mode, $Accent = 0) {
+    $arguments = @('--demo','--ci-probe',"--$Mode")
+    if ($Accent -gt 0) { $arguments += "--accent=$Accent" }
+    $app = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         do {
@@ -144,7 +157,8 @@ function Invoke-Demo($Mode) {
         Assert-Demo $app $handle
         $status = 'captured'
         foreach ($size in @(@(960,640),@(1120,720),@(1280,800))) {
-            if (!(Save-Demo $app $handle $Mode $size[0] $size[1])) {
+            if ($Accent -gt 0 -and $size[0] -ne 1120) { continue }
+            if (!(Save-Demo $app $handle $Mode $size[0] $size[1] $Accent)) {
                 if ($size[0] -ne 960) { throw "GPUI capture became blank after resizing ($Mode)." }
                 $status = 'capture-unavailable'
                 break
@@ -174,7 +188,14 @@ try {
         "result=$light" >> $env:GITHUB_OUTPUT
     }
     if ($views) {
-        Write-Host 'Six synthetic client images captured. Visual and interactive review still required.'
+        foreach ($index in 1..6) {
+            foreach ($mode in 'light','dark') {
+                if ((Invoke-Demo $mode $index) -ne 'captured') {
+                    throw "Missing $mode accent $index."
+                }
+            }
+        }
+        Write-Host 'Six base views plus twelve palette views captured. Visual and interactive review still required.'
     } else {
         $detail = if ($light -eq 'graphics-unavailable') {
             'GPUI could not initialize windowing in this session.'
