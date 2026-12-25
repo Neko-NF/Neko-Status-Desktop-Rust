@@ -24,7 +24,11 @@ impl Tray {
             hIcon: icon,
             ..Default::default()
         };
-        let tip = wide("Neko Status · 仅本机，未分享");
+        let tip = wide(if DEMO.get() {
+            "Neko Status · 演示，未分享"
+        } else {
+            "Neko Status · 仅本机，未分享"
+        });
         data.szTip[..tip.len()].copy_from_slice(&tip);
         let mut tray = Self {
             data,
@@ -38,7 +42,16 @@ impl Tray {
         unsafe {
             let menu = CreatePopupMenu();
             if !menu.is_null() {
-                if AppendMenuW(menu, MF_GRAYED, 0, w!("仅本机 · 未分享")) != 0
+                if AppendMenuW(
+                    menu,
+                    MF_GRAYED,
+                    0,
+                    if DEMO.get() {
+                        w!("演示 · 未分享")
+                    } else {
+                        w!("仅本机 · 未分享")
+                    },
+                ) != 0
                     && AppendMenuW(menu, MF_STRING, OPEN, w!("打开 Neko")) != 0
                     && AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0
                     && AppendMenuW(menu, MF_STRING, EXIT, w!("退出 Neko")) != 0

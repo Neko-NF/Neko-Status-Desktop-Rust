@@ -30,6 +30,7 @@ fn snapshot() -> Option<Snapshot> {
 }
 fn caption(s: &Snapshot, id: u32) -> &'static str {
     match id {
+        THEME if Colors::get(s.dark).hc => "系统高对比",
         THEME if s.dark => "切换浅色",
         THEME => "切换深色",
         HIDE if s.tray => "收起到托盘",
@@ -67,14 +68,25 @@ pub fn create(instance: HINSTANCE, (w, h): (i32, i32), s: &Snapshot) -> HWND {
     CURRENT.replace(Some(s.clone()));
     // SAFETY: the GUI thread owns all created handles, children die with their parent.
     unsafe {
+        let mut area = RECT::default();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0) == 0 {
+            area.right = GetSystemMetrics(SM_CXSCREEN);
+            area.bottom = GetSystemMetrics(SM_CYSCREEN);
+        }
         let (width, height) = frame(w, h, GetDpiForSystem());
+        let width = width.min(area.right - area.left);
+        let height = height.min(area.bottom - area.top);
         let hwnd = CreateWindowExW(
             0,
             WINDOW,
-            w!("Neko Status"),
+            if s.demo {
+                w!("Neko Status · 演示")
+            } else {
+                w!("Neko Status")
+            },
             STYLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            (area.left + area.right - width) / 2,
+            (area.top + area.bottom - height) / 2,
             width,
             height,
             null_mut(),
@@ -121,7 +133,7 @@ fn arrange(hwnd: HWND) {
     let (w, h) = size(hwnd);
     let d = dpi(hwnd) as i32;
     let scale = |n: i32| (n * d + 48) / 96;
-    let tight = w < 420 || h < 520;
+    let tight = w < 420 || h < 535;
     let margin = if tight { 14 } else { 24 };
     let row = if tight { 54 } else { 70 };
     let height = if tight { 38 } else { 42 };
@@ -149,8 +161,17 @@ pub fn refresh(hwnd: HWND, s: &Snapshot) {
     unsafe {
         SetDlgItemTextW(hwnd, INFO as _, wide(&s.summary()).as_ptr());
         InvalidateRect(GetDlgItem(hwnd, INFO as _), null(), 0);
-        if repaint || GetWindowTextLengthW(GetDlgItem(hwnd, HIDE as _)) == 0 {
-            let dark = i32::from(s.dark);
+        if repaint
+            || (IsWindowEnabled(GetDlgItem(hwnd, THEME as _)) != 0) == Colors::get(s.dark).hc
+            || GetWindowTextLengthW(GetDlgItem(hwnd, HIDE as _)) == 0
+        {
+            let forced = Colors::get(s.dark).hc;
+            let theme = GetDlgItem(hwnd, THEME as _);
+            if forced && GetFocus() == theme {
+                SetFocus(GetDlgItem(hwnd, HIDE as _));
+            }
+            EnableWindow(theme, i32::from(!forced));
+            let dark = i32::from(s.dark && !forced);
             DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE as _,
@@ -241,7 +262,7 @@ fn paint(s: &Snapshot, item: &DRAWITEMSTRUCT) {
         let amount = if p.hc {
             0
         } else if item.itemState & ODS_SELECTED != 0 {
-            22
+            15
         } else if HOVER.get() == item.hwndItem {
             10
         } else {
@@ -277,19 +298,37 @@ pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: usize, lp: i
                     wp as u32 & 0xffff
                 };
                 if event == CLOSE || BUTTONS.contains(&event) {
-                    let host = FindWindowW(HOST, null());
+                    let host = SINK.get();
                     if !host.is_null() {
                         PostMessageW(host, event, 0, 0);
                     }
                 }
             }
             WM_SETFOCUS => {
-                SetFocus(GetDlgItem(hwnd, THEME as _));
+                let theme = GetDlgItem(hwnd, THEME as _);
+                SetFocus(if IsWindowEnabled(theme) != 0 {
+                    theme
+                } else {
+                    GetDlgItem(hwnd, HIDE as _)
+                });
             }
             WM_SIZE if wp != SIZE_MINIMIZED as usize => arrange(hwnd),
             WM_GETMINMAXINFO => {
                 let m = &mut *(lp as *mut MINMAXINFO);
-                let (x, y) = frame(344, 401, dpi(hwnd));
+                let (mut x, mut y) = frame(344, 401, dpi(hwnd));
+                let mut monitor = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as _,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                    &mut monitor,
+                ) != 0
+                {
+                    let a = monitor.rcWork;
+                    x = x.min(a.right - a.left);
+                    y = y.min(a.bottom - a.top);
+                }
                 m.ptMinTrackSize = POINT { x, y };
             }
             WM_DPICHANGED => {
@@ -306,6 +345,11 @@ pub unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: usize, lp: i
                 arrange(hwnd);
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+                if !GetDlgItem(hwnd, THEME as _).is_null()
+                    && let Some(s) = snapshot()
+                {
+                    refresh(hwnd, &s);
+                }
                 InvalidateRect(hwnd, null(), 0);
                 for id in [INFO, THEME, QUIT, HIDE] {
                     let child = GetDlgItem(hwnd, id as _);

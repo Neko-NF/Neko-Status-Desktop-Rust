@@ -63,7 +63,7 @@ impl Snapshot {
     fn clock(&self, now: u64) -> String {
         self.history
             .current(now)
-            .map_or("读数已过期".into(), |s| format!("更新于 {}", s.clock))
+            .map_or("读数已过期".into(), |s| format!("采样于 {}", s.clock))
     }
     fn power(&self, now: u64) -> String {
         match self.history.current(now) {
@@ -74,6 +74,9 @@ impl Snapshot {
     pub fn summary(&self) -> String {
         let now = self.time();
         let mut label = format!("仅本机，未分享。{}。{}。", self.clock(now), self.power(now));
+        if self.demo {
+            label.insert_str(0, "演示数据。");
+        }
         for (m, title) in [(Metric::Cpu, "CPU"), (Metric::Memory, "内存")] {
             let reading = self
                 .history
@@ -152,8 +155,15 @@ impl Snapshot {
         }
         let row = if tight { 40 } else { 60 };
         let top = y + head + row;
-        let detail = if tight {
-            "近 5 分钟"
+        let gaps = [Metric::Cpu, Metric::Memory]
+            .into_iter()
+            .any(|m| self.history.series(now, m).len() > 1);
+        let detail = if gaps && tight {
+            "近 5 分钟 · 断线为缺测"
+        } else if gaps && w >= 480 {
+            "近 5 分钟  ·  每 5 秒采样  ·  断线为缺测"
+        } else if tight {
+            "近 5 分钟 · 每 5 秒采样"
         } else {
             "近 5 分钟  ·  每 5 秒采样"
         };
@@ -310,7 +320,8 @@ impl Snapshot {
                 DT_CENTER,
             );
         }
-        for line in lines {
+        let count = lines.len();
+        for (index, line) in lines.into_iter().enumerate() {
             let mut pts: Vec<_> = line
                 .iter()
                 .map(|&(t, v)| {
@@ -327,7 +338,11 @@ impl Snapshot {
                     pts.truncate(pts.len() - 2);
                 }
                 c.path(&pts, accent, 2);
-                c.dot(end.0, end.1, if compact { 3 } else { 4 }, accent);
+                if index + 1 == count && value.is_some() {
+                    c.dot(end.0, end.1, if compact { 3 } else { 4 }, accent);
+                } else if pts.len() == 1 {
+                    c.dot(end.0, end.1, 2, accent);
+                }
             }
         }
     }

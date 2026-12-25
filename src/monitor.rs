@@ -100,7 +100,10 @@ impl History {
         memory: Option<(u64, u64)>,
         power: Option<Power>,
     ) {
-        if self.points.back().is_some_and(|p| p.at >= at) {
+        if self.points.back().is_some_and(|p| p.at == at) {
+            return;
+        }
+        if self.points.back().is_some_and(|p| p.at > at) {
             self.points.clear();
         }
         let cpu = self
@@ -191,6 +194,8 @@ mod tests {
         assert_eq!(h.current(5000).unwrap().cpu, Some(50.));
         assert!(h.current(4999).is_none());
         assert!(h.series(20_000, Metric::Cpu).is_empty());
+        tick(&mut h, 5000, None);
+        assert_eq!(h.current(5000).unwrap().cpu, Some(50.));
         tick(&mut h, 20_000, Some(cpu(3)));
         assert!(h.current(20_000).unwrap().cpu.is_none());
         assert_eq!(h.series(20_000, Metric::Memory).len(), 2);

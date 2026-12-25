@@ -29,8 +29,26 @@ impl Canvas {
         unsafe {
             let dst = item.hDC;
             let mem = CreateCompatibleDC(dst);
-            let image = CreateCompatibleBitmap(dst, bw, bh);
-            let old = if mem.is_null() || image.is_null() {
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as _,
+                    biWidth: bw,
+                    biHeight: -bh,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = null_mut();
+            let image = CreateDIBSection(dst, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            let len = bw as usize * bh as usize;
+            if !image.is_null() && !bits.is_null() {
+                // 32-bit top-down DIB rows have no padding. Initialize reserved bytes too.
+                bits.cast::<u32>().write_bytes(0, len);
+            }
+            let old = if mem.is_null() || image.is_null() || bits.is_null() {
                 null_mut()
             } else {
                 SelectObject(mem, image)
@@ -49,11 +67,29 @@ impl Canvas {
             });
             RestoreDC(dc, saved);
             if !old.is_null() {
-                let mode = SetStretchBltMode(dst, HALFTONE);
-                StretchBlt(
-                    dst, r.left, r.top, width, height, mem, 0, 0, bw, bh, SRCCOPY,
+                // Synchronize GDI before switching to CPU access. Some drivers use
+                // nearest-neighbor even for HALFTONE, losing one-pixel edges.
+                GdiFlush();
+                if factor == 2 {
+                    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), len);
+                    downsample(pixels, bw as usize);
+                }
+                info.bmiHeader.biWidth = width;
+                info.bmiHeader.biHeight = -height;
+                SetDIBitsToDevice(
+                    dst,
+                    r.left,
+                    r.top,
+                    width as _,
+                    height as _,
+                    0,
+                    0,
+                    0,
+                    height as _,
+                    bits,
+                    &info,
+                    DIB_RGB_COLORS,
                 );
-                SetStretchBltMode(dst, mode);
                 SelectObject(mem, old);
             }
             if !image.is_null() {
@@ -69,6 +105,16 @@ impl Canvas {
     }
     pub fn panel(&self, (x, y, w, h): Box2, radius: i32, fill: Color, border: Color) {
         unsafe {
+            if fill != border && w > 2 && h > 2 {
+                self.panel((x, y, w, h), radius, border, border);
+                self.panel(
+                    (x + 1, y + 1, w - 2, h - 2),
+                    (radius - 1).max(0),
+                    fill,
+                    fill,
+                );
+                return;
+            }
             SetDCBrushColor(self.dc, bgr(fill));
             SetDCPenColor(self.dc, bgr(border));
             let d = self.px(2 * radius);
@@ -257,4 +303,22 @@ pub fn mix(a: u32, b: u32, n: u32) -> u32 {
         .iter()
         .map(|&s| ((((a >> s) & 255u32) * (100 - n) + ((b >> s) & 255) * n) / 100) << s)
         .sum()
+}
+
+// Write each 2×2 average ahead of the unread rows. Only used below 1.5 MP.
+fn downsample(pixels: &mut [u32], stride: usize) {
+    let mut out = 0;
+    for row in (0..pixels.len()).step_by(stride * 2) {
+        for i in (row..row + stride).step_by(2) {
+            let group = [
+                pixels[i],
+                pixels[i + 1],
+                pixels[i + stride],
+                pixels[i + stride + 1],
+            ];
+            let mean = |mask: u32| (group.iter().map(|v| v & mask).sum::<u32>() >> 2) & mask;
+            pixels[out] = mean(0xff00ff) | mean(0xff00);
+            out += 1;
+        }
+    }
 }
