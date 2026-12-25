@@ -1,5 +1,6 @@
 //! A clipped image cannot earn viewing time. Once the complete preview has
 //! been shown, the user may scroll to the controls without losing that fact.
+use gpui_kit::gpui::{Bounds, Pixels, px};
 use std::time::{Duration, Instant};
 
 const DWELL: Duration = Duration::from_millis(850);
@@ -29,9 +30,30 @@ impl Visibility {
     }
 }
 
+pub(crate) fn action_visible(action: Bounds<Pixels>, viewport: Bounds<Pixels>) -> bool {
+    action.size.width > px(0.)
+        && action.size.height > px(0.)
+        && action.left() >= viewport.left()
+        && action.top() >= viewport.top()
+        && action.right() <= viewport.right()
+        && action.bottom() <= viewport.bottom()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_click_requires_the_whole_button_in_the_viewport() {
+        use gpui_kit::gpui::{point, size};
+        let viewport = Bounds::new(point(px(0.), px(50.)), size(px(344.), px(351.)));
+        let action = |y| Bounds::new(point(px(30.), px(y)), size(px(112.), px(36.)));
+        assert!(action_visible(action(365.), viewport));
+        for y in [49., 366., 470.] {
+            assert!(!action_visible(action(y), viewport));
+        }
+        assert!(!action_visible(Bounds::default(), viewport));
+    }
 
     #[test]
     fn a_clipped_frame_restarts_the_entire_wait() {

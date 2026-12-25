@@ -1001,6 +1001,19 @@ impl Desktop {
                 }
             })
             .on_click(cx.listener(move |s, event, w, cx| {
+                // Paging, the wheel and resizing all preserve focus. A first
+                // keyboard activation must reveal an offscreen action only.
+                if matches!(
+                    id,
+                    CancelPicture | ZoomPicture | SendPicture | BackToPicture | ConfirmPicture
+                ) && let gpui::ClickEvent::Keyboard(key) = event
+                    && let Some(scroll) = s.picture.review_scroll()
+                    && !picture::action_visible(key.bounds, scroll.bounds())
+                {
+                    scroll.scroll_to_bottom();
+                    cx.notify();
+                    return;
+                }
                 if matches!(
                     id,
                     OpenPicture

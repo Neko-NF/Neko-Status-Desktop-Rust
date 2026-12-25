@@ -23,6 +23,7 @@ mod monitor;
 mod view;
 mod visibility;
 use visibility::Visibility;
+pub(super) use visibility::action_visible;
 
 const UNAVAILABLE: &str = "本机设置或桌面不可用。请先检查隐私规则和锁屏状态。";
 const DISCARD: &str = "已丢弃截图，请重新截取。";
