@@ -99,12 +99,20 @@ impl Desktop {
                 ))
                 .child(controls().child(cancel("取消截图"))),
             Step::Review(view) => self.review_picture(panel, view, w, cx),
-            Step::Sending(..) => panel
-                .child(self.picture_title("正在发送截图"))
-                .child(note(
-                    "正在核对设备并等待服务器确认。停止后，已发出的图片仍可能送达。",
-                ))
-                .child(controls().child(cancel("停止发送"))),
+            Step::Sending(..) => {
+                let report = self.host.borrow().snapshot();
+                panel
+                    .child(self.picture_title("正在发送截图"))
+                    .when(report.active, |e| {
+                        e.child(text(
+                            format!("{} · {}", report.status, report.detail),
+                            14.,
+                            p.text,
+                        ))
+                    })
+                    .child(note("停止后，已发出的图片仍可能送达。"))
+                    .child(controls().child(cancel("停止发送")))
+            }
             Step::Done(reply) => panel
                 .child(self.picture_title(if reply.stored {
                     "截图已发送"

@@ -1445,11 +1445,8 @@ impl Render for Desktop {
                 68.
             };
         let report = self.host.borrow().snapshot();
-        let tall = if report.active && self.page != Page::Overview {
-            tall - 52.
-        } else {
-            tall
-        };
+        let banner = report.active && self.page != Page::Overview && !self.picture.sending();
+        let tall = if banner { tall - 52. } else { tall };
         let body = if self.page == Page::Overview {
             self.overview(area, tall, w, cx)
         } else {
@@ -1484,7 +1481,7 @@ impl Render for Desktop {
                     .id(("startup-stage", self.automatic.scroll_step()))
                     .min_h_0()
                     .flex_1()
-                    .when(report.active && self.page != Page::Overview, |e| {
+                    .when(banner, |e| {
                         e.child(
                             row()
                                 .flex_none()
