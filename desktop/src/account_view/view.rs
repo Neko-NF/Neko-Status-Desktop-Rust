@@ -174,28 +174,42 @@ impl Desktop {
                 })
         };
         if mode == Mode::Address {
+            let choosing = self.account_choosing_site();
+            let ready = choosing && guard::monitor_ready();
+            let check = editor.readiness.as_ref().filter(|_| ready);
             return panel
+                .when(narrow, |e| e.gap(dp(8.)))
                 .child(
                     row()
                         .gap(dp(10.))
-                        .child(Icon::Account.draw(p.accent, 22.))
-                        .child(bold("登录 / 注册", 19., p.text)),
+                        .flex_wrap()
+                        .when(!narrow, |e| e.child(Icon::Account.draw(p.accent, 22.)))
+                        .child(bold("登录 / 注册", 19., p.text))
+                        .when(ready, |e| {
+                            e.child(div().flex_1()).child(
+                                self.button(ServerList, "常用服务器", false, cx)
+                                    .text_color(rgb(p.accent))
+                                    .child("常用服务器")
+                                    .a11y_disabled(false),
+                            )
+                        }),
                 )
-                .child(text("登录账号不会配对设备或开启上报。", 14., p.quiet))
                 .child(entry(0))
                 .child(
                     row()
                         .gap(dp(8.))
                         .flex_wrap()
                         .child(button(EnterServer, "继续"))
-                        .when(self.account_choosing_site(), |e| {
-                            if guard::monitor_ready() {
-                                e.child(button(ServerList, "常用服务器"))
-                            } else {
-                                e.child(note("Windows 会话恢复后可选择常用服务器。"))
-                            }
-                        }),
-                );
+                        .when(ready, |e| e.child(self.test_server_button(check, cx))),
+                )
+                .when_some(
+                    check.and_then(connection::Readiness::message),
+                    |e, (s, failed)| e.child(text(s, 14., if failed { p.warning } else { p.text })),
+                )
+                .when(choosing && !ready, |e| {
+                    e.child(note("Windows 会话恢复后可测试连接或选择常用服务器。"))
+                })
+                .child(text("登录账号不会配对设备或开启上报。", 14., p.quiet));
         }
         if mode == Mode::Profile {
             return self.profile_form(panel, editor, entry, cx);

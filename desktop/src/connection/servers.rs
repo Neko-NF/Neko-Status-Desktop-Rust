@@ -1,8 +1,10 @@
 //! Choosing a saved address only fills a new server field, before secret
 //! entry. Editing this list never retargets a device or a signed-in account.
+mod pending;
 mod view;
 use super::*;
 use crate::vault::servers::{Book, Change, LIMIT, Problem};
+use pending::{Job, Pending, Reply};
 
 #[derive(Clone, Copy)]
 enum Destination {
@@ -10,8 +12,23 @@ enum Destination {
     Account,
 }
 
+enum Storage {
+    Waiting(Pending),
+    Ready(Book),
+    Failed(Problem),
+}
+
+impl Storage {
+    fn start(job: Job, epoch: u64, window: guard::Foreground) -> Self {
+        match Pending::start(job, epoch, window) {
+            Ok(pending) => Self::Waiting(pending),
+            Err(issue) => Self::Failed(issue),
+        }
+    }
+}
+
 pub(super) struct Manager {
-    book: Result<Book, Problem>,
+    storage: Storage,
     back: Option<(Destination, String)>,
     handles: [[FocusHandle; 2]; LIMIT],
     page: PageState,
@@ -31,6 +48,9 @@ enum PageState {
 
 impl Manager {
     pub(super) fn step(&self) -> usize {
+        if self.waiting() {
+            return 3;
+        }
         match self.page {
             PageState::List => 0,
             PageState::Edit(_) => 1,
@@ -46,12 +66,32 @@ impl Manager {
         self.notice = None;
     }
 
+    pub(super) fn waiting(&self) -> bool {
+        matches!(self.storage, Storage::Waiting(_))
+    }
+
     fn sites(&self) -> Option<&[String]> {
-        self.book.as_ref().ok()?.sites()
+        let Storage::Ready(book) = &self.storage else {
+            return None;
+        };
+        book.sites()
+    }
+
+    fn dispatch(&mut self, epoch: u64, window: guard::Foreground, job: impl FnOnce(Book) -> Job) {
+        if !matches!(self.storage, Storage::Ready(_)) {
+            return;
+        }
+        if let Storage::Ready(book) =
+            std::mem::replace(&mut self.storage, Storage::Failed(Problem::Unavailable))
+        {
+            self.page = PageState::List;
+            self.notice = None;
+            self.storage = Storage::start(job(book), epoch, window);
+        }
     }
 
     fn review(&mut self, change: Change) -> Result<(), Problem> {
-        let Ok(book) = &self.book else {
+        let Storage::Ready(book) = &self.storage else {
             return Err(Problem::Unavailable);
         };
         book.preview(&change)?;
@@ -67,14 +107,11 @@ impl Manager {
     }
 
     fn problem(&mut self, issue: Problem) {
-        if matches!(
-            issue,
-            Problem::Changed | Problem::Unavailable | Problem::Unconfirmed
-        ) {
+        if self.waiting() || matches!(issue, Problem::Changed | Problem::Unavailable) {
             if let Some((_, address)) = &mut self.back {
                 address.clear();
             }
-            self.book = Err(issue);
+            self.storage = Storage::Failed(issue);
             self.page = PageState::List;
             self.notice = None;
         } else {
@@ -93,6 +130,8 @@ fn message(issue: &Problem) -> &'static str {
         Problem::Changed => "常用服务器已经变化。请重新读取后再操作。",
         Problem::Unconfirmed => "无法确认更改结果，请重新读取常用服务器。",
         Problem::Interrupted => "操作已取消，未提交更改。",
+        Problem::Expired => "操作超时，请稍后重新读取常用服务器。",
+        Problem::Busy => "上次操作还没结束，请稍后重新读取。",
     }
 }
 
@@ -193,27 +232,47 @@ impl Desktop {
         if !matches!(list.page, PageState::List) {
             return;
         }
-        let Ok(book) = &list.book else { return };
-        let target = list
-            .back
-            .as_ref()
-            .map_or(Destination::Device(Method::Key), |(m, _)| *m);
-        let epoch = self.connect.epoch;
-        match book.choose(i) {
-            Err(issue) => {
-                list.problem(issue);
-                self.keys[CancelDevice as usize].focus(w, cx);
+        list.dispatch(self.connect.epoch, guard::Foreground::read(w), |book| {
+            Job::Choose(book, i)
+        });
+        self.keys[CancelDevice as usize].focus(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn poll_servers(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.server_window(w) {
+            return self.leave_servers(w, cx);
+        }
+        let can_fill = self.can_fill();
+        let Step::Servers(list) = &mut self.connect.stage else {
+            return;
+        };
+        let Storage::Waiting(request) = &list.storage else {
+            return;
+        };
+        let Some(result) = request.poll() else { return };
+        match result {
+            Ok(Reply::Read(book)) => list.storage = Storage::Ready(book),
+            Ok(Reply::Selected(site)) if can_fill => {
+                let target = list
+                    .back
+                    .as_ref()
+                    .map_or(Destination::Device(Method::Key), |(m, _)| *m);
+                return self.return_to_origin(target, site, self.connect.epoch, w, cx);
             }
-            Ok(site) if self.server_window(w) => {
-                return self.return_to_origin(target, site, epoch, w, cx);
+            Ok(Reply::Selected(_)) => return self.leave_servers(w, cx),
+            Ok(Reply::Saved(book, note)) => {
+                list.storage = Storage::Ready(book);
+                list.notice = Some((note, false));
             }
-            Ok(_) => self.connect.abandon(),
+            Err(issue) => list.problem(issue),
         }
         cx.notify();
     }
 
     pub(super) fn server_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.server_window(w) {
+        let epoch = guard::generation();
+        if !self.server_window(w) || epoch != guard::generation() {
             self.leave_servers(w, cx);
             return;
         }
@@ -227,23 +286,19 @@ impl Desktop {
                 )),
                 Step::Closed if self.page == Page::Account => Some((
                     Destination::Account,
-                    self.account_site(cx).unwrap_or_default(),
+                    self.take_account_site(cx).unwrap_or_default(),
                 )),
                 Step::Closed => None,
-                Step::Servers(list) if list.book.is_err() => list.back.clone(),
+                Step::Servers(list) if matches!(list.storage, Storage::Failed(_)) => {
+                    list.back.clone()
+                }
                 _ => return,
             };
-            let epoch = guard::generation();
             // Discard the old probe and its receipts before a possibly slow read.
             self.connect.stage = Step::Closed;
-            let book = Book::open();
-            if !self.server_window(w) || epoch != guard::generation() {
-                self.leave_servers(w, cx);
-                return;
-            }
             self.connect.epoch = epoch;
             self.connect.stage = Step::Servers(Box::new(Manager {
-                book,
+                storage: Storage::start(Job::Open, epoch, guard::Foreground::read(w)),
                 back,
                 handles: std::array::from_fn(|_| {
                     std::array::from_fn(|_| cx.focus_handle().tab_stop(true))
@@ -255,11 +310,22 @@ impl Desktop {
         } else if id == AddServer {
             return self.edit_server(None, w, cx);
         }
-        let epoch = self.connect.epoch;
         let window = guard::Foreground::read(w);
         let Step::Servers(list) = &mut self.connect.stage else {
             return;
         };
+        if let Storage::Waiting(request) = &list.storage
+            && id != ServerList
+        {
+            if id != CancelDevice {
+                return;
+            }
+            if request.editing {
+                list.problem(request.cancel());
+                cx.notify();
+                return;
+            }
+        }
         let result = match id {
             ServerList => Ok(()),
             CancelDevice => {
@@ -293,7 +359,9 @@ impl Desktop {
             }
             RemoveServer => match list.page {
                 PageState::Edit(Draft { index: Some(i), .. }) => list.review(Change::Remove(i)),
-                PageState::List if list.book.is_ok() && list.sites().is_none() => {
+                PageState::List
+                    if matches!(list.storage, Storage::Ready(_)) && list.sites().is_none() =>
+                {
                     list.review(Change::ClearDamaged)
                 }
                 _ => return,
@@ -305,9 +373,9 @@ impl Desktop {
                 if (id == SaveServer) != matches!(change, Change::Save(..)) {
                     return;
                 }
-                let Ok(book) = &mut list.book else { return };
-                let valid =
-                    || epoch == guard::generation() && guard::monitor_ready() && window.valid();
+                let Storage::Ready(book) = &list.storage else {
+                    return;
+                };
                 let empty_draft = match change {
                     Change::Save(Some(i), _) | Change::Remove(i) => list
                         .back
@@ -319,26 +387,18 @@ impl Desktop {
                     Change::ClearDamaged => true,
                     Change::Save(None, _) => false,
                 };
-                let result = book.apply(change, valid);
-                if !valid() {
-                    self.leave_servers(w, cx);
+                // A confirmed change can still complete after we stop waiting.
+                // Never suggest the removed or superseded address on return.
+                if empty_draft && let Some((_, address)) = &mut list.back {
+                    address.clear();
+                }
+                let PageState::Review(change, _) =
+                    std::mem::replace(&mut list.page, PageState::List)
+                else {
                     return;
-                }
-                if result.is_ok() {
-                    // Do not silently substitute a changed destination or
-                    // leave a removed suggestion in the returning form.
-                    if empty_draft && let Some((_, address)) = &mut list.back {
-                        address.clear();
-                    }
-                    let note = match change {
-                        Change::Save(_, _) => "地址已保存。",
-                        Change::Remove(_) => "已从常用服务器移除。",
-                        Change::ClearDamaged => "已清除损坏的列表。",
-                    };
-                    list.notice = Some((note, false));
-                    list.page = PageState::List;
-                }
-                result
+                };
+                list.dispatch(epoch, window, |book| Job::Apply(book, change));
+                Ok(())
             }
             _ => return,
         };

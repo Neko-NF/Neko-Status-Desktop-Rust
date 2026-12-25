@@ -438,6 +438,7 @@ impl Device {
                 }
             }
             return crate::sharing::Snapshot {
+                legacy_block: None,
                 has_session: true,
                 active,
                 start_issue: None,

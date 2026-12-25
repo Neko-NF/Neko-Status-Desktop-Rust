@@ -30,6 +30,8 @@ pub enum Problem {
     Changed,
     Unavailable,
     Interrupted,
+    Busy,
+    Expired,
     Unconfirmed,
 }
 

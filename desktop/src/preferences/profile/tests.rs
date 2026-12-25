@@ -101,6 +101,34 @@ fn zoom_import_reopens_at_the_selected_stop_and_undo_restores_the_entire_profile
 }
 
 #[test]
+fn inspection_is_read_only_and_a_late_result_cannot_replace_a_new_revision() {
+    let dir = Fixture::new();
+    let mut profile = dir.open();
+    let initial = profile.settings_source();
+    assert_eq!(initial.inspect(), FileStatus::Initial);
+    let path = dir.0.join(SETTINGS);
+    assert!(!path.exists());
+    assert!(profile.save(profile.prefs, 10));
+    let read = profile.share_reader().unwrap();
+    assert!(!initial.matches(&profile));
+    assert_eq!(initial.inspect(), FileStatus::Changed);
+    let check = profile.settings_source();
+    assert_eq!(check.inspect(), FileStatus::Saved);
+    assert!(read().is_some());
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, b"broken").unwrap();
+    assert_eq!(check.inspect(), FileStatus::Unreadable);
+    assert!(read().is_none());
+    assert_eq!(fs::read(&path).unwrap(), b"broken");
+    fs::remove_file(&path).unwrap();
+    assert_eq!(check.inspect(), FileStatus::Changed);
+    assert!(!path.exists());
+    fs::write(&path, saved).unwrap();
+    assert_eq!(check.inspect(), FileStatus::Saved);
+    assert!(read().is_some());
+}
+
+#[test]
 fn window_choice_import_reopen_and_undo_never_touch_launch_or_grants() {
     for (old, expected) in [
         ("ask", CloseAction::Ask),

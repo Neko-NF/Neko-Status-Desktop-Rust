@@ -94,10 +94,40 @@ impl Settings {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Revision {
     Initial(Option<[u8; 32]>),
     Saved([u8; 32]),
+}
+
+// Read just the normal, bounded settings source. An inspection never advances
+// the consent revision, creates a missing file or tests write access.
+pub(crate) struct SettingsSource(Option<(PathBuf, Revision)>);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FileStatus {
+    Initial,
+    Saved,
+    Changed,
+    Unreadable,
+}
+
+impl SettingsSource {
+    pub(crate) fn matches(&self, profile: &Profile) -> bool {
+        self.0 == profile.storage
+    }
+
+    pub(crate) fn inspect(&self) -> FileStatus {
+        let Some((dir, _)) = &self.0 else {
+            return FileStatus::Unreadable;
+        };
+        match Profile::open(dir.clone()) {
+            Err(_) => FileStatus::Unreadable,
+            Ok(now) if !self.matches(&now) => FileStatus::Changed,
+            Ok(now) if now.saved() => FileStatus::Saved,
+            Ok(_) => FileStatus::Initial,
+        }
+    }
 }
 
 // The resident keeps this across window destruction. Only a successful local
@@ -139,6 +169,10 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub(crate) fn settings_source(&self) -> SettingsSource {
+        SettingsSource(self.storage.clone())
+    }
+
     pub(crate) fn saved(&self) -> bool {
         matches!(self.storage, Some((_, Revision::Saved(_))))
     }

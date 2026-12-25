@@ -6,6 +6,7 @@ mod font;
 mod profile;
 pub use font::UiFont;
 mod scale;
+pub(crate) use profile::{FileStatus, SettingsSource};
 pub use profile::{Profile, Revisions};
 pub use scale::UiScale;
 

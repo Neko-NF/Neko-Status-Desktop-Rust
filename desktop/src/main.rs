@@ -11,6 +11,7 @@ mod connection;
 mod design;
 mod desktop_guard;
 mod device;
+mod health;
 mod import_view;
 mod lab_view;
 mod migration;
@@ -76,6 +77,7 @@ enum Page {
     Notices,
     Account,
     System,
+    Health,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -248,6 +250,11 @@ enum Intent {
     RefreshStartup,
     #[cfg(windows)]
     SystemStartup,
+    ServiceHealth,
+    RefreshHealth,
+    CopyHealth,
+    HealthSettings,
+    HealthPrivacy,
     Forget,
 }
 use Intent::*;
@@ -283,6 +290,7 @@ impl ClickGuard {
 
 struct Desktop {
     clicks: ClickGuard,
+    health: health::Panel,
     user: account_view::Panel,
     picture: picture::Panel,
     automatic: automatic::Panel,
@@ -525,6 +533,7 @@ impl Desktop {
         });
         let mut app = Self {
             clicks: ClickGuard::default(),
+            health: Default::default(),
             user: Default::default(),
             picture: Default::default(),
             automatic: Default::default(),
@@ -659,6 +668,9 @@ impl Desktop {
     }
     fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.host.borrow_mut().cancel_unstarted();
+        if self.page == Page::Health && self.keys[TestServer as usize].is_focused(w) {
+            self.keys[HealthPrivacy as usize].focus(w, cx);
+        }
         if self.page == Page::Privacy
             && (self.automatic.busy() || self.connect.busy() || self.connect.testing())
         {
@@ -732,7 +744,8 @@ impl Desktop {
         if matches!(
             id,
             Home | Back | Settings | RecoverSettings | Notices | AccountPage
-        ) || (self.page == Page::Account && matches!(id, Privacy | Details | Pause))
+        ) || (matches!(self.page, Page::Account | Page::Health)
+            && matches!(id, Privacy | Details | Pause))
         {
             self.history_open = false;
             self.leave_lab(cx);
@@ -749,10 +762,16 @@ impl Desktop {
             return;
         }
         match id {
+            ServiceHealth | RefreshHealth | CopyHealth | HealthSettings | HealthPrivacy => {
+                return self.health_action(id, w, cx);
+            }
             CancelStartup | SaveStartup | ForgetStartup => return self.automatic_action(id, w, cx),
             OpenPicture | CancelPicture | SendPicture | ConfirmPicture | BackToPicture
             | ZoomPicture | PictureLater | PictureKey => return self.picture_action(id, w, cx),
             AccountPage | ResumeAccount => return self.open_account(w, cx),
+            TestServer | StopTest if self.page == Page::Account => {
+                return self.account_action(id, w, cx);
+            }
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
             | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
             | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
@@ -817,6 +836,10 @@ impl Desktop {
                 self.return_focus = SystemInfo;
                 focus = Back;
             }
+            Back if self.page == Page::Health => {
+                self.page = Page::Notices;
+                focus = ServiceHealth;
+            }
             Back => {
                 self.page = Page::Overview;
                 focus = if self.return_focus == Details && self.host.borrow().snapshot().active {
@@ -826,7 +849,9 @@ impl Desktop {
                 };
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
-                self.refresh_automatic();
+                if id != Notices {
+                    self.refresh_automatic();
+                }
                 if self.page == Page::Overview {
                     self.return_focus = if matches!(id, Details | RecoverSettings) {
                         id
@@ -1004,6 +1029,7 @@ impl Desktop {
             (true, "3") => AccountPage,
             (true, "4") if self.page == Page::Overview => SystemInfo,
             (false, "escape") if self.connect.servers_open() => CancelDevice,
+            (false, "escape") if self.page == Page::Account && self.user.testing() => StopTest,
             (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
             (true, "t") => ToggleTheme,
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
@@ -1014,7 +1040,11 @@ impl Desktop {
                 CancelPicker
             }
             (false, "escape") if self.page == Page::Privacy && self.connect.editing() => CloseRules,
-            (false, "escape") if self.page == Page::Privacy && self.connect.testing() => StopTest,
+            (false, "escape")
+                if matches!(self.page, Page::Privacy | Page::Health) && self.connect.testing() =>
+            {
+                StopTest
+            }
             (false, "escape") if self.page == Page::Privacy && self.connect.busy() => CancelDevice,
             (false, "escape") if self.page != Page::Overview => Back,
             _ => return,
@@ -1036,6 +1066,8 @@ impl Desktop {
         let primary = matches!(
             id,
             Details
+                | ServiceHealth
+                | RefreshHealth
                 | ConfirmPicture
                 | SaveStartup
                 | RecoverSettings
@@ -1134,6 +1166,7 @@ impl Desktop {
                 if matches!(
                     id,
                     OpenPicture
+                        | ServiceHealth
                         | ServerList
                         | AddServer
                         | ReviewServer
@@ -1163,7 +1196,7 @@ impl Desktop {
                         | CancelImport
                         | CommitImport
                         | AccountPage
-                ) || s.page == Page::Account
+                ) || matches!(s.page, Page::Account | Page::Health)
                 {
                     s.clicks.protect(event);
                 }
@@ -1278,13 +1311,18 @@ impl Desktop {
                 row()
                     .gap(dp(3.))
                     .child(
-                        self.button(Notices, "本机提醒", self.page == Page::Notices, cx)
-                            .px(dp(7.))
-                            .on_hover(cx.listener(|s, on: &bool, _, cx| {
-                                s.hovered = *on;
-                                cx.notify();
-                            }))
-                            .child(icon),
+                        self.button(
+                            Notices,
+                            "本机提醒",
+                            matches!(self.page, Page::Notices | Page::Health),
+                            cx,
+                        )
+                        .px(dp(7.))
+                        .on_hover(cx.listener(|s, on: &bool, _, cx| {
+                            s.hovered = *on;
+                            cx.notify();
+                        }))
+                        .child(icon),
                     )
                     .child(
                         self.button(ToggleTheme, toggle.0, false, cx)
@@ -1304,6 +1342,7 @@ impl Desktop {
             Page::Privacy => "上报与隐私",
             Page::Notices => "本机提醒",
             Page::System => "网络与系统信息",
+            Page::Health => "服务体检",
             _ => "设置",
         };
         let line = |name: &'static str, value: &'static str| {
@@ -1316,7 +1355,9 @@ impl Desktop {
                 .child(text(name, 14., p.text))
                 .child(bold(value, 14., p.text))
         };
-        let back_label = if self.picture.review_scroll().is_some() {
+        let back_label = if self.page == Page::Health {
+            "返回本机提醒"
+        } else if self.picture.review_scroll().is_some() {
             "丢弃截图并返回隐私"
         } else if self.picture.open() {
             "返回隐私"
@@ -1347,6 +1388,7 @@ impl Desktop {
             .py(dp(12.));
         match self.page {
             Page::System => return self.system_body(body, area, tall),
+            Page::Health => return self.health_body(body, area, cx),
             Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
             Page::Settings => {
                 let viewport = w.viewport_size();
@@ -1376,7 +1418,14 @@ impl Desktop {
                             .gap(dp(10.))
                             .child(bold(heading, 18., p.text))
                             .child(text(reason, 14., p.quiet))
-                            .child(line("上报状态", report.status)),
+                            .child(line("上报状态", report.status))
+                            .child(
+                                row().child(
+                                    self.button(ServiceHealth, "一键体检", false, cx)
+                                        .child("一键体检")
+                                        .a11y_disabled(false),
+                                ),
+                            ),
                     )
                     .child(text(
                         "此处仅显示本机采样提醒，不会发送系统通知。",
@@ -1542,7 +1591,7 @@ impl Render for Desktop {
                                     14.
                                 } else if matches!(
                                     self.page,
-                                    Page::Privacy | Page::Settings | Page::Account
+                                    Page::Privacy | Page::Settings | Page::Account | Page::Health
                                 ) {
                                     24.
                                 } else {

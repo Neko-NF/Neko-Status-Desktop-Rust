@@ -52,6 +52,24 @@ fn automatic() -> Arc<Grant> {
 }
 
 #[test]
+fn legacy_diagnostics_are_scoped_to_the_blocked_attempt() {
+    let mut ledger = Ledger::default();
+    assert_eq!(ledger.snapshot().legacy_block, None);
+    for reason in [Conflict::Running, Conflict::Configured, Conflict::Unknown] {
+        assert!(ledger.begin(Arc::new(synthetic())));
+        assert_eq!(ledger.snapshot().legacy_block, None);
+        ledger.halt(Stage::Legacy(reason));
+        let stopped = ledger.snapshot();
+        assert!(!stopped.active);
+        assert_eq!(stopped.legacy_block, Some(reason));
+        assert!(stopped.detail.contains("旧版"));
+        assert!(stopped.history.is_empty());
+    }
+    ledger.clear();
+    assert_eq!(ledger.snapshot().legacy_block, None);
+}
+
+#[test]
 fn startup_is_cancellable_until_first_dispatch_and_never_collects_on_that_round() {
     for dispatch in [false, true] {
         let mut ledger = Ledger::default();

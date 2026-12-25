@@ -24,6 +24,10 @@ impl Desktop {
         matches!(self.lab.status(), Status::Checking | Status::Candidate)
     }
     pub(super) fn leave_lab(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Health {
+            self.health = Default::default();
+            cx.notify();
+        }
         if self.automatic.busy() {
             self.cancel_automatic();
             cx.notify();
