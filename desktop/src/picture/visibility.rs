@@ -10,23 +10,45 @@ pub(super) enum Visibility {
     #[default]
     Waiting,
     Clipped,
-    Timing(Instant),
+    Obscured,
+    Timing {
+        since: Instant,
+        checked: Instant,
+    },
     Reviewed,
     Failed,
 }
 
 impl Visibility {
-    pub(super) fn paint(self, full: bool, now: Instant) -> Self {
+    pub(super) fn paint(self, full: bool) -> Self {
         match self {
             Self::Failed | Self::Reviewed => self,
             _ if !full => Self::Clipped,
-            Self::Waiting | Self::Clipped => Self::Timing(now),
-            Self::Timing(_) => self,
+            Self::Clipped => Self::Waiting,
+            _ => self,
         }
     }
 
-    pub(super) fn elapsed(self, now: Instant) -> bool {
-        matches!(self, Self::Timing(since) if now.saturating_duration_since(since) >= DWELL)
+    pub(super) fn observe(self, unobstructed: bool, now: Instant) -> Self {
+        let since = match self {
+            Self::Failed | Self::Reviewed | Self::Clipped => return self,
+            _ if !unobstructed => return Self::Obscured,
+            // A stalled event loop is not evidence that the image stayed visible.
+            Self::Timing { since, checked }
+                if now.saturating_duration_since(checked) <= Duration::from_millis(400) =>
+            {
+                since
+            }
+            _ => now,
+        };
+        if now.saturating_duration_since(since) >= DWELL {
+            Self::Reviewed
+        } else {
+            Self::Timing {
+                since,
+                checked: now,
+            }
+        }
     }
 }
 
@@ -56,26 +78,35 @@ mod tests {
     }
 
     #[test]
-    fn a_clipped_frame_restarts_the_entire_wait() {
+    fn require_the_whole_preview_throughout_the_wait() {
         let t = Instant::now();
         let later = |ms| t + Duration::from_millis(ms);
-        let first = Visibility::Waiting.paint(true, t).paint(true, later(600));
-        assert!(!first.elapsed(later(849)));
-        assert!(first.elapsed(later(850)));
-        let clipped = first.paint(false, later(849));
-        assert!(!clipped.elapsed(later(5000)));
-        let again = clipped.paint(true, later(5001));
-        assert!(!again.elapsed(later(5850)));
-        assert!(again.elapsed(later(5851)));
+        let timed = |v: Visibility, base: u64| {
+            [0, 300, 600, 849]
+                .into_iter()
+                .fold(v, |v, ms| v.observe(true, later(base + ms)))
+        };
+        let first = timed(Visibility::Waiting.paint(true), 0);
+        assert_ne!(first, Visibility::Reviewed);
+        assert_eq!(first.observe(true, later(850)), Visibility::Reviewed);
+        let clipped = first.paint(false);
+        assert_eq!(clipped.observe(true, later(1000)), Visibility::Clipped);
+        let blocked = first.observe(false, later(850));
+        assert_eq!(blocked, Visibility::Obscured);
+        for initial in [clipped.paint(true), blocked, first] {
+            // Also restart after a large gap without an observation.
+            let next = timed(initial, 5000);
+            assert_ne!(next, Visibility::Reviewed);
+            assert_eq!(next.observe(true, later(5850)), Visibility::Reviewed);
+        }
     }
 
     #[test]
     fn scrolling_after_review_is_allowed_but_paint_errors_are_terminal() {
-        let t = Instant::now();
-        assert_eq!(Visibility::Reviewed.paint(false, t), Visibility::Reviewed);
-        for full in [true, false] {
-            assert_eq!(Visibility::Failed.paint(full, t), Visibility::Failed);
-            assert!(!Visibility::Failed.elapsed(t));
+        for initial in [Visibility::Reviewed, Visibility::Failed] {
+            for full in [true, false] {
+                assert_eq!(initial.paint(full).observe(full, Instant::now()), initial);
+            }
         }
     }
 }

@@ -49,7 +49,8 @@ impl Desktop {
         let window = guard::Foreground::read(w);
         let epoch = self.picture.epoch;
         let hwnd = self.picture.hwnd;
-        let foreground = || w.is_window_active() && w.is_visible() && window.valid();
+        let foreground =
+            || w.is_window_active() && w.is_visible() && trigger::preview_allowed(window);
         if !self.picture.open() {
             return false;
         }
@@ -99,7 +100,7 @@ impl Desktop {
                     if !self.ready_for_picture()
                         || self.target() != self.picture.recipient
                         || !self.profile.current()
-                        || !window.valid()
+                        || !trigger::preview_allowed(window)
                         || epoch != guard::generation()
                     {
                         return Err(DISCARD);
@@ -121,11 +122,20 @@ impl Desktop {
                     self.picture.fail("图片显示失败，已丢弃。", w);
                     return true;
                 }
-                if preview.visibility.get().elapsed(Instant::now()) {
-                    preview.visibility.set(Visibility::Reviewed);
-                    return true;
+                let state = preview.visibility.get();
+                if state == Visibility::Reviewed {
+                    return false;
                 }
-                false
+                // Monitor movement and unrelated topmost windows can change
+                // the physical coverage even if GPUI does not repaint.
+                let next = match preview.area.get() {
+                    None => Visibility::Clipped,
+                    Some(area) => {
+                        state.observe(guard::screen_on() && area.fits(window), Instant::now())
+                    }
+                };
+                preview.visibility.set(next);
+                state != next && !matches!(next, Visibility::Timing { .. })
             }
             Step::Sending(transfer, start) => {
                 if let Some(feedback) = transfer.poll() {

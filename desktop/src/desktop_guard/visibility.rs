@@ -64,21 +64,30 @@ fn pixels(
     Some([left, top, right, bottom])
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 mod native {
-    use super::{contains, disjoint, pixels};
+    use super::disjoint;
+    #[cfg(not(test))]
+    use super::{contains, pixels};
+    #[cfg(not(test))]
     use windows_sys::Win32::{
-        Foundation::{HWND, POINT, RECT},
+        Foundation::POINT,
         Graphics::{
-            Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Dwm::DWMWA_EXTENDED_FRAME_BOUNDS,
             Gdi::{
                 ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO,
                 MonitorFromRect,
             },
         },
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::HiDpi::*,
+    };
+    use windows_sys::Win32::{
+        Foundation::{HWND, RECT},
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        UI::WindowsAndMessaging::*,
     };
 
+    #[cfg(not(test))]
     #[derive(PartialEq)]
     pub(super) struct Sample {
         thread: u32,
@@ -148,6 +157,7 @@ mod native {
         }
     }
 
+    #[cfg(not(test))]
     pub(super) fn read(
         handle: isize,
         rect: [f32; 4],
@@ -247,6 +257,97 @@ mod native {
                 work,
             })
         }
+    }
+
+    #[test]
+    #[ignore = "requires permission to create a private Win32 desktop"]
+    fn topmost_on_private_desktop() {
+        use std::ptr::{null, null_mut};
+        use windows_sys::{
+            Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId},
+            w,
+        };
+
+        // SAFETY: Only the dedicated worker attaches to this new desktop. Never
+        // switch the input desktop, activate a window or inspect the foreground.
+        std::thread::spawn(|| unsafe {
+            let original = GetThreadDesktop(GetCurrentThreadId());
+            assert!(!original.is_null());
+            let name: Vec<_> = format!("NekoTest-{}\0", uuid::Uuid::new_v4())
+                .encode_utf16()
+                .collect();
+            let access = DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS;
+            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, access, null());
+            assert!(
+                !desktop.is_null(),
+                "CreateDesktopW: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_ne!(SetThreadDesktop(desktop), 0);
+
+            let show = |style, order, x| {
+                let hwnd = CreateWindowExW(
+                    style,
+                    w!("STATIC"),
+                    null(),
+                    WS_POPUP,
+                    x,
+                    30,
+                    100,
+                    100,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                );
+                assert!(!hwnd.is_null());
+                let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                assert_ne!(SetWindowPos(hwnd, order, x, 30, 100, 100, flags), 0);
+                hwnd
+            };
+            let target = show(0, HWND_TOP, 30);
+            let overlay = show(WS_EX_NOACTIVATE | WS_EX_TOPMOST, HWND_TOPMOST, 300);
+            let info = |hwnd| {
+                let mut info = WINDOWINFO {
+                    cbSize: size_of::<WINDOWINFO>() as u32,
+                    ..Default::default()
+                };
+                assert_ne!(GetWindowInfo(hwnd, &mut info), 0);
+                assert_ne!(info.dwStyle & WS_VISIBLE, 0);
+                info
+            };
+            let window = info(target);
+            let area = edges(window.rcClient);
+            assert_eq!(window.dwExStyle & WS_EX_TOPMOST, 0);
+            assert_ne!(info(overlay).dwExStyle & WS_EX_TOPMOST, 0);
+            assert_eq!(GetTopWindow(null_mut()), overlay);
+            let disjoint = clear_above(target, area);
+            assert_ne!(
+                SetWindowPos(overlay, HWND_TOPMOST, 30, 30, 100, 100, SWP_NOACTIVATE),
+                0
+            );
+            let visible = !invisible(overlay, info(overlay).dwExStyle);
+            let overlapping = clear_above(target, area);
+            assert_ne!(DestroyWindow(overlay), 0);
+            let removed = clear_above(target, area);
+            assert_ne!(DestroyWindow(target), 0);
+            assert_ne!(
+                SetThreadDesktop(original),
+                0,
+                "detach: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_ne!(
+                CloseDesktop(desktop),
+                0,
+                "close: {}",
+                std::io::Error::last_os_error()
+            );
+            assert!(visible, "test overlay is cloaked");
+            assert_eq!([disjoint, overlapping, removed], [true, false, true]);
+        })
+        .join()
+        .unwrap();
     }
 }
 

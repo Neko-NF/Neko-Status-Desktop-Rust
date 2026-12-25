@@ -66,9 +66,12 @@ struct Preview {
     frame: manual::Frame,
     display: Arc<RenderImage>,
     visibility: Rc<Cell<Visibility>>,
+    area: Rc<Cell<Option<guard::PaintedArea>>>,
     scroll: gpui::ScrollHandle,
     zoom: bool,
     confirm: Option<Instant>,
+    confirm_area: Rc<Cell<Option<guard::PaintedArea>>>,
+    blocked: bool,
 }
 
 impl Preview {
@@ -84,9 +87,12 @@ impl Preview {
             display,
             start: Start::now(),
             visibility: Default::default(),
+            area: Default::default(),
             scroll: Default::default(),
             zoom: false,
             confirm: None,
+            confirm_area: Default::default(),
+            blocked: false,
         })
     }
 
@@ -208,11 +214,11 @@ impl Desktop {
         let epoch = self.picture.epoch;
         let hwnd = window.handle();
         if !self.ready_for_picture()
-            || !window.valid()
+            || !trigger::preview_allowed(window)
             || epoch != guard::generation()
             || !self
                 .profile
-                .prepare_grant(|| window.valid() && epoch == guard::generation())
+                .prepare_grant(|| trigger::preview_allowed(window) && epoch == guard::generation())
         {
             return Err(UNAVAILABLE);
         }
@@ -252,12 +258,12 @@ impl Desktop {
     fn submit_picture(&mut self, w: &mut Window) -> Result<(), &'static str> {
         let window = guard::Foreground::read(w);
         if !self.ready_for_picture()
-            || !window.valid()
+            || !trigger::preview_allowed(window)
             || window.handle() != self.picture.hwnd
             || self.picture.epoch != guard::generation()
             || self.target() != self.picture.recipient
             || !self.profile.current()
-            || !window.valid()
+            || !trigger::preview_allowed(window)
         {
             return Err(DISCARD);
         }
@@ -323,9 +329,11 @@ impl Desktop {
                 if !view.reviewed() || view.confirm.is_some() {
                     return;
                 }
+                view.blocked = false;
                 view.zoom = !view.zoom;
                 if !view.zoom {
                     view.visibility.set(Visibility::Waiting);
+                    view.area.set(None);
                     focus = OpenPicture;
                 } else {
                     focus = ZoomPicture;
@@ -339,10 +347,23 @@ impl Desktop {
                     return;
                 }
                 match id {
-                    SendPicture if view.confirm.is_none() => view.confirm = Some(Instant::now()),
+                    SendPicture if view.confirm.is_none() => {
+                        view.blocked = false;
+                        view.confirm = Some(Instant::now());
+                    }
                     BackToPicture => view.confirm = None,
                     ConfirmPicture if view.can_send() => {
-                        if let Err(reason) = self.submit_picture(w) {
+                        let foreground = guard::Foreground::read(w);
+                        if !guard::screen_on()
+                            || !view
+                                .confirm_area
+                                .get()
+                                .is_some_and(|area| area.fits(foreground))
+                        {
+                            view.confirm = None;
+                            view.blocked = true;
+                            view.scroll.scroll_to_bottom();
+                        } else if let Err(reason) = self.submit_picture(w) {
                             self.picture.fail(reason, w)
                         }
                     }

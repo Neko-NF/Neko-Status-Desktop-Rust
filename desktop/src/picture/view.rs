@@ -42,9 +42,7 @@ impl Desktop {
 
     fn picture_button(&self, id: Intent, label: &'static str, cx: &Context<Self>) -> AnyElement {
         self.button(id, label, false, cx)
-            .when(id != ConfirmPicture, |e| {
-                e.border_color(rgb(self.ink.muted))
-            })
+            .border_color(rgb(self.ink.muted))
             .child(label)
             .a11y_disabled(false)
             .into_any_element()
@@ -156,6 +154,7 @@ impl Desktop {
                         ])
                     }),
             );
+        view.confirm_area.set(None);
         let mut actions = controls().child(self.picture_button(CancelPicture, "丢弃截图", cx));
         if view.zoom || (zoomable && view.reviewed() && view.confirm.is_none()) {
             let label = if view.zoom {
@@ -168,23 +167,47 @@ impl Desktop {
         if let Some((_, site)) = &self.picture.recipient {
             panel = panel
                 .child(connection::destination(site, p))
-                .child(text("先用设备指纹核对配对。随图上报在线或离开状态、电量、充电和屏幕状态、客户端版本和会话标识。", 13., p.quiet))
-                .child(text("截图本身可能包含应用名和窗口标题。其他人可能通过链接查看，停发不会删除图片。", 14., p.warning));
+                .child(text("先用设备指纹核对配对。随图发送在线或离开状态、电量、充电与屏幕状态、版本和会话标识。", 13., p.quiet))
+                .child(text("截图可能含应用名和窗口标题。拿到链接的人也可能看到，停发不会删除图片。", 14., p.warning));
+            if view.blocked {
+                panel = panel.child(text(
+                    "未发送。请让确认按钮完整显示在同一屏幕上，移开遮挡的窗口后重试。",
+                    14.,
+                    p.warning,
+                ));
+            }
             if view.confirm.is_some() {
                 actions = actions.child(self.picture_button(BackToPicture, "返回预览", cx));
                 if view.can_send() {
-                    actions =
-                        actions.child(self.picture_button(ConfirmPicture, "确认发送一次", cx));
+                    let area = view.confirm_area.clone();
+                    let visible = canvas(
+                        |_, _, _| (),
+                        move |bounds, _, w, _| {
+                            let full = action_visible(bounds, w.content_mask().bounds);
+                            area.set(full.then(|| guard::PaintedArea::read(bounds, w)));
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full();
+                    actions = actions.child(
+                        self.button(ConfirmPicture, "确认发送一次", false, cx)
+                            .relative()
+                            .child("确认发送一次")
+                            .child(visible)
+                            .a11y_disabled(false),
+                    );
                 } else {
                     actions = actions.child(text("确认发送一次", 14., p.quiet).a11y_disabled(true));
                 }
             } else if view.reviewed() && !view.zoom {
                 actions = actions.child(self.picture_button(SendPicture, "发送截图", cx));
             } else if !view.zoom {
-                let hint = if view.visibility.get() == Visibility::Clipped {
-                    "向上滚动，查看完整截图"
-                } else {
-                    "请先查看完整截图"
+                let hint = match view.visibility.get() {
+                    Visibility::Clipped => "向上滚动，查看完整截图",
+                    Visibility::Obscured => "请让截图完整显示在同一屏幕上，移开遮挡的窗口",
+                    _ => "请先查看完整截图",
                 };
                 actions = actions.child(text(hint, 14., p.quiet));
             }
@@ -207,13 +230,16 @@ impl Preview {
     fn image(&self, height: f32, epoch: u64, p: Ink) -> Div {
         let display = self.display.clone();
         let visibility = self.visibility.clone();
+        let area = self.area.clone();
+        // GPUI may skip this canvas when a scroll moves it completely out of view.
+        area.set(None);
         let picture = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
                 if epoch != guard::generation()
                     || !window.is_visible()
                     || !window.is_window_active()
-                    || !guard::Foreground::read(window).valid()
+                    || !trigger::preview_allowed(guard::Foreground::read(window))
                 {
                     visibility.set(Visibility::Failed);
                     return;
@@ -230,7 +256,8 @@ impl Preview {
                 {
                     visibility.set(Visibility::Failed);
                 } else {
-                    visibility.set(visibility.get().paint(full, Instant::now()));
+                    area.set(full.then(|| guard::PaintedArea::read(image, window)));
+                    visibility.set(visibility.get().paint(full));
                 }
             },
         )
