@@ -1,5 +1,6 @@
 use super::{
-    Duration, Error, Grant, ImageStatus, Inclusion, Instant, Ordering, Scope, Snapshot, SystemTime,
+    Duration, Error, Grant, HistoryItem, ImageStatus, Inclusion, Instant, Ordering, Scope,
+    Snapshot, SystemTime,
 };
 use std::{collections::VecDeque, sync::Arc};
 
@@ -137,6 +138,24 @@ impl Ledger {
         self.failures > 0
     }
 
+    /// A click only advances the next validation. The scheduler still owns
+    /// preflight and the fresh base-only report after a failed attempt.
+    pub(super) fn retry(&mut self, id: uuid::Uuid) -> bool {
+        if !self.active() || !matches!(self.stage, Stage::Waiting(_)) {
+            return false;
+        }
+        let Some(grant) = self.grant.as_ref().filter(|g| g.id == id) else {
+            return false;
+        };
+        self.next = None;
+        self.stage = Stage::Checking;
+        self.before_report = true;
+        if let Some(thread) = grant.scheduler.get() {
+            thread.unpark();
+        }
+        true
+    }
+
     /// Narrow in place from the user's perspective, but retire the entire old
     /// worker. Only the reduced worker can own subsequent receipts. The original
     /// lifetime, retry count, source limit and authorization id survive.
@@ -173,12 +192,16 @@ impl Ledger {
             desktop: old.desktop,
         });
         let due = self.next;
-        let limited = self.stage == Stage::Limited;
-        self.halt(Stage::Reduced);
-        if limited {
-            self.stage = Stage::Limited;
+        // Narrowing a grant must not remove a valid manual retry or
+        // reclassify an already dispatched report as unsent.
+        let stage = match self.stage {
+            Stage::Waiting(_) | Stage::Limited => self.stage,
+            _ => Stage::Reduced,
+        };
+        self.halt(stage);
+        if !matches!(stage, Stage::Waiting(_)) {
+            self.before_report = true;
         }
-        self.before_report = true;
         // An idle worker keeps its original cadence (including Retry-After).
         // A cancelled in-flight cycle is never replayed immediately.
         let now = Instant::now();
@@ -259,7 +282,7 @@ impl Ledger {
                     _ => "未获有效回执",
                 });
                 let retry_at = now + backoff.max(Duration::from_secs(seconds));
-                if seconds > 0 {
+                if seconds > 0 || matches!(error, Error::Limited(_)) {
                     self.stage = Stage::Limited;
                     self.limits
                         .retain(|(site, until)| site != &grant.origin && *until > now);
@@ -287,7 +310,12 @@ impl Ledger {
             if remaining.is_some_and(|left| left <= delay) {
                 "授权将先到期".to_owned()
             } else {
-                format!("{wait} 秒后重新验证")
+                if wait < 60 {
+                    format!("{wait} 秒后重新验证")
+                } else {
+                    let moment = clock(SystemTime::now() + delay, true);
+                    format!("{moment} 重新验证 · 还需 {wait} 秒")
+                }
             }
         };
         let (status, detail) = match self.stage {
@@ -316,47 +344,21 @@ impl Ledger {
             Stage::Profile => ("配置已变化", "请重新打开窗口核对设置后再授权".into()),
             Stage::Blocked(reason) => ("已暂停", reason.into()),
         };
+        let history: Vec<_> = self.history.iter().map(Receipt::display).collect();
         Snapshot {
             active,
+            can_retry: active && matches!(self.stage, Stage::Waiting(_)),
             status,
             detail,
             receipt: self.receipt(active, interval),
             grant_id: self.grant.as_ref().map_or(uuid::Uuid::nil(), |g| g.id),
             scope: self.grant.as_ref().map_or(Scope::default(), |g| g.scope),
-            delivery: self.delivery(),
+            delivery: history
+                .first()
+                .map(|item| format!("最近交付 · {}", item.detail))
+                .unwrap_or_default(),
+            history,
         }
-    }
-
-    fn delivery(&self) -> String {
-        let Some(last) = self.history.front() else {
-            return String::new();
-        };
-        let mut fields = vec!["状态"];
-        if last.included.title {
-            fields.push("标题和程序名");
-        }
-        if last.included.screen {
-            fields.push("保护图");
-        }
-        let mut details = format!("最近交付 · {}", fields.join("、"));
-        match (last.included.title_reason, last.included.screen_reason) {
-            (Some(t), Some(s)) if t == s => details.push_str(&format!(" · {t}")),
-            (title, screen) => {
-                if let Some(reason) = title {
-                    details.push_str(&format!(" · 标题跳过（{reason}）"));
-                }
-                if let Some(reason) = screen {
-                    details.push_str(&format!(" · 保护图跳过（{reason}）"));
-                }
-            }
-        }
-        details.push_str(match last.image {
-            ImageStatus::None => "",
-            ImageStatus::Unknown => " · 图像结果未知",
-            ImageStatus::Failed => " · 图像处理失败",
-            ImageStatus::Stored => " · 图像已确认存储",
-        });
-        details
     }
 
     fn receipt(&self, active: bool, interval: u32) -> String {
@@ -392,6 +394,72 @@ impl Ledger {
             "最近确认"
         };
         format!("{summary} · {label} {}", age(ack))
+    }
+}
+
+// Calendar labels are for display only. Deadlines and cooldowns use Instant.
+// Resolve the offset at the event, including reports across a DST change.
+fn clock(at: SystemTime, date: bool) -> String {
+    let utc = time::OffsetDateTime::from(at);
+    let (local, zone) = match time::UtcOffset::local_offset_at(utc) {
+        Ok(offset) => (utc.to_offset(offset), ""),
+        Err(_) => (utc, " UTC"),
+    };
+    let calendar = if date {
+        format!("{:02}/{:02} ", u8::from(local.month()), local.day())
+    } else {
+        String::new()
+    };
+    let (h, m, s) = local.to_hms();
+    format!("{calendar}{h:02}:{m:02}:{s:02}{zone}")
+}
+
+impl Receipt {
+    fn display(&self) -> HistoryItem {
+        let mut timing = format!("{} 发出", clock(self.sent, false));
+        let outcome = match self.outcome {
+            Outcome::Pending => "待确认",
+            Outcome::Confirmed(at) => {
+                timing.push_str(&format!(" · {} 确认", clock(at, false)));
+                "状态已确认"
+            }
+            Outcome::Rejected => "已拒绝",
+            Outcome::Unknown => "结果未知",
+        };
+        HistoryItem {
+            heading: format!("#{} · {outcome}", self.number),
+            timing,
+            detail: self.delivery(),
+        }
+    }
+
+    fn delivery(&self) -> String {
+        let mut fields = vec!["状态"];
+        if self.included.title {
+            fields.push("标题和程序名");
+        }
+        if self.included.screen {
+            fields.push("保护图");
+        }
+        let mut details = fields.join("、");
+        match (self.included.title_reason, self.included.screen_reason) {
+            (Some(t), Some(s)) if t == s => details.push_str(&format!(" · {t}")),
+            (title, screen) => {
+                if let Some(reason) = title {
+                    details.push_str(&format!(" · 标题跳过（{reason}）"));
+                }
+                if let Some(reason) = screen {
+                    details.push_str(&format!(" · 保护图跳过（{reason}）"));
+                }
+            }
+        }
+        details.push_str(match self.image {
+            ImageStatus::None => "",
+            ImageStatus::Unknown => " · 图像结果未知",
+            ImageStatus::Failed => " · 图像处理失败",
+            ImageStatus::Stored => " · 图像已确认存储",
+        });
+        details
     }
 }
 

@@ -148,7 +148,7 @@ impl Desktop {
                 }
             }
             info = info.child(controls).child(text(
-                "撤回后其他授权继续。已交给网络的内容仍可能送达。",
+                "其他授权继续。已发内容可能送达，服务端可能保留旧图。",
                 13.,
                 p.quiet,
             ));
@@ -168,13 +168,107 @@ impl Desktop {
                     ),
             );
         }
+        let left = col().gap(px(16.)).child(left);
+        let mut history = None;
+        if !self.connect.busy() && (!report.history.is_empty() || report.can_retry) {
+            let demo = self.host.borrow().preview();
+            let mut header = row()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    row()
+                        .gap(px(9.))
+                        .child(motion::activity(
+                            self.retry_motion,
+                            p.accent,
+                            p.quiet,
+                            w,
+                            cx,
+                        ))
+                        .child(bold(
+                            if demo { "演示记录" } else { "最近报告" },
+                            17.,
+                            p.text,
+                        )),
+                );
+            if report.history.len() > 3 {
+                let (label, icon) = if self.history_open {
+                    ("收起", Icon::Collapse)
+                } else {
+                    ("展开全部", Icon::Expand)
+                };
+                header = header.child(
+                    self.button(HistoryToggle, label, false, cx)
+                        .child(label)
+                        .child(icon.draw(p.accent, 16.))
+                        .a11y_disabled(false),
+                );
+            } else {
+                header = header.child(text("仅本次运行", 13., p.quiet));
+            }
+            let mut records = panel().p(px(16.)).gap(px(8.)).child(header);
+            if report.can_retry {
+                let label = if demo { "模拟重试" } else { "立即重试" };
+                records = records.child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            self.button(RetryNow, label, false, cx)
+                                .border_color(rgb(p.muted))
+                                .child(label)
+                                .a11y_disabled(false),
+                        )
+                        .child(text(
+                            "重连首轮仅发设备状态，之后按原范围分享。",
+                            13.,
+                            p.quiet,
+                        )),
+                );
+            }
+            for item in report
+                .history
+                .iter()
+                .take(if self.history_open { 12 } else { 3 })
+            {
+                records = records.child(div().bg(rgb(p.line)).h(px(1.))).child(
+                    col()
+                        .gap(px(4.))
+                        .child(
+                            row()
+                                .w_full()
+                                .justify_between()
+                                .gap(px(6.))
+                                .flex_wrap()
+                                .child(bold(item.heading.clone(), 14., p.text))
+                                .child(text(item.timing.clone(), 13., p.quiet)),
+                        )
+                        .child(text(item.detail.clone(), 13., p.quiet)),
+                );
+            }
+            history = Some(records);
+        }
+        // Keep live controls in the same place during failed validation,
+        // retry and first dispatch, even before there is a history item.
+        if !wide && report.active && !self.connect.busy() {
+            return body.child(
+                col()
+                    .w_full()
+                    .gap(px(16.))
+                    .child(info)
+                    .child(left)
+                    .children(history),
+            );
+        }
         // While entering credentials or reviewing consent, keep simulated
         // switches out of the decision and the live state alongside it.
         let (left, right) = if self.connect.busy() || report.active {
-            (left, info)
+            (left.children(history), info)
         } else {
             (
-                col().gap(px(16.)).child(left).child(info),
+                left.child(info).children(history),
                 self.trial_panel(panel(), narrow, cx),
             )
         };

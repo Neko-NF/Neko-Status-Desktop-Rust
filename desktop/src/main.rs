@@ -103,6 +103,8 @@ enum Intent {
     AllowBase,
     AllowTitle,
     AllowScreen,
+    RetryNow,
+    HistoryToggle,
     WithdrawTitle,
     WithdrawScreen,
     StartShare,
@@ -161,6 +163,8 @@ struct Desktop {
 
     hovered: bool,
     bell: motion::Bell,
+    retry_motion: Option<Instant>,
+    history_open: bool,
     art: [Arc<Image>; 4],
     keys: [FocusHandle; Forget as usize + 1],
     host: device::Host,
@@ -307,6 +311,8 @@ impl Desktop {
 
             hovered: false,
             bell: Default::default(),
+            retry_motion: None,
+            history_open: false,
             art: std::array::from_fn(|i| window_art(i % 2 != 0, i >= 2)),
             keys,
             return_focus: Home,
@@ -390,6 +396,7 @@ impl Desktop {
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         let mut focus = id;
         if matches!(id, Home | Back | Settings | Notices) {
+            self.history_open = false;
             self.leave_lab(cx);
         }
         if self.page == Page::Settings
@@ -407,7 +414,8 @@ impl Desktop {
             NormalTrial => self.trial.condition = privacy::preview::Condition::Normal,
             LockedTrial => self.trial.condition = privacy::preview::Condition::Locked,
             RetryTrial => self.trial.condition = privacy::preview::Condition::Retry,
-            WithdrawTitle | WithdrawScreen => return,
+            HistoryToggle => self.history_open = !self.history_open,
+            RetryNow | WithdrawTitle | WithdrawScreen => return,
             Pause => {
                 self.host.borrow_mut().pause();
                 self.connect = Default::default();
@@ -525,7 +533,7 @@ impl Desktop {
     ) -> Stateful<Div> {
         let p = self.ink;
         let handle = self.keys[id as usize].clone();
-        let revoke = matches!(id, WithdrawTitle | WithdrawScreen)
+        let bound_grant = matches!(id, RetryNow | WithdrawTitle | WithdrawScreen)
             .then(|| self.host.borrow().snapshot().grant_id);
         let primary = matches!(
             id,
@@ -598,14 +606,20 @@ impl Desktop {
                 }
             })
             .on_click(cx.listener(move |s, _, w, cx| {
-                if let Some(grant_id) = revoke {
-                    s.host.borrow_mut().revoke(
-                        grant_id,
-                        privacy::Scope {
-                            title: id == WithdrawTitle,
-                            screen: id == WithdrawScreen,
-                        },
-                    );
+                if let Some(grant_id) = bound_grant {
+                    if id == RetryNow {
+                        if s.host.borrow_mut().retry(grant_id) {
+                            s.retry_motion = Some(Instant::now());
+                        }
+                    } else {
+                        s.host.borrow_mut().revoke(
+                            grant_id,
+                            privacy::Scope {
+                                title: id == WithdrawTitle,
+                                screen: id == WithdrawScreen,
+                            },
+                        );
+                    }
                     let next = if s.host.borrow().snapshot().active {
                         Pause
                     } else {
@@ -891,6 +905,9 @@ impl Render for Desktop {
                             .id((
                                 "body",
                                 self.page as usize
+                                    // Reopen at the live controls on start, or the
+                                    // stopped state even when reading older reports.
+                                    + 8 * usize::from(self.page == Page::Privacy && report.active)
                                     + 4 * usize::from(
                                         self.transfer.busy() || self.connect.editing(),
                                     ),

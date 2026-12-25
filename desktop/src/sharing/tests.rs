@@ -431,6 +431,7 @@ fn withdrawal_preserves_short_retry_and_long_origin_limit() {
             ..synthetic()
         });
         assert!(state.begin(grant.clone()));
+        state.dispatch(Inclusion::default());
         state.finish(Err(if seconds == 0 {
             Error::Network
         } else {
@@ -442,6 +443,12 @@ fn withdrawal_preserves_short_retry_and_long_origin_limit() {
         assert!(after <= before && !after.is_zero());
         if seconds != 0 {
             assert!(after > Duration::from_secs(590));
+            assert!(!state.retry(grant.id));
+        } else {
+            assert!(state.snapshot().detail.contains("结果未知"));
+            assert!(state.retry(grant.id));
+            assert!(state.retrying());
+            assert!(!state.retry(grant.id));
         }
     }
 }
@@ -457,4 +464,123 @@ fn a_missing_caption_cannot_hide_a_failed_screen_observation() {
     });
     let detail = state.snapshot().delivery;
     assert!(detail.contains("没有可用标题") && detail.contains("采集条件不足"));
+}
+
+#[test]
+fn manual_retry_revalidates_then_sends_base_only_and_respects_a_new_limit() {
+    use crate::protocol::tests::{FP, Fixture, answer};
+    let fixture = Fixture::new();
+    let mut sharing = Sharing::default();
+    let grant = Arc::new(Grant {
+        origin: fixture.target(),
+        scope: Scope {
+            title: true,
+            screen: true,
+        },
+        ..synthetic()
+    });
+    let id = grant.id;
+    let state = sharing.state.clone();
+    assert!(lock(&state).begin(grant.clone()));
+    let worker = thread::spawn(move || schedule(state, grant));
+    let auth = Some("Bearer fixture-key");
+    let validation = format!("GET /api/device/validate?fingerprint={FP}");
+    let state_copy_for_wait = sharing.state.clone();
+    let wait_for = |predicate: fn(&Snapshot) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let snapshot = lock(&state_copy_for_wait).snapshot();
+            if predicate(&snapshot) {
+                return snapshot;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let (stream, _) = fixture.receive(&validation, auth);
+    answer(stream, 503, "", "");
+    let failed = wait_for(|s| s.can_retry);
+    assert!(failed.history.is_empty());
+    assert!(!sharing.retry(uuid::Uuid::new_v4()));
+    assert!(sharing.retry(id));
+    assert!(!sharing.retry(id));
+    let (stream, _) = fixture.receive(&validation, auth);
+    answer(
+        stream,
+        200,
+        "",
+        r#"{"success":true,"valid":true,"fingerprintMatch":true}"#,
+    );
+    let (stream, data) = fixture.receive("POST /api/v2/status/report", auth);
+    assert_eq!(data["appName"], "隐身模式");
+    assert_eq!(data["packageName"], "");
+    assert!(sharing.snapshot().delivery.contains("重连首轮"));
+    answer(stream, 429, "Retry-After: 90\r\n", "");
+    let limited = wait_for(|s| s.status == "服务限流");
+    assert!(!limited.can_retry);
+    assert_eq!(limited.history.len(), 1);
+    assert!(limited.history[0].heading.contains("已拒绝"));
+    assert!(!sharing.retry(id));
+    assert!(lock(&sharing.state).wait() > Duration::from_secs(80));
+    sharing.pause();
+    worker.join().unwrap();
+}
+
+#[test]
+fn manual_retry_cannot_reactivate_a_stopped_grant_or_cross_into_a_new_one() {
+    let mut sharing = Sharing::default();
+    for explicit_pause in [false, true] {
+        let old = Arc::new(synthetic());
+        let id = old.id;
+        assert!(lock(&sharing.state).begin(old.clone()));
+        lock(&sharing.state).finish(Err(Error::Network));
+        assert!(sharing.snapshot().can_retry);
+        if explicit_pause {
+            sharing.pause();
+        } else {
+            old.stop.store(true, Ordering::Release);
+        }
+        assert!(!sharing.retry(id));
+        assert!(!sharing.snapshot().active);
+        assert!(lock(&sharing.state).begin(Arc::new(synthetic())));
+        lock(&sharing.state).finish(Err(Error::Network));
+        assert!(!sharing.retry(id));
+        sharing.pause();
+        assert!(!sharing.snapshot().can_retry);
+    }
+}
+
+#[test]
+fn history_is_newest_first_bounded_and_cleared_with_the_device() {
+    let mut ledger = Ledger::default();
+    assert!(ledger.begin(Arc::new(synthetic())));
+    for _ in 0..12 {
+        ledger.dispatch(Inclusion {
+            title: true,
+            screen: true,
+            ..Default::default()
+        });
+        ledger.finish(Ok(ImageStatus::Stored));
+    }
+    ledger.dispatch(Inclusion::default());
+    let pending = ledger.snapshot();
+    assert_eq!(pending.history.len(), 12);
+    assert!(pending.history[0].heading.starts_with("#13 · "));
+    assert!(pending.history[0].heading.contains("待确认"));
+    assert_eq!(
+        pending.delivery,
+        format!("最近交付 · {}", pending.history[0].detail)
+    );
+    assert!(pending.history[11].heading.starts_with("#2 · "));
+    assert!(
+        pending.history[11].timing.contains("发出") && pending.history[11].timing.contains("确认")
+    );
+    assert!(pending.history[11].heading.contains("状态已确认"));
+    assert!(pending.history[11].detail.contains("图像已确认存储"));
+    ledger.pause();
+    let paused = ledger.snapshot();
+    assert!(paused.history[0].heading.contains("结果未知"));
+    assert!(!paused.history[0].heading.contains("已确认"));
+    ledger.clear();
+    assert!(ledger.snapshot().history.is_empty());
 }
