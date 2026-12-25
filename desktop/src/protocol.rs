@@ -1,0 +1,281 @@
+//! Worker-only protocol. Return device keys only to the host's short-lived
+//! candidate. No raw reply, URL, transport error or identity goes to the UI.
+mod identity;
+mod transport;
+
+use identity::Identity;
+use reqwest::Url;
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use transport::{Reply, Request};
+use zeroize::Zeroize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Network,
+    Limited(u64),
+    Unavailable(u64),
+    Rejected,
+    Conflict,
+    Unconfirmed,
+    Identity,
+    Cancelled,
+}
+
+pub enum Credentials {
+    Key(String),
+    Account { username: String, password: String },
+}
+
+impl Drop for Credentials {
+    fn drop(&mut self) {
+        match self {
+            Self::Key(key) => key.zeroize(),
+            Self::Account { username, password } => {
+                username.zeroize();
+                password.zeroize();
+            }
+        }
+    }
+}
+
+/// Mirror Electron's endpoint check. Compare the original authority with the
+/// URL parser's serialization to reject aliases such as 127.1, hex IPv4,
+/// empty userinfo, implicit paths, and ports with leading zeroes.
+pub fn origin(input: &str) -> Option<String> {
+    if input.len() > 255 || !input.is_ascii() {
+        return None;
+    }
+    let raw = input.strip_suffix('/').unwrap_or(input);
+    let (scheme, authority) = raw.split_once("://")?;
+    if !matches!(scheme, "http" | "https")
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))
+    {
+        return None;
+    }
+    let parsed = Url::parse(raw).ok()?;
+    let host = parsed.host_str()?;
+    if parsed.port() == Some(0)
+        || (scheme == "http" && !matches!(host, "127.0.0.1" | "[::1]" | "localhost"))
+    {
+        return None;
+    }
+    let canonical = parsed.origin().ascii_serialization();
+    let default = if scheme == "https" { 443 } else { 80 };
+    (raw.eq_ignore_ascii_case(&canonical)
+        || (parsed.port().is_none() && raw.eq_ignore_ascii_case(&format!("{canonical}:{default}"))))
+    .then_some(canonical)
+}
+
+fn token(value: &str, max: usize) -> bool {
+    (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
+}
+
+pub fn valid_key(key: &str) -> bool {
+    token(key, 2048)
+}
+
+fn text(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.encode_utf16().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn active(stop: &AtomicBool) -> Result<(), Error> {
+    if stop.load(Ordering::Acquire) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn conflict(reply: &Reply) -> bool {
+    ["warning", "takeoverRequired"].iter().any(|field| {
+        let value = &reply[field];
+        !value.is_null() && value != false
+    }) || (!reply["takeover"].is_null() && reply["takeover"]["occurred"] != false)
+}
+
+fn binding(reply: &Reply) -> Result<(), Error> {
+    if conflict(reply)
+        || (reply["fingerprintMatch"] == false
+            && reply.get("boundFingerprint").is_some_and(|v| !v.is_null()))
+    {
+        return Err(Error::Conflict);
+    }
+    if reply["valid"] == false {
+        return Err(Error::Rejected);
+    }
+    // Missing boundFingerprint is NOT an explicit unbound result.
+    if reply.positive()
+        && reply["valid"] == true
+        && (reply["fingerprintMatch"] == true
+            || (reply["fingerprintMatch"] == false
+                && reply.get("boundFingerprint") == Some(&Value::Null)))
+    {
+        Ok(())
+    } else {
+        Err(Error::Unconfirmed)
+    }
+}
+
+fn exchange(
+    target: &str,
+    username: &mut String,
+    password: &mut String,
+    identity: &Identity,
+    stop: &AtomicBool,
+    foreground: impl Fn() -> bool,
+) -> Result<String, Error> {
+    let login = Request::Login { username, password }.dispatch(target, stop, &foreground)?;
+    username.zeroize();
+    password.zeroize();
+    let mut result = (|| {
+        let access = if login["accessToken"].is_null() {
+            &login["token"]
+        } else {
+            &login["accessToken"]
+        };
+        let access = access
+            .as_str()
+            .filter(|s| token(s, 8192))
+            .ok_or(Error::Rejected)?;
+        if !login.positive() || login["user"]["id"].is_null() {
+            return Err(Error::Rejected);
+        }
+        let device = Request::DeviceKey { access, identity }.dispatch(target, stop, &foreground)?;
+        if conflict(&device) {
+            return Err(Error::Conflict);
+        }
+        if !device.positive() {
+            return Err(Error::Unconfirmed);
+        }
+        device["deviceKey"]
+            .as_str()
+            .filter(|s| valid_key(s))
+            .map(str::to_owned)
+            .ok_or(Error::Rejected)
+    })();
+    // Even a failed exchange can leave a valid login. Never start another
+    // request after cancellation. A failed logout can't confirm or undo a key.
+    if let Some(refresh) = login["refreshToken"].as_str().filter(|s| token(s, 8192)) {
+        let _ = Request::Logout(refresh).dispatch(target, stop, &foreground);
+    }
+    if let Err(cancelled) = active(stop) {
+        if let Ok(key) = &mut result {
+            key.zeroize();
+        }
+        return Err(cancelled);
+    }
+    result
+}
+
+/// Call on the dedicated worker only. Before collecting an identity or
+/// connecting, require the same normalized origin the user reviewed.
+pub fn pair(
+    target: &str,
+    mut credentials: Credentials,
+    stop: &AtomicBool,
+    foreground: impl Fn() -> bool,
+) -> Result<String, Error> {
+    active(stop)?;
+    transport::check_origin(target)?;
+    match &mut credentials {
+        Credentials::Key(key) if valid_key(key) => {
+            validate(target, key, stop, foreground)?;
+            Ok(std::mem::take(key))
+        }
+        Credentials::Account { username, password }
+            if text(username, 128) && text(password, 2048) =>
+        {
+            exchange(
+                target,
+                username,
+                password,
+                &Identity::read()?,
+                stop,
+                foreground,
+            )
+        }
+        _ => Err(Error::Invalid),
+    }
+}
+
+/// Run before every collection. Accept only an explicitly matched or unbound
+/// fingerprint. The caller owns the grant and rechecks it at each dispatch.
+pub fn validate(
+    target: &str,
+    key: &str,
+    stop: &AtomicBool,
+    on_dispatch: impl FnOnce() -> bool,
+) -> Result<(), Error> {
+    active(stop)?;
+    transport::check_origin(target)?;
+    if !valid_key(key) {
+        return Err(Error::Invalid);
+    }
+    let identity = Identity::read()?;
+    let reply = Request::Validate {
+        key,
+        identity: &identity,
+    }
+    .dispatch(target, stop, on_dispatch)?;
+    binding(&reply)?;
+    active(stop)
+}
+
+/// Only the base grant has a wire representation. No raw title or pixel input.
+pub struct Basic {
+    pub away: bool,
+    pub battery: u8,
+    pub charging: bool,
+}
+
+pub fn report(
+    target: &str,
+    key: &str,
+    basic: Basic,
+    stop: &AtomicBool,
+    on_dispatch: impl FnOnce() -> bool,
+) -> Result<(), Error> {
+    if !valid_key(key) || basic.battery > 100 {
+        return Err(Error::Invalid);
+    }
+    let reply = Request::Report { key, basic }.dispatch(target, stop, on_dispatch)?;
+    // A takeover can be reported AFTER processing. The caller must treat
+    // delivery as unknown and stop this binding, not mark the report rejected.
+    if conflict(&reply) {
+        return Err(Error::Conflict);
+    }
+    if !reply.positive() {
+        return Err(Error::Unconfirmed);
+    }
+    active(stop)
+}
+
+pub fn exit(
+    target: &str,
+    key: &str,
+    tray: bool,
+    stop: &AtomicBool,
+    on_dispatch: impl FnOnce() -> bool,
+) -> Result<(), Error> {
+    if !valid_key(key) {
+        return Err(Error::Invalid);
+    }
+    let event = uuid::Uuid::new_v4().to_string();
+    let reply = Request::Exit {
+        key,
+        tray,
+        event: &event,
+    }
+    .dispatch(target, stop, on_dispatch)?;
+    if !reply.positive() || reply["eventId"] != event {
+        return Err(Error::Unconfirmed);
+    }
+    active(stop)
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

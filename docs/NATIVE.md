@@ -1,5 +1,11 @@
 # 桌面架构决策
 
+## 2026-12-25 · 配对、暂停与窗口释放
+
+[设备会话](../desktop/src/device.rs)跨窗口保留。关联页面离开即丢弃未确认候选。Windows [CredWriteW](https://learn.microsoft.com/windows/win32/api/wincred/nf-wincred-credwritew) 按目标和类型替换，因此不把主机名和账号拼进目标名。只用本机持久化的通用凭据。写入前后与删除前后复读，检测到替换即停。Windows 没有给这组 API 提供条件删除，无法排除同用户程序在最后一次检查后并发替换。需要隔离同用户程序时应重新评估存储方案。
+
+[WTS 会话通知](https://learn.microsoft.com/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)和挂起使操作失效。宿主直接触发停止，窗口恢复失败先停发再提示。配对网络交付和记住时复核当前前台窗口。授权中的基础分享可在收起后继续，须单独检查输入桌面、凭据与旧版冲突。状态以[回执](../desktop/src/sharing/ledger.rs)为准，暂停后不把可能已发出的请求显示为撤回。锁扣和锁体用两个 SVG，配对完成短暂合拢，减少动态效果时显示终态。
+
 ## 2026-12-25 · B 以 GPUI Kit 实现完整主窗
 
 [第一阶段记录](#首版原生窗口选择)仍解释 Win32 宿主。主窗方向改为 [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/v0.3.0) 与 [GPUI Kit 1.1.0](https://github.com/longbridge/gpui-kit/blob/v1.1.0/crates/kit/Cargo.toml)，在独立 desktop 清单和锁文件中固定版本。上游的 [系统监测](https://github.com/longbridge/gpui-kit/blob/v1.1.0/examples/system_monitor/src/main.rs)、[侧边导航](https://github.com/longbridge/gpui-kit/blob/v1.1.0/examples/sidebar/src/main.rs)、[编码指南](https://github.com/longbridge/gpui-kit/blob/v1.1.0/skills/gpui-kit/references/coding-guides.md)与[设计指南](https://github.com/longbridge/gpui-kit/blob/v1.1.0/skills/gpui-kit-design-guides/references/design-guides.md)用于验证真实组件组合、焦点和密度。项目采用 Root、Input、Switch、主题、可滚动区域、原生绘图和矢量节点。原生窗口与系统边框保留。按 [MISSION](MISSION.md) 的 30 / 20 / 15 / 15 / 10 / 10 权重，优先投入视觉、组件和维护，数据不足的项目保留验证项，不填虚构总分。

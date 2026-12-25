@@ -266,7 +266,12 @@ pub fn run() {
             return error();
         }
         SINK.set(sink);
-        let tray = tray::Tray::new(sink, icon, flag("--no-tray") || SHELL_RESTART.get() == 0);
+        let tray = tray::Tray::new(
+            sink,
+            icon,
+            flag("--no-tray") || SHELL_RESTART.get() == 0,
+            None,
+        );
         if !demo {
             LIVE.with_borrow_mut(sensors::sample);
         }

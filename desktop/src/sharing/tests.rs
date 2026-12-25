@@ -1,0 +1,218 @@
+use super::*;
+
+fn synthetic() -> Grant {
+    Grant {
+        origin: "http://127.0.0.1".into(),
+        key: Zeroizing::new("fixture-key".into()),
+        vault: Arc::new(Mutex::new(Vault::fixture())),
+        epoch: guard::generation(),
+        stop: Arc::new(AtomicBool::new(false)),
+        scheduler: OnceLock::new(),
+        start: Instant::now(),
+        wall: SystemTime::now(),
+        interval: 10,
+        desktop: || Ok(()),
+        limit: Some(Duration::from_secs(900)),
+    }
+}
+
+#[test]
+fn withdrawal_after_dispatch_cannot_confirm_or_mutate_the_next_grant() {
+    let mut sharing = Sharing::default();
+    let old = Arc::new(synthetic());
+    assert!(lock(&sharing.state).begin(old.clone()));
+    lock(&sharing.state).dispatch();
+    assert_eq!(sharing.snapshot().status, "等待确认");
+    sharing.pause();
+    assert!(old.stop.load(Ordering::Acquire));
+    assert!(sharing.snapshot().receipt.contains("结果未知"));
+    let fresh = Arc::new(synthetic());
+    assert!(lock(&sharing.state).begin(fresh.clone()));
+    assert!(!lock(&sharing.state).current(&old));
+    // The OS can revoke a new grant directly without waiting for a UI tick.
+    fresh.stop.store(true, Ordering::Release);
+    assert!(!sharing.active());
+    assert!(sharing.snapshot().receipt.contains("结果未知"));
+    sharing.clear();
+    assert_eq!(sharing.snapshot().receipt, "尚无发送记录");
+}
+
+#[test]
+fn either_clock_expiring_or_a_backwards_jump_prevents_dispatch() {
+    for mode in 0..3 {
+        let mut grant = synthetic();
+        match mode {
+            0 => grant.wall -= Duration::from_secs(901),
+            1 => grant.start -= Duration::from_secs(901),
+            _ => grant.wall += Duration::from_secs(901),
+        }
+        let mut state = Ledger::default();
+        assert!(!state.begin(Arc::new(grant)));
+        assert_eq!(state.snapshot().status, "授权已到期");
+        assert_eq!(state.snapshot().receipt, "尚无发送记录");
+    }
+}
+
+#[test]
+fn validation_has_no_receipt_and_origin_limits_survive_removal() {
+    let mut state = Ledger::default();
+    assert!(state.begin(Arc::new(synthetic())));
+    state.finish(Err(Error::Limited(86_400)));
+    assert_eq!(state.snapshot().receipt, "尚无发送记录");
+    state.clear();
+    assert!(state.begin(Arc::new(synthetic())));
+    assert_eq!(state.snapshot().status, "服务限流");
+    assert!(state.wait() > Duration::from_secs(86_390));
+    assert!(state.snapshot().detail.contains("先到期"));
+    state.clear();
+    let mut other = synthetic();
+    other.origin = "http://[::1]".into();
+    assert!(state.begin(Arc::new(other)));
+    assert!(state.wait().is_zero());
+    state.dispatch();
+    state.finish(Err(Error::Unavailable(120)));
+    assert!(state.snapshot().receipt.contains("结果未知"));
+    assert!(state.wait() > Duration::from_secs(110));
+}
+
+#[test]
+fn confirmation_is_scoped_and_takeover_does_not_replace_it() {
+    let mut state = Ledger::default();
+    assert!(state.begin(Arc::new(synthetic())));
+    state.dispatch();
+    state.finish(Ok(()));
+    assert!(state.snapshot().receipt.contains("最近确认"));
+    state.pause();
+    assert!(state.begin(Arc::new(synthetic())));
+    assert!(state.snapshot().receipt.contains("上轮确认"));
+    state.dispatch();
+    state.finish(Err(Error::Conflict));
+    let snapshot = state.snapshot();
+    assert!(!snapshot.active);
+    assert!(snapshot.receipt.contains("结果未知"));
+    assert!(snapshot.receipt.contains("上轮确认"));
+    assert!(!state.begin(Arc::new(synthetic())));
+}
+
+#[test]
+fn loopback_validation_then_conflict_or_withdrawal_never_confirms() {
+    use crate::protocol::tests::{FP, Fixture, answer};
+    use std::io::Write;
+    static LEGACY: AtomicBool = AtomicBool::new(false);
+    for conflict in [false, true] {
+        let fixture = Fixture::new();
+        let mut sharing = Sharing::default();
+        let grant = Arc::new(Grant {
+            origin: fixture.target(),
+            desktop: || {
+                if LEGACY.load(Ordering::Acquire) {
+                    Err(Stage::Blocked("先退出旧版或活动代理"))
+                } else {
+                    Ok(())
+                }
+            },
+            ..synthetic()
+        });
+        let state = sharing.state.clone();
+        assert!(lock(&state).begin(grant.clone()));
+        let worker = thread::spawn(move || schedule(state, grant));
+        let (validation, _) = fixture.receive(
+            &format!("GET /api/device/validate?fingerprint={FP}"),
+            Some("Bearer fixture-key"),
+        );
+        assert_eq!(sharing.snapshot().receipt, "尚无发送记录");
+        LEGACY.store(conflict, Ordering::Release);
+        answer(
+            validation,
+            200,
+            "",
+            r#"{"success":true,"valid":true,"fingerprintMatch":true}"#,
+        );
+        if !conflict {
+            let (mut report, data) =
+                fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
+            assert_eq!(data["deviceFingerprint"], "");
+            assert_eq!(data["batteryLevel"], 73);
+            assert_eq!(sharing.snapshot().status, "等待确认");
+            sharing.pause();
+            // The socket might already have been cancelled. Either way, a late
+            // acknowledgement cannot change this record.
+            let _ = write!(
+                report,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{\"success\":true}}"
+            );
+        }
+        let timeout = Instant::now() + Duration::from_secs(5);
+        while !worker.is_finished() {
+            assert!(Instant::now() < timeout, "scheduler did not stop");
+            thread::sleep(Duration::from_millis(5));
+        }
+        worker.join().unwrap();
+        assert!(!sharing.active());
+        if conflict {
+            assert_eq!(sharing.snapshot().receipt, "尚无发送记录");
+            assert!(sharing.snapshot().detail.contains("旧版"));
+        } else {
+            assert!(sharing.snapshot().receipt.contains("结果未知"));
+        }
+    }
+}
+
+#[test]
+fn confirmed_session_exits_once_under_the_same_runtime_identity() {
+    use crate::protocol::tests::{FP, Fixture, answer};
+    let mut sharing = Sharing::default();
+    let fixture = Fixture::new();
+    let grant = Arc::new(Grant {
+        origin: fixture.target(),
+        interval: 120,
+        ..synthetic()
+    });
+    let state = sharing.state.clone();
+    assert!(lock(&state).begin(grant.clone()));
+    let worker = thread::spawn(move || schedule(state, grant));
+    let (validation, _) = fixture.receive(
+        &format!("GET /api/device/validate?fingerprint={FP}"),
+        Some("Bearer fixture-key"),
+    );
+    answer(
+        validation,
+        200,
+        "",
+        r#"{"success":true,"valid":true,"fingerprintMatch":true}"#,
+    );
+    let (report, data) = fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
+    answer(report, 200, "", r#"{"success":true}"#);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sharing.snapshot().status != "已确认" {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(lock(&sharing.state).wait() > Duration::from_secs(110));
+    let exit = thread::spawn(move || {
+        sharing.exit(true);
+        assert!(!sharing.active());
+    });
+    let (stream, event) =
+        fixture.receive("POST /api/v2/status/lifecycle", Some("Bearer fixture-key"));
+    assert_eq!(event["runtimeSessionId"], data["runtimeSessionId"]);
+    assert_eq!(event["source"], "tray");
+    answer(
+        stream,
+        200,
+        "",
+        &serde_json::json!({"success":true, "eventId":event["eventId"]}).to_string(),
+    );
+    exit.join().unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn short_retry_after_cannot_shorten_the_effective_wait_on_reauthorization() {
+    let mut state = Ledger::default();
+    assert!(state.begin(Arc::new(synthetic())));
+    state.finish(Err(Error::Limited(1)));
+    state.clear();
+    assert!(state.begin(Arc::new(synthetic())));
+    assert!(state.wait() > Duration::from_secs(4));
+}

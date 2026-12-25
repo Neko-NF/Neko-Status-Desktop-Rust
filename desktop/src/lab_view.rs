@@ -4,6 +4,16 @@ use pairing::Status;
 
 impl Desktop {
     pub(super) fn pairing_text(&self) -> &'static str {
+        if !self.rehearse {
+            return match self.host.borrow().state() {
+                device::State::Local => "未配对",
+                device::State::Locked => "凭据待核对",
+                device::State::RemovalFailed => "未完全移除",
+                device::State::Paired { .. } if self.fixed.is_some() => "已模拟配对",
+                device::State::Paired { remembered: true } => "已记住",
+                device::State::Paired { remembered: false } => "仅本次运行",
+            };
+        }
         if self.lab.status() == Status::Paired {
             "已模拟配对"
         } else {
@@ -14,6 +24,10 @@ impl Desktop {
         matches!(self.lab.status(), Status::Checking | Status::Candidate)
     }
     pub(super) fn leave_lab(&mut self, cx: &mut Context<Self>) {
+        if self.connect.busy() {
+            self.connect = Default::default();
+            cx.notify();
+        }
         if self.pending() {
             self.lab.cancel();
             self.wait = None;

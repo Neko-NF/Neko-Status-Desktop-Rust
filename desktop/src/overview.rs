@@ -11,6 +11,108 @@ impl Desktop {
     ) -> Div {
         let p = self.ink;
         let compact = !split && (width < 560. || height < 150.);
+        let report = self.host.borrow().snapshot();
+        if report.active || report.status != "未授权" {
+            let target = self.host.borrow().origin().unwrap_or_default().to_owned();
+            let pause = self
+                .button(Pause, "暂停分享", false, cx)
+                .child("暂停分享")
+                .a11y_disabled(false);
+            let details = self
+                .button(Details, "查看分享范围与完整来源", false, cx)
+                .child(if split { "查看范围" } else { "范围" })
+                .a11y_disabled(false);
+            let heading = if !report.active {
+                report.status
+            } else if self.fixed.is_some() {
+                "模拟分享"
+            } else {
+                "正在分享"
+            };
+            let scope = if report.active {
+                "仅设备状态"
+            } else {
+                "已停发"
+            };
+            let mut surface = col()
+                .w(px(width))
+                .h(px(height))
+                .px(px(if compact { 14. } else { 22. }))
+                .gap(px(if compact { 5. } else { 14. }))
+                .bg(rgb(p.banner))
+                .rounded(px(14.))
+                .flex_none()
+                .justify_center();
+            let address = text(target, 14., p.text).w_full().truncate();
+            if split {
+                let section = |k| text(k, 13., p.quiet);
+                let line = || div().h(px(1.)).bg(rgb(p.line));
+                surface = surface
+                    .justify_start()
+                    .pt(px(24.))
+                    .pb(px(20.))
+                    .gap(px(12.))
+                    .child(
+                        row()
+                            .gap(px(9.))
+                            .child(Icon::Shield.draw(p.accent, 20.))
+                            .child(bold(heading, 23., p.text)),
+                    )
+                    .child(bold(scope, 15., p.accent))
+                    .child(text(report.detail, 14., p.text))
+                    .child(line())
+                    .child(section("配对来源"))
+                    .child(address)
+                    .child(line())
+                    .child(section("最近报告"))
+                    .when(report.active, |e| e.child(bold(report.status, 15., p.text)))
+                    .child(text(report.receipt, 14., p.text))
+                    .child(
+                        row()
+                            .mt(px(6.))
+                            .gap(px(8.))
+                            .when(report.active, |e| e.child(pause))
+                            .child(details),
+                    )
+                    .when(
+                        height > 420. + (width - 44.) * 0.45 && self.scheme != Scheme::Contrast,
+                        |e| {
+                            e.child(div().flex_1()).child(
+                                    img(self.art[2 + usize::from(self.scheme == Scheme::Night)]
+                                        .clone())
+                                    .w(px(width - 44.))
+                                    .h(px((width - 44.) * 0.45)),
+                                )
+                        },
+                    );
+            } else {
+                let heading = if report.active {
+                    report.status
+                } else {
+                    heading
+                };
+                let label = col()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(px(4.))
+                    .child(bold(
+                        format!("{heading} · {scope}"),
+                        if compact { 14. } else { 18. },
+                        p.text,
+                    ))
+                    .child(address);
+                let line = row()
+                    .gap(px(10.))
+                    .child(label)
+                    .when(report.active, |e| e.child(pause))
+                    .when(!report.active || width >= 480., |e| e.child(details));
+                surface = surface
+                    .child(line)
+                    .child(text(report.receipt, 13., p.quiet))
+                    .when(!compact, |e| e.child(text(report.detail, 13., p.text)));
+            }
+            return surface;
+        }
         let show_art = self.scheme != Scheme::Contrast
             && (split && height >= width * 0.45 + 346. || !split && width >= 640. && !compact);
         let mut hero = col()
@@ -67,6 +169,14 @@ impl Desktop {
             .child(text(
                 if self.lab.status() == pairing::Status::Paired {
                     "已模拟配对，未分享"
+                } else if matches!(self.host.borrow().state(), device::State::Paired { .. }) {
+                    if self.fixed.is_some() {
+                        "已模拟配对，未分享"
+                    } else {
+                        "已配对，未分享"
+                    }
+                } else if self.host.borrow().state() != device::State::Local {
+                    "请核对凭据，未分享"
                 } else if compact {
                     "未配对，未分享"
                 } else {
@@ -418,7 +528,12 @@ impl Desktop {
         let split = self.layout == Layout::Split && width >= 850. && height >= 476.;
         let gap = if height < 420. { 10. } else { 20. };
         let narrow = width < 560.;
-        let hero_h = if narrow {
+        let reporting = self.host.borrow().snapshot().status != "未授权";
+        let hero_h = if reporting
+            && (narrow || height < 510. || width < 640. || self.scheme == Scheme::Contrast)
+        {
+            if narrow { 116. } else { 110. }
+        } else if narrow {
             76.
         } else if height < 510. || width < 640. || self.scheme == Scheme::Contrast {
             // Protect the graph when snapped to half a laptop screen.

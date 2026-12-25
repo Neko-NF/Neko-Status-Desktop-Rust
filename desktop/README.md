@@ -9,3 +9,13 @@ Windows x64 未签名开发程序。适用于可用 Direct3D 11 的交互桌面�
 - 用 PowerShell 运行 `./neko-desktop.exe --demo` 看合成数据，配合 `--sidebar`、`--workbench`、`--dark`、`--contrast`、`--still`、`--stale` 或 `--failed`。演示和配对演练不读写窗口和外观。普通演示关闭即退出，Windows 下加 `--demo --tray` 单独验证合成托盘。配对演练始终禁用托盘。用 `--accent=0` 至 `--accent=6` 固定预设。Linux 开发环境限定合成数据，显式设置 XDG_STATE_HOME 且不传演示参数时可以验证外观记忆。
 - 仅 `./neko-desktop.exe --pair-lab` 启用配对演练。在隐私页点开始，用合成身份连接进程自己创建的 127.0.0.1 随机端口。核对来源后 20 秒内确认。离页、失焦或隐藏将取消未完成操作。可解除模拟配对。没有用户登录、长期密钥存储、真实服务连接或分享能力。
 - 从仓库根执行 `cargo run --manifest-path desktop/Cargo.toml --locked -- --demo`。依赖 GPUI Kit 1.1.0，Windows 需 stable MSVC、Visual Studio 的 C++ 桌面组件及 Windows SDK（fxc）。Linux 需 X11、Vulkan、字体与相应开发包，简体中文建议 Noto Sans CJK SC。测试用 `cargo test --manifest-path desktop/Cargo.toml --locked`。
+
+## 配对和暂停
+
+普通 Windows 模式中按 Ctrl+2，在「配对与隐私」选择设备密钥或账号。请先使用隔离测试服务。填写 HTTPS 源站（HTTP 只允许本机回环），核对账号与地址后再输入密钥或密码。验证会发送指纹，账号换钥还可能在服务端创建设备。临时登录结束后尽力注销。离开、失焦、收起或超过 20 秒未确认，候选失效。核对来源并确认后仍未分享。
+
+默认只保留到退出。可主动选择「记住设备密钥」，将服务源与密钥放到当前 Windows 用户的凭据管理器，目标为 `Neko-NF/NekoStatusDesktopRust/device-v1`。同一用户下的其他程序也可能读写这项凭据。配对异常请先检查当前系统账户。解除只清除本机身份与回执，删除失败时 Windows 可能还有副本。请重试或退出后在凭据管理器核对上述条目。移除不会撤销服务端密钥，也不会删除对方已收到的内容。
+
+点「核对分享范围」，另选设备状态和时长，确认后才开始。主窗、托盘右键或 Ctrl+. 可以暂停。收起后继续，重启不恢复授权。绑定、桌面、旧版运行与启动项检查失败时停止。仅分享基础设备状态，CPU、内存、标题、图片均不发送。暂停、超时或断网时，已经交付的报告仍可能送达。试算只使用合成数据，开关不改变任何权限。
+
+`--demo` 支持完全离线的表单与授权演示。加 `--demo-limited` 可在模拟授权后查看限流和未知回执。使用预填的合成数据，不要输入任何真实凭据。`--pair-lab` 仍只做临时回环演练。不要将开发包用于生产。

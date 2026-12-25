@@ -55,6 +55,7 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
     // of launches or clicks can only raise the same window.
     cx.spawn(async move |cx| {
         let demo = flag("--demo");
+        let host = crate::device::Device::host(demo);
         let mut view: Option<View> = None;
         let mut history = History::default();
         let mut tray = false;
@@ -65,7 +66,24 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                 view = None;
             }
             match event {
-                Event::Exit => break,
+                Event::Exit => {
+                    host.borrow_mut().pause();
+                    break;
+                }
+                Event::TrayExit => {
+                    host.borrow_mut().exit(true);
+                    break;
+                }
+                Event::Paused => {
+                    // The shell already cancelled its generation. A late UI
+                    // wakeup must not cancel a subsequent consent.
+                    if let Some((_, weak)) = &view
+                        && let Some(v) = weak.upgrade()
+                    {
+                        v.update(cx, |_, cx| cx.notify());
+                    }
+                    continue;
+                }
                 Event::Open => {
                     if let Some((window, _)) = &view
                         && raise(*window, cx)
@@ -119,10 +137,11 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     continue;
                 }
             }
-            let open = cx.update(|cx| open_desktop(cx, demo, history.clone(), tray));
+            let open = cx.update(|cx| open_desktop(cx, demo, host.clone(), history.clone(), tray));
             match open.await {
                 Ok((handle, entity)) => view = Some((handle, entity.downgrade())),
                 Err(_) => {
+                    host.borrow_mut().pause();
                     cx.update(startup_failure);
                     return;
                 }
