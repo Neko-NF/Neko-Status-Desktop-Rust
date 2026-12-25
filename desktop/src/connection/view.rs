@@ -55,23 +55,10 @@ impl Desktop {
         } else {
             format!("{} · {minutes} 分钟", optional.label())
         };
-        if optional.any() {
-            let count = self
-                .connect
-                .reviewed
-                .as_ref()
-                .unwrap_or(&self.profile.rules)
-                .len();
-            let action = if self.connect.reviewed.is_some() {
-                "保存排除项"
-            } else {
-                "排除名单"
-            };
-            scope.push_str(&format!(" · {action} {count} 条"));
-        } else if self.connect.reviewed.is_some() {
-            scope.push_str(" · 放弃名单草稿");
+        if *startup && optional.any() {
+            scope.push_str(&format!(" · 排除名单 {} 条", self.profile.rules.len()));
         }
-
+        let available = !self.storage_unavailable();
         let summary = panel
             .child(
                 row()
@@ -101,6 +88,7 @@ impl Desktop {
                     "第一条只发设备状态。从第二条开始分享所选内容，按已保存的名单排除。",
                 ))
             })
+            .map(|panel| self.rule_entry(panel, cx))
             .when(needs_review, |e| {
                 e.child(text(
                     "名单上次保存失败，需重新核对才能附加内容。",
@@ -147,11 +135,13 @@ impl Desktop {
                     .gap(px(8.))
                     .flex_wrap()
                     .child(button(CancelDevice, "取消"))
-                    .child(if *base && since.is_none() && !needs_review && !too_short {
-                        button(StartShare, action).into_any_element()
-                    } else {
-                        waiting(action, p).into_any_element()
-                    }),
+                    .child(
+                        if *base && available && since.is_none() && !needs_review && !too_short {
+                            button(StartShare, action).into_any_element()
+                        } else {
+                            waiting(action, p).into_any_element()
+                        },
+                    ),
             );
         Some(summary)
     }

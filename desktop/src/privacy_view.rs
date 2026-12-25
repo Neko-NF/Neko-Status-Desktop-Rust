@@ -185,26 +185,8 @@ impl Desktop {
                 p.quiet,
             ));
         }
-        if self.storage_unavailable() {
-            info = info.child(text(
-                "无法读取排除名单。请先在设置中恢复本机配置。",
-                14.,
-                p.warning,
-            ));
-        } else if !self.rehearse && !report.active && self.connect.can_edit_rules() {
-            info = info.child(div().h(px(1.)).bg(rgb(p.line))).child(
-                row()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(text(self.connect.rule_count(&self.profile), 14., p.quiet))
-                    .child(
-                        self.button(EditRules, "设置隐私规则", false, cx)
-                            .border_color(rgb(p.muted))
-                            .child("隐私规则")
-                            .a11y_disabled(false),
-                    ),
-            );
+        if !report.active || self.storage_unavailable() {
+            info = self.rule_entry(info, cx);
         }
         if !self.connect.busy() && !self.rehearse && !self.host.borrow().preview() {
             info = self.picture_entry(info, report.active, cx);
@@ -323,6 +305,32 @@ impl Desktop {
             )
         };
         Self::privacy_columns(body, left, right, wide)
+    }
+
+    pub(super) fn rule_entry(&self, mut info: Div, cx: &Context<Self>) -> Div {
+        let p = self.ink;
+        if self.storage_unavailable() {
+            info = info.child(text(
+                "无法读取排除名单。请先在设置中恢复本机配置。",
+                14.,
+                p.warning,
+            ));
+        } else if !self.rehearse && self.connect.can_edit_rules() {
+            info = info.child(div().h(px(1.)).bg(rgb(p.line))).child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(text(self.connect.rule_count(&self.profile), 14., p.quiet))
+                    .child(
+                        self.button(EditRules, "设置隐私规则", false, cx)
+                            .border_color(rgb(p.muted))
+                            .child("隐私规则")
+                            .a11y_disabled(false),
+                    ),
+            );
+        }
+        info
     }
 
     fn privacy_columns(body: Div, left: Div, right: Div, wide: bool) -> Div {
