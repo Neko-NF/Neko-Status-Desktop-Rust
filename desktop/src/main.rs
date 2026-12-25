@@ -330,11 +330,12 @@ impl Desktop {
             BackToPicture,
             ConfirmPicture,
         ] {
-            cx.on_focus(&keys[id as usize], window, move |s, _, cx| {
+            cx.on_focus(&keys[id as usize], window, move |s, w, cx| {
                 if let Some(scroll) = s.picture.review_scroll() {
                     if id == OpenPicture {
                         scroll.set_offset(Default::default());
-                    } else {
+                    } else if w.last_input_was_keyboard() {
+                        // Moving a button on mouse-down would lose the click.
                         scroll.scroll_to_bottom();
                     }
                     cx.notify();
@@ -836,6 +837,22 @@ impl Desktop {
         }
         let key = &e.keystroke;
         if key.modifiers != gpui::Modifiers::control() && key.modifiers.modified() {
+            return;
+        }
+        // The server address can span more than one screen. Keep some
+        // context between pages when reading it without a pointing device.
+        if !key.modifiers.control
+            && matches!(key.key.as_str(), "pageup" | "pagedown")
+            && let Some(scroll) = self.picture.review_scroll()
+        {
+            let mut offset = scroll.offset();
+            let step = scroll.bounds().size.height * 0.75;
+            let dy = if key.key == "pageup" { step } else { -step };
+            offset.y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
+            scroll.set_offset(offset);
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let action = match (key.modifiers.control, key.key.as_str()) {
