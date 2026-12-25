@@ -124,8 +124,9 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                                     cx.set_reduce_motion(
                                         s.prefs.still || system_accent::reduce_motion(),
                                     );
-                                    if s.prefs.accent == super::Accent::System
-                                        && s.scheme.ink(super::Accent::System) != s.ink
+                                    if s.prefs.resolve(w.appearance()) != s.scheme
+                                        || (s.prefs.accent == super::Accent::System
+                                            && s.scheme.ink(super::Accent::System) != s.ink)
                                     {
                                         s.refresh_theme(w, cx, false);
                                     }

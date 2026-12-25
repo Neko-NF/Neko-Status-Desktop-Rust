@@ -211,6 +211,7 @@ impl Desktop {
         match id {
             ReviewShare
                 if matches!(state, State::Paired { .. })
+                    && !self.storage_unavailable()
                     && !self.host.borrow().snapshot().active
                     && !self.connect.busy() =>
             {
@@ -297,7 +298,9 @@ impl Desktop {
                         .fail("无法开始分享。请核对凭据与桌面状态，必要时重新配对。");
                 }
             }
-            KeyMethod | LoginMethod | EditSite if state == State::Local => {
+            KeyMethod | LoginMethod | EditSite
+                if state == State::Local && !self.storage_unavailable() =>
+            {
                 let (login, value) = match (&self.connect.stage, id) {
                     (Step::Account { site, .. }, EditSite) => (true, site.clone()),
                     (Step::Secret { site, user, .. }, EditSite) => (user.is_some(), site.clone()),
@@ -636,6 +639,13 @@ impl Desktop {
                 }
                 panel
                     .child(text(notice, 13., p.quiet))
+                    .when(self.interval >= 300, |e| {
+                        e.child(text(
+                            "间隔达到 5 分钟，服务可能在下次报告前显示离线。",
+                            13.,
+                            p.warning,
+                        ))
+                    })
                     .child(note("收起后继续，主动退出时通知服务。CPU、内存仅留本机。"))
                     .child(fields)
                     .child(note(
@@ -679,6 +689,9 @@ impl Desktop {
                         },
                     ))
             }
+            Step::Closed if state == State::Local && self.storage_unavailable() => {
+                panel.child(note("本机设置不可读。请恢复设置后再配对。"))
+            }
             Step::Closed if state == State::Local => panel
                 .child(note("验证会发送设备指纹。配对后须另行授权分享。"))
                 .child(modes(None)),
@@ -702,7 +715,7 @@ impl Desktop {
                     .child(note(status))
                     .child(
                         actions()
-                            .when(done && !report.active, |e| {
+                            .when(done && !report.active && !self.storage_unavailable(), |e| {
                                 e.child(button(ReviewShare, "核对分享范围"))
                             })
                             .child(button(

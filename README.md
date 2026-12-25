@@ -10,6 +10,8 @@
 
 配对入口在新主窗 Ctrl+2。普通 Windows 模式支持设备密钥、临时登录换钥和按需记住设备。配对后仍须单独选择基础设备状态、时长并确认。可另选前台标题和主屏保护图、编辑排除名单、逐项撤回。暂停用 Ctrl+. 或托盘菜单，解除仅清理本机。请使用隔离测试服务，勿连生产。可用 `--demo` 全程离线试用。详见[配对和暂停](desktop/README.md#配对和暂停)。
 
+在新主窗按 Ctrl+, 可设 5–3600 秒的上报间隔、只读预览旧配置或还原导入。详见[迁移与回退](desktop/README.md#迁移与回退)。
+
 ## 试用离线托盘
 
 在本仓库 [Windows CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-windows.yml?query=branch%3Ahandoff+event%3Apush) 选择默认分支 `handoff` 合并后的成功 push 运行。核对完整提交号，下载 `neko-offline-dev-<完整 SHA>`，解压后把其中的 `Neko-Status-Desktop-Rust-windows-x64.zip` 再解压到空目录，保留说明和第三方声明，双击 `neko-status.exe`。PR 预览仅供开发核对。正式版和预发布均未上线。详见[使用限制和回退](docs/NOTES.md)。
@@ -55,7 +57,7 @@ $exe = ".\target\x86_64-pc-windows-msvc\release\neko-status.exe"
 
 | 想了解的内容 | 章节 |
 | --- | --- |
-| 先做哪条流程，哪些旧功能可以放下 | [01　产品与迁移地图](handbook/01-map.md) |
+| 如何查证产品行为与迁移决定 | [01　产品与迁移地图](handbook/01-map.md) |
 | 怎样兼容现有服务，怎样避免重绑和误报 | [02　配对、上报与退出协议](handbook/02-protocol.md) |
 | 为何重连时跳过标题，怎样撤回正在发送的保护图 | [03　分享范围、隐私试算与撤回](handbook/03-privacy.md) |
 | 原文件在哪里，哪些设置能安全接过来 | [04　数据、凭据与可逆迁移](handbook/04-data.md) |
@@ -68,4 +70,4 @@ $exe = ".\target\x86_64-pc-windows-msvc\release\neko-status.exe"
 
 - 想先了解产品，读第 1 章。要接服务端，带着第 3 章的授权时序看第 2 章中的请求样例。
 - 手册用原项目的固定提交标明已知行为，区分现行实现与未来建议。示例均为合成内容。服务端参考 `server-import` 的 `1d1303e`，部署环境可能有差异。
-- 原项目还保有 v1 和早期研究分支。先以 `client/` 目录的 Electron v2 业务语义为准。Rust 版有独立的仓库历史，可以重新选择架构、界面与工具链。
+- 原项目还保有 v1 和早期研究分支。以 [功能矩阵](docs/FEATURE-PARITY.md)、[产品决定](docs/PRODUCT-DECISIONS.md)和[迁移差距与字段表](docs/MIGRATION-GAPS.md)对照 main、实际发布、历史、rewrite-v2 和授权服务版本。手册记录的单代行为不能替代产品范围。

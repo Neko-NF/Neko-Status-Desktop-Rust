@@ -52,6 +52,10 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
+    pub(super) fn feedback(&self) -> Option<&'static str> {
+        self.notice
+    }
+
     pub(super) fn edit_sample(&mut self, current: &[String], next: &mut Vec<String>) {
         if let Some((_, _, count)) = &mut self.sample_before {
             *count = preferences::Profile::retain_import_suffix(next, &current[*count..]);
@@ -68,39 +72,91 @@ impl Transfer {
     }
 }
 
-fn mode(value: Mode) -> &'static str {
+fn mode(value: Mode) -> String {
     match value {
-        Mode::System => "跟随系统",
-        Mode::Dark => "深色",
-        Mode::Light => "浅色",
+        Mode::System => "跟随系统".into(),
+        Mode::Dark => "深色".into(),
+        Mode::Light => "浅色".into(),
+        Mode::Scheduled => "定时深色".into(),
     }
 }
 
+fn accent(value: Accent) -> String {
+    match value {
+        Accent::System => "跟随 Windows".into(),
+        Accent::Preset(index) => PRESETS[index].0.into(),
+        Accent::Custom(rgb) => format!("#{rgb:06X}"),
+    }
+}
+
+fn period(input: &str) -> Option<u32> {
+    let input = input.trim();
+    if input.len() > 4 || !input.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    input
+        .parse()
+        .ok()
+        .filter(|s| preferences::REPORT_SECONDS.contains(s))
+}
+
 impl Desktop {
-    pub(super) fn change_interval(&mut self, id: Intent, cx: &mut Context<Self>) {
-        if self.page != Page::Settings || self.host.borrow().snapshot().active {
+    fn sync_period(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.invalid_period = false;
+        self.seconds.update(cx, |input, cx| {
+            input.set_value(self.interval.to_string(), w, cx)
+        });
+    }
+
+    pub(super) fn change_interval(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Settings
+            || self.transfer.busy()
+            || self.storage_unavailable()
+            || self.host.borrow().snapshot().active
+        {
             return;
         }
-        if let Some((_, seconds, _)) = PERIODS.iter().find(|(action, _, _)| *action == id) {
-            if self.persist && !self.profile.save(self.prefs, *seconds) {
+        let requested = if id == ApplyPeriod {
+            period(&self.seconds.read(cx).value())
+        } else {
+            PERIODS
+                .iter()
+                .find(|(action, _, _)| *action == id)
+                .map(|v| v.1)
+        };
+        self.invalid_period = requested.is_none();
+        if let Some(seconds) = requested {
+            if self.persist && !self.profile.save(self.prefs, seconds) {
                 self.save_failed = true;
             } else {
-                self.interval = *seconds;
+                self.interval = seconds;
+                self.sync_period(w, cx);
                 self.save_failed = false;
             }
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(super) fn report_preferences(&self, panel: Div, narrow: bool, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let sharing = self.host.borrow().snapshot().active;
         let demo = flag("--demo");
-        let panel = panel.child(bold("分享间隔", 15., p.text));
+        let panel = panel.child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(bold("上报间隔", 15., p.text))
+                .when(!self.storage_unavailable(), |e| {
+                    e.child(bold(format!("当前 {} 秒", self.interval), 14., p.accent))
+                }),
+        );
+        if self.storage_unavailable() {
+            return panel.child(text("无法读取间隔，暂不能更改。", 13., p.warning));
+        }
         if sharing {
             return panel.child(text(
                 format!(
-                    "每 {} 秒报告一次。暂停分享后可更改间隔或迁移设置。",
+                    "每 {} 秒上报一次。暂停上报后可更改间隔或导入设置。",
                     self.interval
                 ),
                 13.,
@@ -117,19 +173,56 @@ impl Desktop {
                     .a11y_disabled(false),
             );
         }
-        panel.child(times).child(text(
-            if demo {
-                "仅改变模拟间隔，不发出网络请求。"
-            } else {
-                "下次主动授权后生效。本机采样仍为每 5 秒一次。"
-            },
-            13.,
-            p.quiet,
-        ))
+        let custom = row()
+            .gap(px(8.))
+            .flex_wrap()
+            .child(
+                div()
+                    .w(px(102.))
+                    .child(Input::new(&self.seconds).aria_label("自定义上报间隔，5 至 3600 秒")),
+            )
+            .child(text("秒", 14., p.quiet))
+            .child(
+                self.button(ApplyPeriod, "应用上报间隔", false, cx)
+                    .h(px(32.))
+                    .border_color(rgb(p.muted))
+                    .child("应用间隔")
+                    .a11y_disabled(false),
+            );
+        panel
+            .child(times)
+            .child(custom)
+            .child(text(
+                match (self.invalid_period, demo) {
+                    (true, _) => "请输入 5 到 3600 之间的整数。",
+                    (false, true) => "演示期间不会上报。",
+                    (false, false) => "可设 5–3600 秒，下次开始上报时生效。",
+                },
+                13.,
+                if self.invalid_period {
+                    p.danger
+                } else {
+                    p.quiet
+                },
+            ))
+            .when(self.interval >= 300, |e| {
+                e.child(text(
+                    "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
+                    13.,
+                    p.warning,
+                ))
+            })
     }
 
     pub(super) fn import_options(&self, panel: Div, cx: &Context<Self>) -> Div {
         let p = self.ink;
+        if self.storage_unavailable() {
+            return panel.child(bold("旧版设置", 15., p.text)).child(text(
+                "排除名单不可读。恢复本机配置后才能迁移。",
+                14.,
+                p.warning,
+            ));
+        }
         let demo = flag("--demo");
         let undo = self.profile.can_undo() || self.transfer.sample_before.is_some();
         let label = match (demo, undo) {
@@ -156,29 +249,29 @@ impl Desktop {
         let panel = panel.child(heading);
 
         let prompt = if self.host.borrow().snapshot().active {
-            "暂停分享后可预览或还原设置。"
+            "暂停上报后可预览或还原设置。"
         } else if self.rehearse || (!demo && (!cfg!(windows) || !self.persist)) {
-            "普通 Windows 模式下可从 Electron 迁移。"
+            "请在 Windows 上导入旧版设置。"
         } else if demo {
-            "试用合成配置，不访问旧文件。"
+            "可预览示例，原设置不受影响。"
         } else if undo {
             "可还原外观与间隔，移除导入的排除项。"
         } else {
-            "只读预览外观、间隔与排除名单。原文件保持不变。"
+            "导入主题、上报间隔和排除名单，保留原文件。"
         };
         panel
             .child(
                 row()
                     .w_full()
                     .justify_between()
-                    .child(text("本机排除规则", 14., p.quiet))
+                    .child(text("已排除应用", 14., p.quiet))
                     .child(bold(
                         format!("{} 条", self.profile.rules.len()),
                         14.,
                         p.text,
                     )),
             )
-            .child(text(self.transfer.notice.unwrap_or(prompt), 13., p.quiet))
+            .child(text(prompt, 13., p.quiet))
     }
 
     fn make_review(
@@ -204,9 +297,11 @@ impl Desktop {
                     "演示 · 合成旧版配置",
                     Preferences {
                         mode: Mode::Dark,
+                        accent: Accent::Custom(0x755bc4),
+                        still: true,
                         ..self.prefs
                     },
-                    30,
+                    45,
                     migration::merge(
                         &self.profile.rules,
                         &["Notes.exe".into(), "Reader.exe".into()],
@@ -228,12 +323,12 @@ impl Desktop {
             } else {
                 let file = file.ok_or(EXPIRED)?;
                 let rules = file.merged_rules(&self.profile.rules)?;
-                let next = Preferences {
-                    mode: file.theme.unwrap_or(self.prefs.mode),
-                    ..self.prefs
-                };
+                let next = file.appearance.apply(self.prefs);
                 let seconds = file.interval.unwrap_or(self.interval);
                 if rules == self.profile.rules && next == self.prefs && seconds == self.interval {
+                    if file.ignored_preference {
+                        return Err("旧版外观或间隔格式不受支持。其余设置与本机相同，未导入。");
+                    }
                     return Err("旧版可导入的设置与本机相同，无需更改。");
                 }
                 let label = file.source;
@@ -257,7 +352,7 @@ impl Desktop {
                 .iter()
                 .any(|&id| self.keys[id as usize].is_focused(w))
         {
-            self.keys[PreviewSettings as usize].focus(w, cx);
+            self.keys[Back as usize].focus(w, cx);
         }
     }
 
@@ -333,7 +428,7 @@ impl Desktop {
             }
             CancelImport => {
                 self.transfer.dismiss();
-                self.keys[PreviewSettings as usize].focus(w, cx);
+                self.keys[Back as usize].focus(w, cx);
             }
             CommitImport if self.transfer.review.as_ref().is_some_and(Review::ready) => {
                 let Some(review) = self.transfer.review.take() else {
@@ -362,28 +457,24 @@ impl Desktop {
                     Ok(()) => {
                         self.prefs = self.profile.prefs;
                         self.interval = self.profile.interval;
+                        self.sync_period(w, cx);
+                        self.sync_night(w, cx);
                         self.save_failed = false;
                         self.invalid = false;
                         self.field.update(cx, |field, cx| {
-                            field.set_value(
-                                match self.prefs.accent {
-                                    Accent::Custom(rgb) => format!("#{rgb:06X}"),
-                                    _ => String::new(),
-                                },
-                                w,
-                                cx,
-                            )
+                            field.set_value(self.prefs.color_input(), w, cx)
                         });
                         self.refresh_theme(w, cx, false);
-                        if review.reverting() {
-                            "已还原导入前设置。配对与授权未改变。"
-                        } else {
-                            "设置已导入。旧文件未改动，分享仍需单独授权。"
+                        match review.source {
+                            Source::Sample => "已应用示例，仅影响当前演示窗口。",
+                            Source::RevertSample => "已还原示例设置，仅影响当前演示窗口。",
+                            Source::Revert => "已还原导入前设置。配对与授权未改变。",
+                            Source::File(_) => "设置已导入。旧文件未改动，分享仍需单独授权。",
                         }
                     }
                     Err(message) => message,
                 });
-                self.keys[PreviewSettings as usize].focus(w, cx);
+                self.keys[Back as usize].focus(w, cx);
             }
             _ => return,
         }
@@ -398,7 +489,7 @@ impl Desktop {
             .a11y_disabled(false);
         let Some(review) = &self.transfer.review else {
             return panel
-                .child(text("正在只读检查旧版公开设置…", 14., p.quiet))
+                .child(text("正在读取旧版设置…", 14., p.quiet))
                 .child(cancel);
         };
         let undo = review.reverting();
@@ -422,7 +513,7 @@ impl Desktop {
                 if undo {
                     "将恢复导入前的外观与间隔，移除导入的排除项。手动新增与删除的规则会保留。"
                 } else {
-                    "只导入明暗模式、间隔和排除规则。不导入服务地址、凭据、授权或启动项。"
+                    "服务器、账号、上报权限和启动项保持不变。"
                 },
                 14.,
                 p.quiet,
@@ -436,15 +527,94 @@ impl Desktop {
                 .child(text(key, 14., p.quiet))
                 .child(bold(value, 14., p.text))
         };
+        let toggle = |on| if on { "开启" } else { "关闭" };
+        let slot = |v: Option<u32>| v.map_or_else(|| "无".into(), |rgb| format!("#{rgb:06X}"));
         panel = panel
+            .when(
+                matches!(&review.source, Source::File(f) if f.ignored_preference),
+                |e| {
+                    e.child(text(
+                        "有无法识别的外观或间隔，相关项保留本机值。仅支持 5–3600 秒的整数。",
+                        13.,
+                        p.warning,
+                    ))
+                },
+            )
+            .when(matches!(&review.source, Source::File(_)), |e| {
+                e.child(text(
+                    "如需撤回旧版动态或截图，请在原客户端操作。",
+                    13.,
+                    p.quiet,
+                ))
+            })
             .child(line(
-                "外观模式",
+                "主题模式",
                 format!("{}  →  {}", mode(self.prefs.mode), mode(review.next.mode)),
             ))
+            .when(
+                self.prefs.night != review.next.night || review.next.mode == Mode::Scheduled,
+                |e| {
+                    e.child(line(
+                        "深色时间段",
+                        format!(
+                            "{}  →  {}",
+                            self.prefs.night.label(),
+                            review.next.night.label()
+                        ),
+                    ))
+                },
+            )
+            .when(self.prefs.accent != review.next.accent, |e| {
+                e.child(line(
+                    "主题色",
+                    format!(
+                        "{}  →  {}",
+                        accent(self.prefs.accent),
+                        accent(review.next.accent)
+                    ),
+                ))
+            })
+            .when(self.prefs.swatch != review.next.swatch, |e| {
+                e.child(line(
+                    "自定义色槽",
+                    format!(
+                        "{}  →  {}",
+                        slot(self.prefs.swatch),
+                        slot(review.next.swatch)
+                    ),
+                ))
+            })
+            .when(self.prefs.still != review.next.still, |e| {
+                e.child(line(
+                    "减少动态效果",
+                    format!(
+                        "{}  →  {}",
+                        toggle(self.prefs.still),
+                        toggle(review.next.still)
+                    ),
+                ))
+            })
+            .when(self.prefs.contrast != review.next.contrast, |e| {
+                e.child(line(
+                    "高对比度",
+                    format!(
+                        "{}  →  {}",
+                        toggle(self.prefs.contrast),
+                        toggle(review.next.contrast)
+                    ),
+                ))
+            })
             .child(line(
-                "分享间隔",
+                "上报间隔",
                 format!("{} 秒  →  {} 秒", self.interval, review.seconds),
             ))
+            .when(review.seconds >= 300, |e| {
+                e.child(text(
+                    "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
+                    13.,
+                    p.warning,
+                ))
+            })
             .child(line(
                 "排除名单",
                 format!(
@@ -500,8 +670,10 @@ impl Desktop {
                 review.ready(),
                 |e| {
                     e.child(
-                        self.button(CommitImport, action, false, cx)
-                            .child(action)
+                        // Include the focus ring when the Kit scrolls to this action.
+                        row()
+                            .py(px(3.))
+                            .child(self.button(CommitImport, action, false, cx).child(action))
                             .a11y_disabled(false),
                     )
                 },

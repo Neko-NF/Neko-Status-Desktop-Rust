@@ -5,17 +5,76 @@ use std::path::PathBuf;
 mod profile;
 pub use profile::{Profile, Revisions};
 
+pub const REPORT_SECONDS: std::ops::RangeInclusive<u32> = 5..=3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Night {
+    pub start: u16,
+    pub end: u16,
+}
+
+impl Default for Night {
+    fn default() -> Self {
+        Self {
+            start: 18 * 60,
+            end: 7 * 60,
+        }
+    }
+}
+
+impl Night {
+    pub fn parse(start: &str, end: &str) -> Option<Self> {
+        let minutes = |s: &str| {
+            let (h, m) = s.split_once(':')?;
+            if h.len() != 2
+                || m.len() != 2
+                || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let (h, m) = (h.parse::<u16>().ok()?, m.parse::<u16>().ok()?);
+            (h < 24 && m < 60).then_some(h * 60 + m)
+        };
+        Some(Self {
+            start: minutes(start)?,
+            end: minutes(end)?,
+        })
+    }
+
+    pub fn label(self) -> String {
+        format!(
+            "{:02}:{:02}–{:02}:{:02}",
+            self.start / 60,
+            self.start % 60,
+            self.end / 60,
+            self.end % 60
+        )
+    }
+
+    fn active(self, minute: u16) -> bool {
+        if self.start <= self.end {
+            (self.start..self.end).contains(&minute)
+        } else {
+            minute >= self.start || minute < self.end
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     System,
     Light,
     Dark,
+    Scheduled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
     pub mode: Mode,
+    pub night: Night,
     pub accent: Accent,
+    // The last editable swatch may differ from the currently applied accent.
+    pub swatch: Option<u32>,
     pub contrast: bool,
     pub still: bool,
 }
@@ -24,7 +83,9 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             mode: Mode::System,
+            night: Night::default(),
             accent: Accent::Preset(0),
+            swatch: None,
             contrast: false,
             still: false,
         }
@@ -63,6 +124,23 @@ fn directory() -> Option<PathBuf> {
 }
 
 impl Preferences {
+    pub fn select_accent(&mut self, next: Accent) {
+        if matches!(next, Accent::Custom(_)) {
+            self.swatch = None;
+        } else if let Accent::Custom(seed) = self.accent {
+            self.swatch.get_or_insert(seed);
+        }
+        self.accent = next;
+    }
+
+    pub fn color_input(&self) -> String {
+        let seed = self.swatch.or(match self.accent {
+            Accent::Custom(rgb) => Some(rgb),
+            _ => None,
+        });
+        seed.map_or_else(String::new, |rgb| format!("#{rgb:06X}"))
+    }
+
     pub fn resolve(&self, appearance: WindowAppearance) -> Scheme {
         if self.contrast {
             return Scheme::Contrast;
@@ -70,6 +148,17 @@ impl Preferences {
         let dark = match self.mode {
             Mode::Light => false,
             Mode::Dark => true,
+            Mode::Scheduled => time::OffsetDateTime::now_local()
+                .map(|now| {
+                    self.night
+                        .active(u16::from(now.hour()) * 60 + u16::from(now.minute()))
+                })
+                .unwrap_or_else(|_| {
+                    matches!(
+                        appearance,
+                        WindowAppearance::Dark | WindowAppearance::VibrantDark
+                    )
+                }),
             Mode::System => matches!(
                 appearance,
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -80,26 +169,52 @@ impl Preferences {
 
     /// One complete line. Preserve the chosen RGB, not its contrast-corrected derivative.
     fn encode(&self) -> Option<String> {
-        let mode = match self.mode {
+        let mut mode = match self.mode {
             Mode::System => "system",
             Mode::Light => "light",
             Mode::Dark => "dark",
-        };
+            Mode::Scheduled => "scheduled",
+        }
+        .to_owned();
+        if self.night.start >= 1440 || self.night.end >= 1440 {
+            return None;
+        }
+        if self.night != Night::default() {
+            mode.push('@');
+            mode.push_str(&self.night.label());
+        }
         let color = match self.accent {
             Accent::System => "windows".into(),
             Accent::Preset(index) if index < PRESETS.len() => index.to_string(),
             Accent::Custom(rgb) if rgb <= 0xffffff => format!("#{rgb:06x}"),
             _ => return None,
         };
-        Some(format!("{mode} {color} {} {}\n", self.contrast, self.still))
+        let slot = match self.swatch {
+            None => String::new(),
+            Some(rgb) if rgb <= 0xffffff => format!(" #{rgb:06x}"),
+            _ => return None,
+        };
+        Some(format!(
+            "{mode} {color} {} {}{slot}\n",
+            self.contrast, self.still
+        ))
     }
 
     fn parse(input: &str) -> Option<Self> {
         let mut fields = input.split_ascii_whitespace();
-        let mode = match fields.next()? {
+        let token = fields.next()?;
+        let (key, night) = match token.split_once('@') {
+            Some((key, label)) => {
+                let (start, end) = label.split_once('–')?;
+                (key, Night::parse(start, end)?)
+            }
+            None => (token, Night::default()),
+        };
+        let mode = match key {
             "system" => Mode::System,
             "light" => Mode::Light,
             "dark" => Mode::Dark,
+            "scheduled" => Mode::Scheduled,
             _ => return None,
         };
         let value = fields.next()?;
@@ -110,9 +225,14 @@ impl Preferences {
         };
         let prefs = Self {
             mode,
+            night,
             accent,
             contrast: fields.next()?.parse().ok()?,
             still: fields.next()?.parse().ok()?,
+            swatch: match fields.next() {
+                None => None,
+                Some(slot) => Some(u32::from_str_radix(slot.strip_prefix('#')?, 16).ok()?),
+            },
         };
         // Reject partial writes, appended data, extra fields and malformed RGBs.
         (prefs.encode()? == input).then_some(prefs)
@@ -124,8 +244,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changing_presets_preserves_the_last_custom_or_imported_swatch() {
+        let mut prefs = Preferences {
+            accent: Accent::Custom(0x102030),
+            swatch: Some(0xaabbcc),
+            ..Preferences::default()
+        };
+        prefs.select_accent(Accent::System);
+        let mut prefs = Preferences::parse(&prefs.encode().unwrap()).unwrap();
+        assert_eq!(prefs.color_input(), "#AABBCC");
+        prefs.select_accent(Accent::Custom(0x45cafe));
+        prefs.select_accent(Accent::Preset(0));
+        assert_eq!(
+            Preferences::parse(&prefs.encode().unwrap())
+                .unwrap()
+                .color_input(),
+            "#45CAFE"
+        );
+    }
+
+    #[test]
     fn appearance_and_accent_round_trip_independently() {
-        for mode in [Mode::System, Mode::Dark, Mode::Light] {
+        for mode in [Mode::System, Mode::Dark, Mode::Light, Mode::Scheduled] {
             for accent in [
                 Accent::System,
                 Accent::Preset(PRESETS.len() - 1),
@@ -133,12 +273,28 @@ mod tests {
             ] {
                 let prefs = Preferences {
                     mode,
+                    night: Night::parse("21:11", "07:03").unwrap(),
                     accent,
+                    swatch: None,
                     contrast: false,
                     still: true,
                 };
                 assert_eq!(Preferences::parse(&prefs.encode().unwrap()), Some(prefs));
             }
+        }
+    }
+
+    #[test]
+    fn local_theme_schedule_uses_inclusive_start_and_exclusive_end() {
+        let night = Night::parse("19:30", "06:05").unwrap();
+        assert!(night.active(19 * 60 + 30));
+        assert!(night.active(0));
+        assert!(!night.active(6 * 60 + 5));
+        assert!(!night.active(19 * 60 + 29));
+        assert!(!Night::parse("07:00", "07:00").unwrap().active(420));
+        assert!(Night::parse("08:00", "09:00").unwrap().active(510));
+        for bad in ["24:00", "8:1", "12:60", "16:0x", "20:00\n"] {
+            assert!(Night::parse(bad, "06:00").is_none());
         }
     }
 

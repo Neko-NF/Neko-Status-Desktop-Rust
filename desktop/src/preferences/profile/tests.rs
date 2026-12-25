@@ -76,6 +76,67 @@ fn import_merge_save_reopen_and_undo_use_one_file() {
 }
 
 #[test]
+fn timed_theme_two_colors_and_custom_interval_survive_grant_reopen_and_rollback() {
+    use crate::{palette::Accent, preferences::Night};
+    let dir = Fixture::new();
+    dir.preview();
+    let legacy = r##"{"themeMode":"auto","darkModeStart":"22:00","darkModeEnd":"08:15",
+        "seedColor":"#09F","customSeedColor":"0x123456","reportInterval":47,
+        "deviceKey":"forbidden","enableAutoServiceStart":true,"enableScreenshot":true}"##;
+    fs::write(dir.old(), legacy).unwrap();
+    let review = inspect(&dir.0).unwrap();
+    assert!(!review.ignored_preference);
+    let mut profile = dir.open();
+    let original = profile.prefs;
+    let predicted = review.appearance.apply(original);
+    profile.import(&review, || true).unwrap();
+    let mut reopened = dir.open();
+    assert_eq!(reopened.prefs, predicted);
+    assert_eq!(reopened.prefs.mode, Mode::Scheduled);
+    assert_eq!(
+        reopened.prefs.night,
+        Night {
+            start: 1320,
+            end: 495
+        }
+    );
+    assert_eq!(reopened.prefs.accent, Accent::Custom(0x0099ff));
+    assert_eq!(reopened.prefs.color_input(), "#123456");
+    assert!(reopened.prepare_grant(|| true));
+    assert_eq!(reopened.share_reader().unwrap()().unwrap().interval, 47);
+    let data = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
+    assert!(!data.contains("forbidden") && !data.contains("enable"));
+    reopened.undo(|| true).unwrap();
+    assert_eq!(dir.open().prefs, original);
+    assert_eq!(dir.open().interval, 10);
+    assert_eq!(fs::read_to_string(dir.old()).unwrap(), legacy);
+}
+
+#[test]
+fn v2_motion_preference_is_applied_and_reversible_without_importing_identity() {
+    let dir = Fixture::new();
+    let folder = dir.0.join("Neko Next Electron");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("profile.v1.json");
+    let legacy = r#"{"version":1,"prefs":{"theme":"system","reduced":true,"channel":"beta","interval":10},
+        "endpoint":"https://never.invalid","protectedKey":"never","migration":null,"excluded":[]}"#;
+    fs::write(&file, legacy).unwrap();
+    dir.open()
+        .import(&inspect(&dir.0).unwrap(), || true)
+        .unwrap();
+    assert!(dir.open().prefs.still);
+    assert!(
+        !fs::read_to_string(dir.0.join(SETTINGS))
+            .unwrap()
+            .contains("never")
+    );
+    dir.open().undo(|| true).unwrap();
+    assert!(!dir.open().prefs.still);
+    fs::write(&file, legacy.replace("\"interval\":10", "\"interval\":47")).unwrap();
+    assert!(inspect(&dir.0).is_err());
+}
+
+#[test]
 fn stale_review_or_late_cancellation_does_not_commit() {
     let dir = Fixture::new();
     let mut profile = dir.open();
@@ -105,7 +166,8 @@ fn stale_review_or_late_cancellation_does_not_commit() {
 fn changed_appearance_and_malformed_settings_block_replacement() {
     let dir = Fixture::new();
     let mut first = dir.open();
-    assert!(!first.save(first.prefs, 6));
+    assert!(!first.save(first.prefs, 4));
+    assert!(!first.save(first.prefs, 3601));
     fs::write(dir.0.join("appearance-v1"), "system 0 false false\n").unwrap();
     assert!(!first.current());
     assert!(!first.save(first.prefs, 5));
@@ -116,7 +178,7 @@ fn changed_appearance_and_malformed_settings_block_replacement() {
     for bad in [
         ok.replace("\"version\":1", "\"version\":1,\"version\":1"),
         ok.replace("\"version\":1", "\"version\":1,\"extra\":false"),
-        ok.replace("\"interval\":5", "\"interval\":6"),
+        ok.replace("\"interval\":5", "\"interval\":3601"),
         ok.replace("\"rules\":[]", r#""rules":["*.exe"]"#),
         " ".repeat(LIMIT + 1),
         "{".into(),
@@ -148,6 +210,52 @@ fn grant_never_falls_back_to_defaults_after_a_saved_profile_vanishes() {
     // No intervening worker read before deleting the new file.
     fs::remove_file(dir.0.join(SETTINGS)).unwrap();
     assert!(read().is_none());
+}
+
+#[test]
+fn tray_reopen_guards_loaded_or_edited_rules_even_before_first_grant() {
+    let dir = Fixture::new();
+    let mut edited = dir.open();
+    edited.protect_missing();
+    assert!(edited.available());
+    edited
+        .save_rules(vec!["Editor.exe".into()], || true)
+        .unwrap();
+    let mut loaded = dir.open();
+    loaded.protect_missing();
+    fs::remove_file(dir.0.join(SETTINGS)).unwrap();
+    for session in [edited, loaded] {
+        let mut missing = dir.open();
+        missing.revisions = session.revisions;
+        missing.protect_missing();
+        assert!(!missing.available());
+        assert!(!missing.prepare_grant(|| true));
+    }
+}
+
+#[test]
+fn reopen_cannot_hide_missing_or_replaced_grant_settings() {
+    let dir = Fixture::new();
+    let mut current = dir.open();
+    assert!(current.save(current.prefs, 3600));
+    let _reader = current.share_reader().unwrap();
+    let reopen = || {
+        let mut profile = Profile::open(dir.0.clone()).unwrap_or_default();
+        profile.revisions = current.revisions.clone();
+        profile.protect_missing();
+        profile
+    };
+    assert!(reopen().matches_grant());
+    dir.open().save(current.prefs, 47);
+    assert!(!reopen().matches_grant());
+    let file = dir.0.join(SETTINGS);
+    fs::write(&file, "{").unwrap();
+    assert!(!reopen().available());
+    fs::remove_file(file).unwrap();
+    let mut missing = reopen();
+    assert!(!missing.available());
+    assert!(!missing.matches_grant());
+    assert!(!missing.prepare_grant(|| true));
 }
 
 #[test]

@@ -166,7 +166,7 @@ impl Sharing {
         } = consent;
         if self.active()
             || epoch != guard::generation()
-            || !matches!(profile.interval, 5 | 10 | 15 | 30 | 60 | 120 | 300)
+            || !crate::preferences::REPORT_SECONDS.contains(&profile.interval)
             || !matches!(minutes, 0 | 15 | 30 | 60)
             || protocol::origin(origin).as_deref() != Some(origin)
             || !protocol::valid_key(key)

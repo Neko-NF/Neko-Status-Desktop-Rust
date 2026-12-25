@@ -12,7 +12,10 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -42,8 +45,7 @@ impl Values {
     }
 
     fn validate(&self) -> Result<Preferences> {
-        if !matches!(self.interval, 5 | 10 | 15 | 30 | 60 | 120 | 300) || !valid_rules(&self.rules)
-        {
+        if !super::REPORT_SECONDS.contains(&self.interval) || !valid_rules(&self.rules) {
             return Err(CHANGED);
         }
         Preferences::parse(&self.appearance).ok_or(CHANGED)
@@ -84,6 +86,7 @@ pub struct Revisions(Arc<Resident>);
 
 #[derive(Default)]
 struct Resident {
+    seen_settings: AtomicBool,
     expected: Mutex<Option<[u8; 32]>>,
     // Never put a failed draft, even its program names, into resident state.
     // Serialize explicit rule edits independently of background grant reads.
@@ -115,12 +118,34 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub fn available(&self) -> bool {
+        self.storage.is_some()
+    }
+
     pub fn load(revisions: Revisions) -> Self {
         let mut profile = directory()
             .and_then(|dir| Self::open(dir).ok())
             .unwrap_or_default();
         profile.revisions = revisions;
+        profile.protect_missing();
         profile
+    }
+
+    fn protect_missing(&mut self) {
+        // Keep knowledge that this installation had settings independent
+        // from the digest of any current grant. A tray reopen before the
+        // first grant must not silently lose imported exclusions, either.
+        let seen = &self.revisions.0.seen_settings;
+        match &self.storage {
+            Some((_, Revision::Initial(_))) if seen.load(Ordering::Acquire) => self.storage = None,
+            Some((_, Revision::Initial(_))) => (),
+            _ => seen.store(true, Ordering::Release),
+        }
+    }
+
+    pub fn matches_grant(&self) -> bool {
+        matches!(&self.storage, Some((_, Revision::Saved(stamp)))
+            if self.revisions.0.expected.lock().is_ok_and(|s| *s == Some(*stamp)))
     }
 
     fn open(dir: PathBuf) -> Result<Self> {
@@ -266,12 +291,8 @@ impl Profile {
             return Err("已经导入过旧配置。");
         }
         let prior = Values::new(self.prefs, self.interval, self.rules.clone())?;
-        let mut prefs = self.prefs;
-        if let Some(theme) = preview.theme {
-            prefs.mode = theme;
-        }
         let next = Values::new(
-            prefs,
+            preview.appearance.apply(self.prefs),
             preview.interval.unwrap_or(self.interval),
             preview.merged_rules(&self.rules)?,
         )?;
@@ -344,6 +365,7 @@ impl Profile {
             let _ = fs::remove_file(&tmp);
             return result;
         }
+        revisions.0.seen_settings.store(true, Ordering::Release);
         if !matches_bytes(&target, &bytes) {
             // Ambiguous outcome. Never write again from an obsolete in-memory copy.
             self.storage = None;
