@@ -1,0 +1,69 @@
+# 迁移差距与恢复
+
+编号沿用[功能矩阵](FEATURE-PARITY.md)。[产品取舍](PRODUCT-DECISIONS.md)不代替实现。以下按影响列出需要跨模块解决的问题，完成时以实际版本、运行环境、用户路径和存储结果更新。服务只读依据为授权 server-import 1d1303e3d6e12f9e059f58ad296c8f060de29916，S 指 nekostatus/app/api 下对应 route.ts。禁止用生产账户、凭据、截图或日志验证。
+
+## 首先处理的边界
+
+|编号|发现与影响|下一次有判别力的验证|
+|---|---|---|
+|02、17|S health 仅存活，health/ready 还查数据库。旧版任意 HTTP 及写入式探测会误导。|用户发起无凭据 GET，只认 HTTP 200、成功信封、status 和 database 均 ready。测 404、HTML、503、Retry-After、取消、改址。探测不能代表已配对。|
+|03、04|S auth/register 成功已创建桌面会话，重名 409。auth/login 可带 256×256 PNG 头像，统一 96 KiB 上限可能误拒。lib/desktop-auth.ts 对刷新令牌和 clientInstanceId 绑定并轮换。|注册先确认，超时不自动重发。对登录响应单设有界上限。区分账号登录和换设备密钥，验证注销、改密、离线恢复与换服清理。|
+|05、05b|S auth/device-key 按账号、指纹和 purpose 处理。device/validate 只读，403 即使有 valid 也拒绝。显式未绑定不能宣称远端绑定。v2/status/report 第 129–163 行可能重绑、清空历史。|逐轮验证，报告用空指纹。禁止用先查再写模拟条件绑定。对空绑定手输密钥，需核实服务新增不覆盖接口或同等方案。|
+|07、08、12|S v2/status/report 需要 multipart 的 data.deviceKey，保存前删除。相同 appName 且相隔不足 10 分钟可合并。缺图或媒体可能沿用旧值。devices 用小于 5 分钟，widget/status 用 15 分钟。|核对仅应用的名称与分组，屏幕和未知电量不得编造观测。状态成功不推断图片成功。校验 lifecycle 事件回显，断网和撤销后不补传，不承诺立即离线或删除旧图。独立 device/meta 不得绕过停发。|
+|09–11|16×10 保护图仍可看出背景布局。只开图也须本地读前台程序名执行排除。旧版独立截图节奏、清晰度、点选和立即截图仍是有效差异。|先验证真实选区、最终像素预览、单次确认、遮挡与整张跳过。明确清晰范围、独立间隔、撤销及留存后再开放相应权限，绝不以色块或演示替代。|
+|13–15、37|初始 WTS 注册失败、托盘消失、忙时排队退出、凭据或存储错误后仍可打开无效授权表单。旧版延迟自动上报涉及持久权限。|托盘先撤权再退出，监测可恢复，失败引向配对或重开。测 Explorer、休眠、弱网、429、改密、到期、无托盘与登录项冲突。跨启动上报保持关闭，独立决策。|
+|16、19–21|多代同在只取首份，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先补选源、窗口行为、字体、缩放、通知和更新偏好。|
+|18、22、23|缺网卡速率、正式安装、可信更新和独立验收。|切换适配器不跳值。按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、坏包拒绝、断电后回退和干净卸载。|
+
+## 活动与扩展
+
+- 24–26 的 S lib/activity.ts 在生产默认禁用，health/ready 的 features.activity 只表能力。follows、users/search、me/privacy、me/apps、blocks 使用账号身份，关注不授予可见权限。先用两个合成账号验证拒绝、拉黑、撤回和切换。接收端不读取前台。rules 面向可见的 Windows 应用，限每人 20、总 200。agent/enroll 使用独立安装身份。events/stream 与轮询共享游标，验证 reset、过期、去重、静音、注销及断网重连。发布另需公开清单与授权。
+- 27 的 activity/snapshots 另需代理权限、shareSnapshots、公开项和同意，限制 512 KiB、保留 24 小时。28 的 v1/stream 使用独立密钥。29 的附加来源须验证同一制品与凭据隔离。30 阅读和管理权限分开。31 的 history/[deviceId] 用网页会话。32 的 v2/diagnostics 有策略版本、类别和体积上限。33–34 与 35–36 的数据不从主报告、旧缓存或调试开关推断。具体取舍见同号决定。
+
+## 配置迁移与故障恢复基线
+
+对照 [main 8334925](https://github.com/Neko-NF/Neko-Status-Desktop/tree/83349259253ccdaaab290e7cbca887b918c30f71)、[rewrite-v2 493bd0a](https://github.com/Neko-NF/Neko-Status-Desktop/tree/493bd0a7699765d7c236e1fdf958360b15d21af4/client) 和 Rust 32e2245 及本轮变更。以下是源码审计，尚无同一构建的 Windows 用户路径验收。分组列出 v1 `src/main/config-store.helpers.js:17–122` 全部 95 个默认键及动态键，v2 `client/shared/model.ts`、`client/host/store.ts:14–19,46–75,181–215` 的持久字段。v2 未列出的对应项没有同名持久偏好。历史抽查 `v1.0.0` 已有两套地址、定时主题、双颜色、字体缩放及登录偏好，默认种子色是 `#06b6d4`。到 `v1.2.0` 有进程名单与推流、`v1.3.2` 有多更新源、`v1.4.1` 有活动身份及待同步隐私决定。到 `v1.5.0-beta.3` 增加刷新会话、诊断同意和 quiet 皮肤。以文件中实际存在的值为准，缺字段不拿新默认值替代本机偏好。
+
+### 只读来源与目标
+
+- v1 普通版 `%APPDATA%\neko-status-desktop\neko-config.json`，兼顾 `NekoStatus`、`Neko Status`、`neko_status` 同名文件，先主后 `.bak`。开发版 `NekoStatus Dev`、绝对路径 `NEKO_USER_DATA_DIR` 和历史开发目录不混入。依据 `src/main/main.js:14–25`、`user-data-path.js:4–6,39–70`、`config-store.js:28–49`、`resilient-json-store.js`。
+- v2 安装与便携同用 `%APPDATA%\Neko Next Electron\profile.v1.json` 和 `.bak`。开发版 `Neko Next Electron Dev`、隔离根 `NEKO_NEXT_HOME` 和 `legacy` 不作为普通导入源。见 `client/host/main.ts:20–35,396–397`、`store.ts:445–452`。v2 备份可能无地址、无凭据。勿把其它同名 profile 或浏览器缓存当设置。
+- Rust `desktop/src/migration.rs` 在 Windows 普通模式响应预览，v2 优先于 v1，各来源以主文件优先。旧文件只读。v2 限 128 KiB，v1 限 4 MiB，校验 UTF-8、重复键、深度、文件类型与链接。预览持有候选摘要和高优先级缺失状态，确认时复查。只有首份可识别文件进入预览，双代并存时无手选或差异对照。
+- Rust `desktop/src/preferences.rs`、`preferences/profile.rs` 写 `%LOCALAPPDATA%\NekoStatusDesktopRust\settings-v1`，格式为 `version=1`、`active`、`undo`，两组值均含 `appearance`（模式、深色时段、主题色、备用色、高对比与减动）、`interval`、`rules`。仅无新文件时读旧 Rust `appearance-v1`。暂存、同步、回读、复查、同目录替换和目标回读完成才更新内存。导入前值与当前值同文件，能撤回一次导入，无法靠它修复整份损坏文件。WinCred 用户级 `Neko-NF/NekoStatusDesktopRust/device-v1` 另存经确认的服务源和设备密钥，授权只在内存。
+
+| main 键与默认或含义 | rewrite-v2 对应项 | Rust 行为与剩余工作 |
+| --- | --- | --- |
+| `themeMode` 默认 light，`darkModeStart` 18:00、`darkModeEnd` 07:00 | `prefs.theme` 默认 system | 明暗、system 可导入。v1 auto 以本地时间定时深色，可跨午夜。时段未填按旧版默认，格式异常时提示并保留本机值。已保存时段可手动切换后恢复。 |
+| `seedColor` 默认 #0ea5e9、`customSeedColor` 默认空，历史启动页还读 `themeColor` | 无 | 当前色优先 seedColor，缺失时兼顾 themeColor，独立保留备用自定义色。预览原始 RGB，显示时修正对比度。无效项不覆盖本机值。 |
+| `uiScale` 100、`uiFont` 空 | `prefs.reduced` 默认 false | 缩放档 75/90/100/110/125/150/175/200%，字体为已安装家族。缺可恢复的本机控件、字体回退和 DPI 验收。v2 reduced 已映射 still。 |
+| `reportInterval` 10 秒、`reportIntervalMode` auto/custom | `prefs.interval` 默认 10，允许 5/10/15/30/60/120/300 | v1 整数 5–3600 秒，v2 按其七档校验。预设和输入共用秒值，授权及调度使用所存间隔。达到 300 秒警告离线窗口。两代未发现可迁移的本机采样键，Rust 仍每 5 秒采样。 |
+| `privacyRules` 空数组 | `excluded` 空数组 | 合并首个拼写、同名去重，最多 64 个合法 exe，每项最多 128 个 UTF-16 单元。不能安全匹配的规则或溢出应拒绝整批并给出原因。v1 能归一化路径或无后缀名称，Rust 拒绝这些变体。撤回时保留手工规则。 |
+| `enableIncognito` false、`incognitoScope` screenshot/title/both、`blurAllScreenshots` false | 授权范围仅内存 | 不继承授权。v1 读配置时清除隐身开关，截图模糊失败可能保留原图。Rust 前台命中排除名单时跳过附加读取，默认不采集，需解释背景窗口仍可能出现在色块中。 |
+| `enableScreenshot` false、`screenshotMode` auto/interval/manual、`syncScreenshotInterval` true、`screenshotInterval` 60 秒 | 按次授权 screen | 不继承抓图开关，不将原图权限转为保护图权限。独立图片间隔尚未承接，若导入较长独立间隔应在确认前说明新频率。 |
+| `serverMode` production/local、`serverUrlProd`、`serverUrlLocal`、`serverConfigured` false | `endpoint` | 不从旧文件恢复信任或联网，不将“已配置”当验证通过。来源由用户重填、校验、核对。单独保存常用地址前需评估多服务及来源隔离。 |
+| `deviceKey`、`deviceId`、`authToken`、`authRefreshToken`、`authAccessTokenExpiresAt`、`authRefreshTokenExpiresAt`、`authSessionState`、`authClientInstanceId`、`authUser`、`localTestAccounts`、`_secure.version/values` | `protectedKey` | 不解密、不复制、不预览、不记录。v1 旧版或加密不可用时可能有明文，测试账户也可能有密码。新会话重新配对，选择记住时绑定准确服务源。 |
+| `enable2FA` false、`authPromptDismissed` false | `migration` 为 null/imported/dismissed、`version` 为 1 | 独立语义。v1 2FA 开关仅见配置和 UI，不能当认证凭据或安全证据。旧引导和迁移状态不决定 Rust 是否导入，v2 版本须显式校验。 |
+| `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。独立提供 Rust 登录启动、延迟与收起偏好，需本人确认、识别其它安装、可撤销，启动仍仅本机。 |
+| `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | Rust 默认有托盘时关闭继续运行。需说明与 ask/exit 差异并让用户选择，恢复仅映射存在的页面。旧卡片坐标、折叠标志不适配新界面。 |
+| `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | 未承接。先尊重关闭和勿扰，不改全局专注设置。启用后验证真实通知、去重、权限失败、托盘退路和重启。 |
+| `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |
+| `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | 未承接。保留关停意愿，启用后台联网、下载或非稳定渠道需明确选择并对新发布源复核。 |
+| `githubOwner`、`githubRepo`、`githubToken`、`updateSourceType` github、`updateSourceMode` selected/smart、`activeUpdateSourceId` github-default、`updateSources[]`、`personalUpdateBaseUrl`、`personalUpdateRepo`、`personalUpdateOwner`、`personalUpdateRepoName`、`personalUpdateToken` | 固定产品目录 | 不信任旧仓、URL 或令牌。数组成员也可能含 token。按 Rust 产品身份验证新来源，不能将 Electron 包作为更新。 |
+| `skippedVersion`、`lastUpdateCheck` 0、`changelogCache`、`pendingInstall`、`readAnnouncementIds` | 更新状态在内存 | 不复制旧包路径、缓存、旧产品版本跳过记录或与账号相关的已读状态，不执行待安装文件。 |
+| `enableExperimentalActivityEntry`、`enableActivityFeature`、`enableActivityPublishing`、`enableActivitySnapshots`、`enableActivityBackground` 均 false、`enableActivityAutoStart` true | 无 | 关注、提醒和发布需分别评估，先保持关闭，不能由旧代理后台授权推出新授权。 |
+| `activityInstallationId`、`activityDeviceBindings`、`activityBoundUserId`、`activityDeviceId`、`activityDeviceName`、`activityOnboardingSeen`、`activitySnapshotPrivacyPending` | 无 | 绑定按来源、用户、运行通道和安装身份隔离，待同步的快照隐私按来源和用户隔离。旧撤回可能尚未到服务端，提示在旧客户端核对，不能宣称已撤回或重放队列。 |
+| `enableExperimentalStreamEntry` false、`streamConfig` 中的 `srsHost`、`srsRtmpPort`、`srsApp`、`srsApiPort`、`streamKey`、`obsWsHost`、`obsWsPort`、`obsWsPasswordEncrypted` | 无 | 不读取或携带推流目标、密钥、OBS 凭据。独立扩展如需接入须重新授权。 |
+| `diagnosticsImprovementEnabled` false、`diagnosticsConsentPolicyVersion` 0 | 无 | 旧同意与旧队列不迁移。诊断默认本地、脱敏，上传需针对新内容单独同意。 |
+| `enableExperimentalFeatures`、`enableExperimentalUiLabEntry`、`enableExperimentalCurveLoaders`、`loadingCurveStyle` auto、`uiAppearanceProfile` classic/quiet、`glassEffect` true | 无 | 不迁移实验布局、装饰及旧技术栈开关，保留独立评估后的业务偏好与新主题系统。 |
+| `debugEnabled`、`developerUiInspectEnabled`、`developerUiInspectIncludeHidden`、`developerUiuxTuning`（radiusCard、radiusButton、glassOpacity、fontScale、textOpacity）、`developerScreenshotTuning`（uploadFormat、captureWidth、captureHeight、targetKb、maxKb、uploadLimitKb、jpegQuality、minQuality、resizeFloor） | 无 | 不继承调试显示、界面试验和原图编码调参。fontScale 属于实验面板，勿与 uiScale 混用。 |
+
+**运行时证据**。main 的 `src/renderer/js/core/theme.js:22–70,132–143,192–208`、`core/app-init-runtime.js:226–300`、`pages/settings.page.js:361–438`、`pages/screenshot.page.js:253–264`，`src/main/status-service.js:164–183,299–319,356–393,433–452`、`main.js:483–500,1203–1242`、`app-shell.js:336–367`、`update-source.js:normalizeSource`、`activity-agent-controller.js:233–331,344–405,703–720`、`src/shared/screenshot-tuning.js:3–13`。v2 的 `client/shared/validate.ts`、`host/startup.ts`、`host/store.ts:364–438,530–565,589–634`。Rust 的 `desktop/src/migration/parse.rs`、`import_view.rs`、`preferences/profile.rs`、`privacy.rs`、`privacy/native.rs`、`sharing.rs`、`vault.rs`。
+
+**独立代理存储边界**。main `native/presence-agent/src/config.rs:35–145` 在 `%LOCALAPPDATA%\NekoStatus\presence-agent\profile.v1.json`，另有 NekoStatus Dev。全部为代理私有字段，禁止当成 Electron v2 配置。包括 protocolVersion、serverUrl、deviceId、deviceName、userId、mainExecutable、featureEnabled、publishEnabled、backgroundEnabled、autoStartEnabled、notificationsEnabled、snapshotEnabled、snapshotMaxBytes、snapshotMaxWidth、snapshotMaxHeight、snapshotCacheDir、snapshotPrivacyBlockAll、snapshotBlockedProcesses、encryptedAgentToken、eventCursor、recentEventIds。
+
+### 失败与回退验收
+
+1. 区分从未设置与文件损坏。后者界面禁止配对、规则试算和开始上报，不能把未知名单写成空。托盘重开时复查授权版本并在不一致时暂停。检查长间隔下外部更改、失去权限和文件消失。
+2. 主文件缺失或明确截断才可按规则查找备份。重复键、错误根类型、尾随第二份文档、无效名单或不可安全读取时不可降级。双代并存需让用户看见来源差异，避免忽略另一代排除意图。
+3. 用合成 v1 的两个不同颜色、跨日时段、45 秒和敏感字段，以及 v2 reduced 验预览、取消、失焦、休眠、来源变化、还原前差异、手改保留和重启。旧件逐字节不变，凭据和授权不迁移。
+4. 模拟目录不可写、写满、替换冲突、回读失败、超长或超过 64 项名单。拒绝错误结果，保留可核对的原件。整份目标损坏须使用可靠外部副本。退回旧开发版前按[回退步骤](../desktop/README.md#迁移与回退)去掉无法识别的扩展并再次核对规则。Windows 普通模式和真实升级仍须独立验收。
