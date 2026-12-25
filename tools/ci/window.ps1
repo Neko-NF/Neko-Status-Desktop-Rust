@@ -24,16 +24,17 @@ function Assert-Window($App, $Handle) {
     $App.Refresh()
     [uint32]$ownerId = 0
     [void][NekoWindow]::GetWindowThreadProcessId($Handle, [ref]$ownerId)
-    if (!$ownerId -or $App.HasExited -or $ownerId -ne $App.Id -or $App.MainWindowTitle -cne 'Neko Status · 演示') {
-        throw 'A new synthetic instance is required. Close any previous demo first.'
-    }
+    if ($App.HasExited) { throw "Synthetic process stopped before verification ($($App.ExitCode)). Close other demos." }
+    if ($Handle -eq [IntPtr]::Zero -or !$ownerId) { throw 'Timed out waiting for synthetic window handle' }
+    if ($ownerId -ne $App.Id) { throw 'Unexpected window owner' }
+    if ($App.MainWindowTitle -cne 'Neko Status · 演示') { throw 'Synthetic title missing' }
 }
 function Invoke-Button($App, $Id) {
     $button = [NekoWindow]::GetDlgItem($App.MainWindowHandle, $Id)
     Assert-Window $App $button
     if (![NekoWindow]::IsWindowEnabled($button)) { throw 'Button unavailable. Check forced colors.' }
     [UIntPtr]$result = [UIntPtr]::Zero
-    if (![NekoWindow]::SendMessageTimeoutW($button,0xf5,[UIntPtr]::Zero,[IntPtr]::Zero,2,3000,[ref]$result)) {
+    if ([NekoWindow]::SendMessageTimeoutW($button,0xf5,[UIntPtr]::Zero,[IntPtr]::Zero,2,3000,[ref]$result) -eq [IntPtr]::Zero) {
         throw 'BM_CLICK failed'
     }
 }
@@ -69,7 +70,7 @@ foreach ($size in 'compact','standard','wide') {
     if ($size -ne 'standard') { $arguments += "--$size" }
     $app = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru
     try {
-        for ($i=0; $i -lt 50 -and !$app.HasExited -and !$app.MainWindowHandle; $i++) {
+        for ($i=0; $i -lt 50 -and !$app.HasExited -and ($app.MainWindowHandle -eq [IntPtr]::Zero); $i++) {
             Start-Sleep -Milliseconds 100
             $app.Refresh()
         }
