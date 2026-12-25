@@ -3,6 +3,8 @@ use super::{
     Snapshot, SystemTime,
 };
 use crate::privacy::{AppMode, Withdrawal};
+#[cfg(windows)]
+use crate::resident::notifications::{self, Notice};
 use std::{collections::VecDeque, sync::Arc};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +136,20 @@ impl Ledger {
             r.outcome = Outcome::Unknown;
         }
         self.stage = stage;
+        #[cfg(windows)]
+        if grant.single.is_none()
+            && let Some(notice) = match stage {
+                Stage::Paused => Some(Notice::Paused),
+                Stage::Expired => Some(Notice::Expired),
+                Stage::Denied => Some(Notice::Denied),
+                Stage::Legacy(_) | Stage::Blocked(_) | Stage::Profile | Stage::Storage => {
+                    Some(Notice::Interrupted)
+                }
+                _ => None,
+            }
+        {
+            notifications::service(notice, grant.epoch);
+        }
         self.next = None;
         Some(grant)
     }
@@ -250,6 +266,10 @@ impl Ledger {
 
     pub(super) fn dispatch(&mut self, included: Inclusion) {
         if let Some(grant) = &self.grant {
+            #[cfg(windows)]
+            if grant.single.is_none() && !grant.dispatched.load(Ordering::Acquire) {
+                notifications::service(Notice::Started, grant.epoch);
+            }
             grant.dispatched.store(true, Ordering::Release);
         }
         self.stage = Stage::Sending;
@@ -327,6 +347,10 @@ impl Ledger {
                 let retry_at = now + backoff.max(Duration::from_secs(seconds));
                 if seconds > 0 || matches!(error, Error::Limited(_)) {
                     self.stage = Stage::Limited;
+                    #[cfg(windows)]
+                    if grant.single.is_none() && matches!(error, Error::Limited(_)) {
+                        notifications::service(Notice::Limited, grant.epoch);
+                    }
                     self.limits
                         .retain(|(site, until)| site != &grant.origin && *until > now);
                     self.limits.push_front((grant.origin.clone(), retry_at));

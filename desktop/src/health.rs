@@ -65,6 +65,7 @@ impl Desktop {
                 self.keys[Back as usize].focus(w, cx);
                 self.check_local(w, cx);
             }
+            HealthPrivacy if self.page == Page::Notices => return self.act(Privacy, w, cx),
             _ if self.page != Page::Health => return,
             HealthPrivacy => return self.act(Privacy, w, cx),
             HealthSettings => return self.act(RecoverSettings, w, cx),
@@ -138,9 +139,14 @@ impl Desktop {
                     // revision. Never invalidate a live grant on a stale read.
                     if result.source.matches(&s.profile)
                         && matches!(result.file, FileStatus::Changed | FileStatus::Unreadable)
-                        && s.host.borrow().snapshot().active
                     {
-                        s.host.borrow_mut().pause();
+                        #[cfg(windows)]
+                        if s.prefs.notifications.allowed() {
+                            resident::notifications::hold();
+                        }
+                        if s.host.borrow().snapshot().active {
+                            s.host.borrow_mut().pause();
+                        }
                     }
                     s.health.local = Some(result);
                 }

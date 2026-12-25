@@ -197,7 +197,22 @@ impl Desktop {
         };
         let panel = section.child(bold(title, 15., p.text));
         #[cfg(windows)]
-        let panel = self.startup_panel(panel, cx);
+        let panel = self.startup_panel(panel, cx).when(self.persist, |e| {
+            e.child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(dp(6.))
+                    .justify_between()
+                    .child(text("系统推送通知", 14., p.text))
+                    .child(
+                        self.button(ManageNotices, "管理系统通知和勿扰模式", false, cx)
+                            .child(self.notice_status())
+                            .child(Icon::Next.draw(p.quiet, 15.))
+                            .a11y_disabled(false),
+                    ),
+            )
+        });
         panel
             .child(text("关闭窗口时", 14., p.text))
             .when(!self.storage_unavailable(), |e| e.child(choices))

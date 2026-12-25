@@ -40,6 +40,8 @@ struct Values {
     layout: super::Layout,
     #[serde(default, skip_serializing_if = "super::Reopen::is_off")]
     reopen: super::Reopen,
+    #[serde(default, skip_serializing_if = "super::Notifications::is_default")]
+    notifications: super::Notifications,
     #[serde(default, skip_serializing_if = "super::ScreenshotTiming::is_default")]
     screenshot: super::ScreenshotTiming,
     interval: u32,
@@ -54,6 +56,7 @@ impl Values {
             scale: prefs.scale,
             layout: prefs.layout,
             reopen: prefs.reopen,
+            notifications: prefs.notifications,
             close: prefs.close,
             screenshot: prefs.screenshot,
             interval,
@@ -75,6 +78,7 @@ impl Values {
         prefs.scale = self.scale;
         prefs.layout = self.layout;
         prefs.reopen = self.reopen;
+        prefs.notifications = self.notifications;
         prefs.close = self.close;
         prefs.screenshot = self.screenshot;
         Ok(prefs)
@@ -147,6 +151,8 @@ pub struct Revisions(Arc<Resident>);
 struct Resident {
     seen_settings: AtomicBool,
     missed_page: AtomicBool,
+    #[cfg(any(windows, test))]
+    notices_muted: AtomicBool,
     expected: Mutex<Option<[u8; 32]>>,
     // Never put a failed draft, even its program names, into resident state.
     // Serialize explicit rule edits independently of background grant reads.
@@ -328,6 +334,39 @@ impl Profile {
             .is_ok()
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn notices_muted(&self) -> bool {
+        self.revisions.0.notices_muted.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn save_notifications(
+        &mut self,
+        notifications: super::Notifications,
+        valid: impl Fn() -> bool,
+    ) -> bool {
+        let next = Preferences {
+            notifications,
+            ..self.prefs
+        };
+        let saved = Values::new(next, self.interval, self.rules.clone())
+            .and_then(|active| self.commit(active, self.undo.clone(), || true, valid))
+            .is_ok();
+        // Keep failed opt-outs silent until the user successfully saves a
+        // notification choice. Reopening a tray window must not undo this.
+        self.revisions
+            .0
+            .notices_muted
+            .store(!saved, Ordering::Release);
+        saved
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn notifications_allowed() -> Option<bool> {
+        let profile = Self::open(directory()?).ok()?;
+        Some(profile.prefs.notifications.allowed())
+    }
+
     pub fn rules_pending(&self) -> bool {
         let resident = &self.revisions.0;
         resident.expected.is_poisoned() || resident.rules_pending.try_lock().map_or(true, |v| *v)
@@ -376,13 +415,22 @@ impl Profile {
         Ok(())
     }
 
-    pub fn import(&mut self, preview: &Preview, valid: impl Fn() -> bool) -> Result<()> {
+    pub fn import(
+        &mut self,
+        preview: &Preview,
+        approve_notifications: bool,
+        valid: impl Fn() -> bool,
+    ) -> Result<()> {
         if self.imported || self.undo.is_some() {
             return Err("已经导入过旧配置。");
         }
         let prior = Values::new(self.prefs, self.interval, self.rules.clone())?;
+        let mut prefs = preview.portable.apply(self.prefs);
+        prefs.notifications = prefs
+            .notifications
+            .reviewed(self.prefs.notifications, approve_notifications);
         let next = Values::new(
-            preview.portable.apply(self.prefs),
+            prefs,
             preview.interval.unwrap_or(self.interval),
             preview.merged_rules(&self.rules)?,
         )?;
@@ -402,8 +450,11 @@ impl Profile {
         Some((prior.validate().ok()?, prior.interval, prior.rules.len()))
     }
 
-    pub fn undo(&mut self, valid: impl Fn() -> bool) -> Result<()> {
-        let prior = self.undo.clone().ok_or("没有可恢复的导入前设置。")?;
+    pub fn undo(&mut self, approve_notifications: bool, valid: impl Fn() -> bool) -> Result<()> {
+        let mut prior = self.undo.clone().ok_or("没有可恢复的导入前设置。")?;
+        prior.notifications = prior
+            .notifications
+            .reviewed(self.prefs.notifications, approve_notifications);
         self.commit(prior, None, || true, valid)
     }
 

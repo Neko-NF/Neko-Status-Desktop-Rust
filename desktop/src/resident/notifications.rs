@@ -1,0 +1,252 @@
+//! A single, short-lived in-memory feed. Shell payloads are drawn exclusively
+//! from this vocabulary. No percentage, user, site, process or reply is retained.
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+#[cfg(windows)]
+mod shell;
+#[cfg(windows)]
+pub use shell::{
+    Click, Shell, changed, clicked, configure, forget, hold, observe, recent, service, shutdown,
+};
+
+const COOLDOWN: Duration = Duration::from_secs(180);
+const KEEP: Duration = Duration::from_secs(900);
+const FRESH: Duration = Duration::from_secs(10);
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Notice {
+    Cpu,
+    Memory,
+    Both,
+    Started,
+    Paused,
+    Expired,
+    Denied,
+    Limited,
+    Interrupted,
+}
+
+impl Notice {
+    pub fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Cpu => ("CPU 警告", "CPU 使用率超过 90%。"),
+            Self::Memory => ("内存警告", "内存使用率超过 85%。"),
+            Self::Both => ("系统负载较高", "CPU 使用率超过 90%，内存使用率超过 85%。"),
+            Self::Started => ("服务状态变更", "上报服务已启动。"),
+            Self::Paused => ("服务状态变更", "上报已暂停。"),
+            Self::Expired => ("授权已到期", "上报已停止。如需继续，请重新授权。"),
+            Self::Denied => ("设备绑定异常", "上报已停止，请核对设备配对。"),
+            Self::Limited => ("请求限流", "已放慢上报，将自动重试。"),
+            Self::Interrupted => ("上报已暂停", "请在「上报与隐私」中查看原因。"),
+        }
+    }
+
+    fn resource(self) -> bool {
+        matches!(self, Self::Cpu | Self::Memory | Self::Both)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Delivery {
+    Pending,
+    Local,
+    Unavailable,
+    Quiet,
+    Unknown,
+    Failed,
+    Submitted,
+}
+
+impl Delivery {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "准备通知",
+            Self::Local => "仅应用内",
+            Self::Unavailable => "托盘不可用",
+            Self::Quiet => "系统暂不接收通知",
+            Self::Unknown => "无法确认通知状态",
+            Self::Failed => "系统通知提交失败",
+            Self::Submitted => "已提交给 Windows",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Entry {
+    pub at: Instant,
+    pub notice: Notice,
+    pub delivery: Delivery,
+}
+
+#[derive(Clone, Copy)]
+struct Request {
+    at: Instant,
+    notice: Notice,
+    epoch: u64,
+    version: u64,
+}
+
+struct Feed {
+    allowed: bool,
+    changed: bool,
+    version: u64,
+    cpu: Option<Instant>,
+    memory: Option<Instant>,
+    services: Vec<(Notice, Instant)>,
+    pending: Option<Request>,
+    items: VecDeque<Entry>,
+}
+
+impl Feed {
+    const fn new() -> Self {
+        Self {
+            allowed: false,
+            changed: false,
+            version: 0,
+            cpu: None,
+            memory: None,
+            services: Vec::new(),
+            pending: None,
+            items: VecDeque::new(),
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        if let Some(req) = self.pending.take() {
+            self.result(req, Delivery::Local);
+        }
+    }
+
+    fn configure(&mut self, enabled: bool, quiet: bool) -> bool {
+        self.changed = false;
+        let allowed = enabled && !quiet;
+        if self.allowed == allowed {
+            return false;
+        }
+        self.invalidate();
+        self.allowed = allowed;
+        true
+    }
+
+    fn hold(&mut self) {
+        self.invalidate();
+        self.allowed = false;
+        self.changed = true;
+    }
+
+    fn forget(&mut self) {
+        self.invalidate();
+        self.items.retain(|entry| entry.notice.resource());
+        self.services.clear();
+    }
+
+    fn recent(&self, now: Instant) -> Vec<Entry> {
+        self.items
+            .iter()
+            .take_while(|item| now.saturating_duration_since(item.at) < KEEP)
+            .copied()
+            .collect()
+    }
+
+    fn observe(&mut self, now: Instant, epoch: u64, cpu: Option<f64>, memory: Option<f64>) {
+        self.items
+            .retain(|item| now.saturating_duration_since(item.at) < KEEP);
+        let due = |value: Option<f64>, threshold, last: &mut Option<Instant>| {
+            let high = value.is_some_and(|p| p > threshold && p <= 100.);
+            if high && last.is_none_or(|at| now.saturating_duration_since(at) >= COOLDOWN) {
+                *last = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        let notice = match (
+            due(cpu, 90., &mut self.cpu),
+            due(memory, 85., &mut self.memory),
+        ) {
+            (true, true) => Notice::Both,
+            (true, false) => Notice::Cpu,
+            (false, true) => Notice::Memory,
+            (false, false) => return,
+        };
+        self.post(now, epoch, notice);
+    }
+
+    fn post(&mut self, now: Instant, epoch: u64, notice: Notice) {
+        // A newer transition supersedes an unsent service message. A resource
+        // warning must never replace a pending service failure.
+        let mut repeated = false;
+        if !notice.resource() {
+            self.services
+                .retain(|(_, at)| now.saturating_duration_since(*at) < COOLDOWN);
+            repeated = self.services.iter().any(|(kind, _)| *kind == notice);
+            if repeated
+                && self
+                    .items
+                    .iter()
+                    .find(|item| !item.notice.resource())
+                    .is_some_and(|item| item.notice == notice)
+            {
+                return;
+            }
+            self.invalidate();
+            if !repeated {
+                self.services.push((notice, now));
+            }
+        }
+        let queue = self.allowed && !repeated && self.pending.is_none();
+        self.items.truncate(5);
+        self.items.push_front(Entry {
+            at: now,
+            notice,
+            delivery: if queue {
+                Delivery::Pending
+            } else {
+                Delivery::Local
+            },
+        });
+        if queue {
+            self.pending = Some(Request {
+                at: now,
+                notice,
+                epoch,
+                version: self.version,
+            });
+        }
+    }
+
+    fn current(&self, req: Request, now: Instant, epoch: u64, max: Duration) -> bool {
+        self.allowed
+            && self.version == req.version
+            && epoch == req.epoch
+            && now.saturating_duration_since(req.at) < max
+    }
+
+    fn take(&mut self, now: Instant, epoch: u64) -> Option<Request> {
+        let req = self.pending.take()?;
+        if self.current(req, now, epoch, FRESH) {
+            Some(req)
+        } else {
+            self.result(req, Delivery::Local);
+            None
+        }
+    }
+
+    fn result(&mut self, req: Request, delivery: Delivery) {
+        if let Some(item) = self
+            .items
+            .iter_mut()
+            .find(|item| item.at == req.at && item.notice == req.notice)
+        {
+            item.delivery = delivery;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "notifications/tests.rs"]
+mod tests;

@@ -46,6 +46,7 @@ impl Desktop {
                     close: self.prefs.close,
                     layout: self.prefs.layout,
                     reopen: self.prefs.reopen,
+                    notifications: self.prefs.notifications,
                     screenshot: self.prefs.screenshot,
                     ..Preferences::default()
                 };
@@ -139,7 +140,7 @@ impl Desktop {
             modes = modes.child(option(id, label, prefs.mode == mode));
         }
         if self.transfer.busy() {
-            return body.child(self.import_review(section(), cx));
+            return body.child(self.import_review(section(), w, cx));
         }
         let choices = responsive("主题模式").child(modes);
         let divider = || div().h(px(1.)).bg(rgb(p.line)).w_full().flex_none();

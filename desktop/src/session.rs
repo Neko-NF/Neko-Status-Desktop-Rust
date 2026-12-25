@@ -54,6 +54,35 @@ fn raise(handle: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
     true
 }
 
+fn show_notice(view: &View, click: notifications::Click, cx: &mut AsyncApp) {
+    let (window, weak) = view;
+    if click.valid()
+        && let Some(v) = weak.upgrade()
+    {
+        let _ = window.update(cx, |_, w, cx| {
+            v.update(cx, |s, cx| {
+                // A shell callback may raise the app, never confirm a pending
+                // action or discard an open form on a user's behalf.
+                if click.valid()
+                    && matches!(
+                        s.page,
+                        super::Page::Overview | super::Page::System | super::Page::Privacy
+                    )
+                    && !s.ask_close
+                    && !s.automatic.busy()
+                    && !s.picture.open()
+                    && !s.connect.busy()
+                    && !s.connect.testing()
+                    && !s.transfer.busy()
+                    && !s.host.borrow().account.busy()
+                {
+                    s.act(super::Intent::Notices, w, cx);
+                }
+            })
+        });
+    }
+}
+
 pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
     gpui_kit::init(cx);
     let mut guard = Some(guard);
@@ -83,6 +112,11 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
             }) {
                 view = None;
             }
+            let notice = match &event {
+                Event::Notice(click) if click.valid() => Some(*click),
+                Event::Notice(_) => continue,
+                _ => None,
+            };
             match event {
                 Event::Exit => {
                     host.borrow_mut().pause();
@@ -104,11 +138,14 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     }
                     continue;
                 }
-                Event::Open => {
+                Event::Open | Event::Notice(_) => {
                     start_hidden = false;
-                    if let Some((window, _)) = &view
-                        && raise(*window, cx)
+                    if let Some(current) = &view
+                        && raise(current.0, cx)
                     {
+                        if let Some(click) = notice {
+                            show_notice(current, click, cx);
+                        }
                         continue;
                     }
                 }
@@ -169,7 +206,13 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
             }
             let open = cx.update(|cx| open_desktop(cx, demo, host.clone(), history.clone(), tray));
             match open.await {
-                Ok((handle, entity)) => view = Some((handle, entity.downgrade())),
+                Ok((handle, entity)) => {
+                    let current = (handle, entity.downgrade());
+                    if let Some(click) = notice {
+                        show_notice(&current, click, cx);
+                    }
+                    view = Some(current);
+                }
                 Err(_) => {
                     host.borrow_mut().pause();
                     cx.update(startup_failure);

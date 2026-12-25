@@ -3,6 +3,7 @@ use super::*;
 use windows_sys::Win32::UI::Shell::*;
 
 pub const NOTIFY: u32 = WM_APP + 40;
+pub const ICON_ID: u32 = 1;
 const OPEN: usize = 10;
 const EXIT: usize = 11;
 const PAUSE: usize = 12;
@@ -29,7 +30,7 @@ impl Tray {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as _,
             hWnd: host,
-            uID: 1,
+            uID: ICON_ID,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: NOTIFY,
             hIcon: icon,
