@@ -1,7 +1,10 @@
 use super::{API, Failure, Outcome, confirm_empty, latest};
 use reqwest::{
     Client, Response, StatusCode,
-    header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, HeaderMap, RETRY_AFTER},
+    header::{
+        ACCEPT, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE, HeaderMap, LOCATION,
+        RETRY_AFTER,
+    },
 };
 use std::{
     pin::pin,
@@ -12,13 +15,13 @@ use tokio::{runtime::Builder, time::timeout};
 
 const BUDGET: Duration = Duration::from_secs(10);
 const MAX_JSON: usize = 512 * 1024;
-static LIMIT: Limit = Limit(Mutex::new(None));
+pub(super) static LIMIT: Limit = Limit(Mutex::new(None));
 
 #[derive(Default)]
-struct Limit(Mutex<Option<Instant>>);
+pub(super) struct Limit(Mutex<Option<Instant>>);
 
 impl Limit {
-    fn remaining(&self) -> u64 {
+    pub(super) fn remaining(&self) -> u64 {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -74,14 +77,15 @@ pub fn remaining() -> u64 {
     LIMIT.remaining()
 }
 
-enum Service {
+#[derive(Clone, Copy)]
+pub(super) enum Service {
     GitHub,
     #[cfg(test)]
     Fixture(u16),
 }
 
 impl Service {
-    fn base(&self) -> Result<String, Failure> {
+    pub(super) fn base(&self) -> Result<String, Failure> {
         match self {
             Self::GitHub if cfg!(all(windows, not(test))) => Ok(API.into()),
             Self::GitHub => Err(Failure::Unavailable),
@@ -98,7 +102,25 @@ pub fn check(active: impl Fn() -> bool) -> Outcome {
 }
 
 fn run(service: Service, delay: &Limit, active: impl Fn() -> bool) -> Outcome {
-    let base = service.base()?;
+    drive(BUDGET, &active, async {
+        let session = Session::new(service, delay)?;
+        match session.metadata("/latest", &active).await? {
+            Some(bytes) => latest(&bytes),
+            None => confirm_empty(
+                &session
+                    .metadata("?per_page=1", &active)
+                    .await?
+                    .ok_or(Failure::Unavailable)?,
+            ),
+        }
+    })
+}
+
+pub(super) fn drive<T>(
+    budget: Duration,
+    active: &impl Fn() -> bool,
+    work: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
     if !active() {
         return Err(Failure::Cancelled);
     }
@@ -107,56 +129,7 @@ fn run(service: Service, delay: &Limit, active: impl Fn() -> bool) -> Outcome {
         .build()
         .map_err(|_| Failure::Network)?;
     let result = runtime.block_on(async {
-        let query = async {
-            let client = Client::builder()
-                .no_proxy()
-                .https_only(matches!(service, Service::GitHub))
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(BUDGET)
-                .user_agent("Neko-Status-Desktop-Rust")
-                .build()
-                .map_err(|_| Failure::Network)?;
-            let get = |suffix: &'static str| {
-                let url = format!("{base}{suffix}");
-                let client = &client;
-                let active = &active;
-                async move {
-                    if !active() {
-                        return Err(Failure::Cancelled);
-                    }
-                    if delay.remaining() > 0 {
-                        return Err(Failure::Limited);
-                    }
-                    let response = client
-                        .get(&url)
-                        .header(ACCEPT, "application/vnd.github+json")
-                        .header("X-GitHub-Api-Version", "2026-03-10")
-                        .header(CACHE_CONTROL, "no-cache")
-                        .send()
-                        .await
-                        .map_err(network)?;
-                    if response.url().as_str() != url {
-                        return Err(Failure::Invalid);
-                    }
-                    delay.record(response.status(), response.headers());
-                    match response.status() {
-                        StatusCode::OK => read_json(response).await.map(Some),
-                        StatusCode::NOT_FOUND => Ok(None),
-                        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
-                            Err(Failure::Limited)
-                        }
-                        _ => Err(Failure::Unavailable),
-                    }
-                }
-            };
-            match get("/latest").await? {
-                Some(bytes) => latest(&bytes),
-                None => confirm_empty(&get("?per_page=1").await?.ok_or(Failure::Unavailable)?),
-            }
-        };
-        let mut pending = pin!(timeout(BUDGET, query));
+        let mut pending = pin!(timeout(budget, work));
         loop {
             if !active() {
                 return Err(Failure::Cancelled);
@@ -174,7 +147,155 @@ fn run(service: Service, delay: &Limit, active: impl Fn() -> bool) -> Outcome {
     }
 }
 
-fn network(error: reqwest::Error) -> Failure {
+pub(super) struct Session<'a> {
+    client: Client,
+    base: String,
+    delay: &'a Limit,
+    #[cfg(test)]
+    service: Service,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(service: Service, delay: &'a Limit) -> Result<Self, Failure> {
+        let base = service.base()?;
+        let client = Client::builder()
+            .no_proxy()
+            .https_only(matches!(service, Service::GitHub))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(15))
+            .user_agent("Neko-Status-Desktop-Rust")
+            .build()
+            .map_err(|_| Failure::Network)?;
+        Ok(Self {
+            client,
+            base,
+            delay,
+            #[cfg(test)]
+            service,
+        })
+    }
+
+    async fn request(
+        &self,
+        path: &str,
+        accept: &'static str,
+        active: &impl Fn() -> bool,
+    ) -> Result<Response, Failure> {
+        if !active() {
+            return Err(Failure::Cancelled);
+        }
+        if self.delay.remaining() > 0 {
+            return Err(Failure::Limited);
+        }
+        let url = format!("{}{path}", self.base);
+        let response = self
+            .client
+            .get(&url)
+            .header(ACCEPT, accept)
+            .header("X-GitHub-Api-Version", "2026-03-10")
+            .header(CACHE_CONTROL, "no-cache")
+            .send()
+            .await
+            .map_err(network)?;
+        if response.url().as_str() != url {
+            return Err(Failure::Invalid);
+        }
+        self.delay.record(response.status(), response.headers());
+        match response.status() {
+            StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => Err(Failure::Limited),
+            _ => Ok(response),
+        }
+    }
+
+    pub async fn metadata(
+        &self,
+        path: &'static str,
+        active: &impl Fn() -> bool,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        let response = self
+            .request(path, "application/vnd.github+json", active)
+            .await?;
+        match response.status() {
+            StatusCode::OK => read_json(response).await.map(Some),
+            StatusCode::NOT_FOUND => Ok(None),
+            _ => Err(Failure::Unavailable),
+        }
+    }
+
+    pub async fn asset(
+        &self,
+        id: u64,
+        size: u64,
+        active: &impl Fn() -> bool,
+    ) -> Result<Response, Failure> {
+        let mut response = self
+            .request(&format!("/assets/{id}"), "application/octet-stream", active)
+            .await?;
+        if response.status() == StatusCode::FOUND {
+            let mut targets = response.headers().get_all(LOCATION).iter();
+            let target = targets
+                .next()
+                .and_then(|t| t.to_str().ok())
+                .ok_or(Failure::Invalid)?;
+            if targets.next().is_some() {
+                return Err(Failure::Invalid);
+            }
+            let url = delivery(target)?;
+            #[cfg(test)]
+            let url = match self.service {
+                Service::GitHub => return Err(Failure::Unavailable),
+                // Even a syntactically valid CDN URL never leaves a test process.
+                Service::Fixture(port) => {
+                    reqwest::Url::parse(&format!("http://127.0.0.1:{port}{}", url.path())).unwrap()
+                }
+            };
+            if !active() {
+                return Err(Failure::Cancelled);
+            }
+            // One unauthenticated redirect. No cookies, referrer, or API headers.
+            response = self.client.get(url).send().await.map_err(network)?;
+        }
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::NOT_FOUND => return Err(Failure::Changed),
+            _ => return Err(Failure::Unavailable),
+        }
+        let headers = response.headers();
+        if headers.contains_key(CONTENT_RANGE)
+            || headers.contains_key(CONTENT_ENCODING)
+            || response.content_length().is_some_and(|len| len != size)
+        {
+            return Err(Failure::Integrity);
+        }
+        Ok(response)
+    }
+}
+
+// Only this public repository's GitHub release-asset namespace. Reject
+// user-info, ports, indirect URLs, extra segments, fragments and other hosts.
+fn delivery(raw: &str) -> Result<reqwest::Url, Failure> {
+    const ROOT: &str =
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1511300343/";
+    let (key, query) = raw
+        .strip_prefix(ROOT)
+        .and_then(|s| s.split_once('?'))
+        .ok_or(Failure::Invalid)?;
+    let id = uuid::Uuid::parse_str(key).map_err(|_| Failure::Invalid)?;
+    if id.is_nil()
+        || key != id.hyphenated().to_string()
+        || query.is_empty()
+        || query.len() > 8192
+        || raw.contains('#')
+    {
+        return Err(Failure::Invalid);
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| Failure::Invalid)?;
+    (url.as_str() == raw).then_some(url).ok_or(Failure::Invalid)
+}
+
+pub(super) fn network(error: reqwest::Error) -> Failure {
     if error.is_timeout() {
         Failure::Timeout
     } else {

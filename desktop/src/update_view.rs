@@ -1,26 +1,26 @@
 use super::*;
 use crate::{
     desktop_guard as guard,
-    update::{self, Failure, Outcome, Version},
+    update::{self, Failure, Offer, Outcome, Progress, Version},
 };
 use gpui_kit::component::live_region::LiveRegion;
-use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread,
-};
+use std::{sync::mpsc, thread};
+
+enum Reply {
+    Checked(Outcome),
+    Downloaded(Result<(), Failure>),
+}
 
 struct Request {
-    stop: Arc<AtomicBool>,
+    progress: Arc<Progress>,
+    download: bool,
     epoch: u64,
-    response: mpsc::Receiver<Outcome>,
+    response: mpsc::Receiver<Reply>,
 }
 
 impl Drop for Request {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.progress.cancel();
     }
 }
 
@@ -29,6 +29,9 @@ pub(super) struct Panel {
     pending: Option<Request>,
     result: Option<Outcome>,
     checked: Option<String>,
+    saved: Option<Result<(), Failure>>,
+    received: u64,
+    publishing: bool,
     seconds: u64,
     task: Option<Task<()>>,
 }
@@ -38,63 +41,137 @@ impl Panel {
         self.pending.is_some()
     }
 
-    pub(super) fn cancel(&mut self) {
-        if self.pending.take().is_some() {
-            self.result = Some(Err(Failure::Cancelled));
+    fn offer(&self) -> Option<&Offer> {
+        match &self.result {
+            Some(Ok(Version::Newer(offer))) => Some(offer),
+            _ => None,
         }
     }
 
-    fn start(&mut self, window: guard::Foreground) {
-        if self.checking() || update::remaining() > 0 {
+    pub(super) fn can_download(&self) -> bool {
+        !self.checking()
+            && self.seconds == 0
+            && self.offer().is_some()
+            && !matches!(
+                self.saved,
+                Some(
+                    Ok(())
+                        | Err(Failure::Exists
+                            | Failure::Changed
+                            | Failure::Integrity
+                            | Failure::Invalid)
+                )
+            )
+    }
+
+    fn downloading(&self) -> bool {
+        self.pending.as_ref().is_some_and(|job| job.download)
+    }
+
+    pub(super) fn cancel(&mut self) {
+        if let Some(job) = &self.pending
+            && job.progress.cancel()
+        {
+            self.complete(job.failure(Failure::Cancelled));
+        }
+    }
+
+    fn complete(&mut self, result: Reply) {
+        self.pending = None;
+        self.publishing = false;
+        self.seconds = update::remaining();
+        match result {
+            Reply::Checked(reply) => {
+                self.checked = reply.is_ok().then(checked_at);
+                self.result = Some(reply);
+            }
+            Reply::Downloaded(result) => self.saved = Some(result),
+        }
+    }
+
+    fn start(&mut self, download: bool, window: guard::Foreground) {
+        if self.checking() || update::remaining() > 0 || (download && !self.can_download()) {
             return;
         }
-        self.checked = None;
+        if !download {
+            self.checked = None;
+            self.result = None;
+        }
+        let package = self.offer().cloned();
+        self.saved = None;
+        self.received = 0;
         let epoch = guard::generation();
-        let stop = Arc::new(AtomicBool::new(false));
-        let signal = stop.clone();
+        let progress = Arc::new(Progress::default());
+        let signal = progress.clone();
         let (send, response) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
-            .name("check-update".into())
-            .spawn(move || {
-                let result = if window.valid() {
-                    update::check(|| {
-                        !signal.load(Ordering::Acquire) && epoch == guard::generation()
-                    })
+            .name(
+                if download {
+                    "download-update"
                 } else {
-                    Err(Failure::Session)
+                    "check-update"
+                }
+                .into(),
+            )
+            .spawn(move || {
+                let session = || epoch == guard::generation() && window.valid();
+                let result = if let Some(package) = package {
+                    Reply::Downloaded(update::download(&package, &signal, session))
+                } else if session() {
+                    Reply::Checked(update::check(|| signal.active() && session()))
+                } else {
+                    Reply::Checked(Err(Failure::Session))
                 };
                 let _ = send.send(result);
             });
+        let job = Request {
+            progress,
+            download,
+            epoch,
+            response,
+        };
         if worker.is_ok() {
-            self.pending = Some(Request {
-                stop,
-                epoch,
-                response,
-            });
-            self.result = None;
+            self.pending = Some(job);
         } else {
-            self.result = Some(Err(Failure::Unavailable));
+            self.complete(job.failure(Failure::Unavailable));
         }
     }
 
     fn poll(&mut self) -> bool {
-        if let Some(request) = &self.pending {
-            let result = match request.response.try_recv() {
-                _ if request.epoch != guard::generation() => Err(Failure::Cancelled),
+        if let Some(job) = &self.pending {
+            if job.epoch != guard::generation() && !job.progress.saving() {
+                self.cancel();
+                return true;
+            }
+            let result = match job.response.try_recv() {
                 Ok(reply) => reply,
-                Err(mpsc::TryRecvError::Empty) => return false,
-                Err(mpsc::TryRecvError::Disconnected) => Err(Failure::Unavailable),
+                Err(mpsc::TryRecvError::Empty) => {
+                    let next = job.progress.received();
+                    let saving = job.progress.saving();
+                    let changed = self.received != next || self.publishing != saving;
+                    self.received = next;
+                    self.publishing = saving;
+                    return changed;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => job.failure(Failure::Unavailable),
             };
-            self.pending = None;
-            self.checked = result.is_ok().then(checked_at);
-            self.result = Some(result);
-            self.seconds = update::remaining();
+            self.complete(result);
             return true;
         }
         let next = update::remaining();
         let changed = self.seconds != next;
         self.seconds = next;
         changed
+    }
+}
+
+impl Request {
+    fn failure(&self, reason: Failure) -> Reply {
+        if self.download {
+            Reply::Downloaded(Err(reason))
+        } else {
+            Reply::Checked(Err(reason))
+        }
     }
 }
 
@@ -135,7 +212,9 @@ impl Desktop {
             return;
         }
         match id {
-            CheckUpdate => self.updates.start(guard::Foreground::read(w)),
+            CheckUpdate | DownloadUpdate => self
+                .updates
+                .start(id == DownloadUpdate, guard::Foreground::read(w)),
             StopUpdate => self.updates.cancel(),
             _ => return,
         }
@@ -225,12 +304,15 @@ impl Desktop {
                 .child(text("稳定版 · GitHub", 14., p.quiet)),
         );
         let (id, label) = match (&panel.pending, &panel.result) {
+            (Some(job), _) if job.download => (StopUpdate, "取消下载"),
             (Some(_), _) => (StopUpdate, "取消检查"),
             (_, Some(Err(Failure::Cancelled)) | None) => (CheckUpdate, "检查更新"),
             (_, Some(Err(_))) => (CheckUpdate, "重试"),
             _ => (CheckUpdate, "重新检查"),
         };
-        let controls = if panel.seconds == 0 || panel.checking() {
+        let controls = if panel.publishing {
+            controls.child(text("正在保存…", 14., p.quiet).a11y_disabled(true))
+        } else if panel.seconds == 0 || panel.checking() {
             controls.child(
                 self.button(id, label, false, cx)
                     .child(label)
@@ -253,7 +335,9 @@ impl Desktop {
             None => return body.child(card),
             Some(Ok(Version::NoStable)) => ("暂未发布稳定版。".into(), p.quiet),
             Some(Ok(Version::Current)) => ("已是最新稳定版。".into(), p.success),
-            Some(Ok(Version::Newer(v))) => (format!("发现新版本 {v}，尚未下载。"), p.accent),
+            Some(Ok(Version::Newer(offer))) => {
+                (format!("发现新版本 {}", offer.version()), p.accent)
+            }
             Some(Ok(Version::Earlier(v))) => (format!("当前版本较新，最新稳定版为 {v}。"), p.quiet),
             Some(Err(Failure::Cancelled)) => ("已取消检查。".into(), p.quiet),
             Some(Err(Failure::Session)) => {
@@ -263,25 +347,134 @@ impl Desktop {
             Some(Err(Failure::Timeout)) => ("检查超时，请稍后重试。".into(), p.danger),
             Some(Err(Failure::Limited)) => ("GitHub 暂时限制了检查频率。".into(), p.warning),
             Some(Err(Failure::Invalid)) => ("无法核对稳定版信息，请稍后重试。".into(), p.danger),
-            Some(Err(Failure::Unavailable)) => ("暂时无法获取更新，请稍后重试。".into(), p.danger),
+            Some(Err(
+                Failure::Integrity
+                | Failure::Exists
+                | Failure::Changed
+                | Failure::Storage
+                | Failure::Unavailable,
+            )) => ("暂时无法获取更新，请稍后重试。".into(), p.danger),
         };
-        body.child(
-            card.child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap(px(6.))
-                    .child(
-                        LiveRegion::new("update-status", message)
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .text_color(rgb(color)),
-                    )
-                    .when_some(panel.checked.clone(), |e, stamp| {
-                        e.child(text(stamp, 13., p.quiet))
-                    }),
+        let card = card.child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    LiveRegion::new("update-status", message)
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .text_color(rgb(color)),
+                )
+                .when_some(panel.checked.clone(), |e, stamp| {
+                    e.child(text(stamp, 13., p.quiet))
+                }),
+        );
+        match panel.offer() {
+            Some(offer) => body.child(self.offer_view(card, offer, cx)),
+            None => body.child(card),
+        }
+    }
+}
+
+fn size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1_048_576 {
+        format!("{:.1} KB", bytes as f64 / 1024.)
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.)
+    }
+}
+
+impl Desktop {
+    fn offer_view(&self, card: Div, offer: &Offer, cx: &Context<Self>) -> Div {
+        let panel = &self.updates;
+        let p = self.ink;
+        let can_save = panel.can_download();
+        let saving = panel.downloading();
+        let total = offer.size();
+        let status = match panel.saved {
+            None if panel.publishing => ("核对完成，正在保存便携版…", p.accent),
+            None if saving && panel.received >= total => ("正在核对文件与发布记录…", p.accent),
+            None if saving && panel.received == 0 => ("正在获取更新包…", p.accent),
+            None if saving => ("正在下载便携版。切换窗口会取消下载。", p.accent),
+            None => ("下载后自动校验，不会安装或运行。", p.quiet),
+            Some(Ok(())) => (
+                "已保存到「下载」。SHA-256 与发布记录一致，未验证发布者签名。",
+                p.success,
             ),
+            Some(Err(Failure::Cancelled)) => ("已取消下载。", p.quiet),
+            Some(Err(Failure::Exists)) => (
+                "「下载」中已有同名文件，未覆盖。移走后可重新检查。",
+                p.warning,
+            ),
+            Some(Err(Failure::Changed)) => ("发布记录已更改，请重新检查更新。", p.warning),
+            Some(Err(Failure::Limited)) => ("GitHub 暂时限制了下载频率，请稍后重试。", p.warning),
+            Some(Err(Failure::Timeout)) => ("下载超时，请检查网络后重试。", p.danger),
+            Some(Err(Failure::Storage)) => (
+                "无法保存。请确认「下载」位于本机 NTFS 磁盘，空间充足且可以写入。",
+                p.danger,
+            ),
+            Some(Err(Failure::Invalid | Failure::Integrity)) => {
+                ("无法核对更新包，已停止下载。请重新检查更新。", p.danger)
+            }
+            Some(Err(Failure::Network | Failure::Unavailable | Failure::Session)) => {
+                ("未能下载更新，请稍后重试。", p.danger)
+            }
+        };
+        let caption = if saving {
+            format!(
+                "{} / {}  ·  {}%",
+                size(panel.received),
+                size(total),
+                panel.received * 100 / total
+            )
+        } else {
+            format!("便携版 ZIP  ·  {}", size(total))
+        };
+        card.child(
+            col()
+                .w_full()
+                .gap(px(8.))
+                .child(bold(caption, 15., p.text))
+                .child(text(offer.filename().replace('-', "-\u{200b}"), 13., p.quiet).w_full())
+                .when(saving, |view| {
+                    view.child(
+                        div()
+                            .w_full()
+                            .h(px(5.))
+                            .rounded_full()
+                            .bg(rgb(p.line))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(rgb(p.accent))
+                                    .w(relative(panel.received as f32 / total as f32)),
+                            ),
+                    )
+                })
+                .child(
+                    LiveRegion::new("portable-transfer", status.0)
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .text_color(rgb(status.1)),
+                )
+                .when(can_save, |view| {
+                    view.child(
+                        row()
+                            .flex_wrap()
+                            .gap(px(10.))
+                            .child(
+                                self.button(DownloadUpdate, "下载便携版", false, cx)
+                                    .child("下载便携版")
+                                    .a11y_disabled(false),
+                            )
+                            .child(text("保存到 Windows「下载」文件夹，不覆盖已有文件。", 13., p.quiet)),
+                    )
+                }),
         )
     }
 }

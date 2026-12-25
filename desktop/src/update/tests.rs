@@ -1,9 +1,12 @@
 use super::*;
+#[path = "download_tests.rs"]
+mod download_tests;
 use crate::{
     protocol::tests::Fixture,
     update::{BUNDLE, Release, SUMS, Version, WEB},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     io::Write,
     sync::atomic::{AtomicBool, Ordering},
@@ -11,9 +14,19 @@ use std::{
 };
 
 fn metadata(tag: &str) -> Value {
+    let digest = "30".repeat(32);
+    let line = format!("{digest}  {BUNDLE}\n");
     let asset = |id: u64, name: &str| {
+        let (size, sha) = if name == BUNDLE {
+            (52, digest.clone())
+        } else {
+            (
+                line.len(),
+                crate::update::hex(Sha256::digest(line.as_bytes())),
+            )
+        };
         json!({
-            "id":id,"state":"uploaded","name":name,"size":52,
+            "id":id,"state":"uploaded","name":name,"size":size,"digest":format!("sha256:{sha}"),
             "browser_download_url":format!("{WEB}/download/{tag}/{name}")
         })
     };
@@ -30,10 +43,11 @@ fn compare_numbers_and_only_promote_a_release_to_stable() {
     let bytes = metadata("v1.12.3").to_string();
     let release: Release = serde_json::from_str(&bytes).unwrap();
     for current in ["1.9.42", "1.12.3-rc.1", "1.12.3-dev.4", "0.77.2"] {
-        assert_eq!(
-            release.compare(current),
-            Ok(Version::Newer("v1.12.3".into()))
-        );
+        let Ok(Version::Newer(offer)) = release.compare(current) else {
+            panic!("missing offer")
+        };
+        assert_eq!(offer.version(), "v1.12.3");
+        assert_eq!(offer.size(), 52);
     }
     assert_eq!(release.compare("1.12.3"), Ok(Version::Current));
     assert_eq!(
@@ -82,6 +96,11 @@ fn no_authority_from_drafts_previews_duplicates_or_unmatched_assets() {
         ("state", json!("new")),
         ("id", json!(2)),
         ("size", json!(0)),
+        ("size", json!(crate::update::MAX_SIZE + 1)),
+        ("digest", json!("sha256:00")),
+        ("digest", json!(null)),
+        ("digest", json!(format!("sha256:{}", "ff".repeat(32)))),
+        ("digest", json!(format!("SHA256:{}", "30".repeat(32)))),
         ("name", json!("other.zip")),
         (
             "browser_download_url",

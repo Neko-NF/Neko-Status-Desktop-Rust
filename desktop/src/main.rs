@@ -90,6 +90,7 @@ enum Intent {
     SystemInfo,
     UpdateCenter,
     CheckUpdate,
+    DownloadUpdate,
     StopUpdate,
     Minute,
     Five,
@@ -861,7 +862,7 @@ impl Desktop {
                 self.page = Page::Updates;
                 focus = Back;
             }
-            CheckUpdate | StopUpdate => return self.update_action(id, w, cx),
+            CheckUpdate | DownloadUpdate | StopUpdate => return self.update_action(id, w, cx),
             SystemInfo => {
                 if self.page != Page::Overview {
                     return;
@@ -1121,6 +1122,7 @@ impl Desktop {
                 | ServiceHealth
                 | RefreshHealth
                 | CheckUpdate
+                | DownloadUpdate
                 | ConfirmPicture
                 | SaveStartup
                 | RecoverSettings
@@ -1146,7 +1148,7 @@ impl Desktop {
                 | AddSelected
                 | KeepRunning
                 | Pause
-        );
+        ) || (id == CheckUpdate && !self.updates.can_download());
         let primary = primary && !(id == Details && self.host.borrow().snapshot().active);
         let foreground = if primary {
             p.on_accent
@@ -1231,6 +1233,7 @@ impl Desktop {
                         | StopTest
                         | UpdateCenter
                         | CheckUpdate
+                        | DownloadUpdate
                         | StopUpdate
                         | CancelStartup
                         | SaveStartup

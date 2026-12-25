@@ -1,8 +1,11 @@
-//! Stable release metadata only. Never pass a URL, asset, release notes or
-//! implied installation authority from the public response to the desktop.
+//! The update view receives only an offer with a bounded version and file size.
+//! A matched release and checksums identify published bytes, not a signed app.
+mod download;
+mod storage;
 mod transport;
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -15,7 +18,7 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, PartialEq, Eq)]
 pub enum Version {
     NoStable,
-    Newer(String),
+    Newer(Offer),
     Current,
     Earlier(String),
 }
@@ -29,10 +32,46 @@ pub enum Failure {
     Unavailable,
     Limited,
     Invalid,
+    Integrity,
+    Changed,
+    Exists,
+    Storage,
 }
 
 pub type Outcome = Result<Version, Failure>;
+pub use download::{Progress, download};
 pub use transport::{check, remaining};
+
+const MAX_SIZE: u64 = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    tag: String,
+    release: u64,
+    commit: String,
+    bundle: u64,
+    size: u64,
+    sums: u64,
+    digest: String,
+}
+
+impl Offer {
+    pub fn version(&self) -> &str {
+        &self.tag
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn filename(&self) -> String {
+        format!("Neko-Status-Desktop-Rust-{}-x64.zip", self.tag)
+    }
+
+    fn manifest(&self) -> String {
+        format!("{}  {BUNDLE}\n", self.digest)
+    }
+}
 
 #[derive(Deserialize)]
 struct Release<'a> {
@@ -53,6 +92,17 @@ struct Asset<'a> {
     name: &'a str,
     size: u64,
     browser_download_url: &'a str,
+    digest: Option<&'a str>,
+}
+
+fn hex(digest: impl AsRef<[u8]>) -> String {
+    const LOWER: &[u8; 16] = b"0123456789abcdef";
+    let mut value = String::with_capacity(64);
+    for &b in digest.as_ref() {
+        value.push(LOWER[usize::from(b >> 4)] as char);
+        value.push(LOWER[usize::from(b & 15)] as char);
+    }
+    value
 }
 
 fn number(value: &str) -> Option<u64> {
@@ -82,13 +132,45 @@ impl Release<'_> {
             && OffsetDateTime::parse(self.published_at, &Rfc3339).is_ok()
     }
 
-    fn asset(&self, name: &str) -> Option<u64> {
+    fn asset(&self, name: &str) -> Option<&Asset<'_>> {
         let item = self.assets.iter().find(|a| a.name == name)?;
         (item.id > 0
             && item.state == "uploaded"
             && item.size > 0
             && item.browser_download_url == format!("{WEB}/download/{}/{name}", self.tag_name))
-        .then_some(item.id)
+        .then_some(item)
+    }
+
+    fn offer(&self, bundle: &Asset<'_>, sums: &Asset<'_>) -> Result<Offer, Failure> {
+        let digest = bundle
+            .digest
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|d| {
+                d.len() == 64
+                    && d.bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+            .ok_or(Failure::Invalid)?;
+        let offer = Offer {
+            tag: self.tag_name.to_owned(),
+            release: self.id,
+            commit: self.target_commitish.to_owned(),
+            bundle: bundle.id,
+            size: bundle.size,
+            sums: sums.id,
+            digest: digest.to_owned(),
+        };
+        // publish.py writes one ASCII line for the portable ZIP. Both GitHub
+        // asset digests must already agree with that contract before we offer it.
+        let line = offer.manifest();
+        let expected = format!("sha256:{}", hex(Sha256::digest(line.as_bytes())));
+        if bundle.size > MAX_SIZE
+            || sums.size != line.len() as u64
+            || sums.digest != Some(expected.as_str())
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok(offer)
     }
 
     // The candidate has three internal files. The public release has two
@@ -99,12 +181,9 @@ impl Release<'_> {
             .strip_prefix('v')
             .and_then(parts)
             .ok_or(Failure::Invalid)?;
-        if !self.valid()
-            || self.prerelease
-            || self.assets.len() != 2
-            || self.asset(BUNDLE).ok_or(Failure::Invalid)?
-                == self.asset(SUMS).ok_or(Failure::Invalid)?
-        {
+        let bundle = self.asset(BUNDLE).ok_or(Failure::Invalid)?;
+        let sums = self.asset(SUMS).ok_or(Failure::Invalid)?;
+        if !self.valid() || self.prerelease || self.assets.len() != 2 || bundle.id == sums.id {
             return Err(Failure::Invalid);
         }
         let (base, preview) = local
@@ -113,7 +192,7 @@ impl Release<'_> {
         match version.cmp(&parts(base).ok_or(Failure::Invalid)?) {
             Ordering::Less => Ok(Version::Earlier(self.tag_name.to_owned())),
             Ordering::Equal if !preview => Ok(Version::Current),
-            _ => Ok(Version::Newer(self.tag_name.to_owned())),
+            _ => self.offer(bundle, sums).map(Version::Newer),
         }
     }
 }
