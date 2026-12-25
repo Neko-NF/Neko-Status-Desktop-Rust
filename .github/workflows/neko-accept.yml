@@ -1,0 +1,51 @@
+name: Neko evidence check
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Windows push run ID for the current default-branch SHA
+        required: true
+        type: string
+      channel:
+        description: Review scope
+        required: true
+        type: choice
+        options: [preview, stable]
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  checks: read
+jobs:
+  evidence:
+    if: github.repository == 'Neko-NF/Neko-Status-Desktop-Rust' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CANDIDATE_RUN: ${{ inputs.candidate_run }}
+      CHANNEL: ${{ inputs.channel }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify independent evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
+          test ! -e VERDICT.json
+          if [[ ! -f tools/ci/accept.py ]]; then
+            echo "::error::No project evidence adapter yet. See docs/AUTOMATION.md."
+            exit 1
+          fi
+          python3 -I tools/ci/accept.py --sha "$GITHUB_SHA" --run "$CANDIDATE_RUN" --channel "$CHANNEL" --out VERDICT.json
+          test -s VERDICT.json
+          test ! -L VERDICT.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neko-accepted-${{ github.sha }}
+          path: VERDICT.json
+          if-no-files-found: error
+          retention-days: 21
