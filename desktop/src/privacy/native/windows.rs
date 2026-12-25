@@ -1,9 +1,13 @@
-//! Synchronous, single-thread Win32 adapter. Never compiled into a test build.
-use super::{Attempt, Focus, HEIGHT, Source, WIDTH, mosaic::Protected, seal};
+//! The live source is excluded from tests. Only the memory DC, bitmap and
+//! pixel conversion are shared with the synthetic Windows fixture.
+#[cfg(not(test))]
+use super::{Attempt, Focus, Source, mosaic::Protected, seal};
+use super::{HEIGHT, WIDTH};
 use std::ptr::null_mut;
+use windows_sys::Win32::{Foundation::HANDLE, Graphics::Gdi::*};
+#[cfg(not(test))]
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_SUCCESS, GetLastError, HANDLE, HWND, SetLastError},
-    Graphics::Gdi::*,
+    Foundation::{CloseHandle, ERROR_SUCCESS, GetLastError, HWND, SetLastError},
     System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     },
@@ -11,10 +15,13 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
+#[cfg(not(test))]
 pub(super) struct Desktop;
 
+#[cfg(not(test))]
 pub(super) struct Process(HANDLE);
 
+#[cfg(not(test))]
 impl Drop for Process {
     fn drop(&mut self) {
         // SAFETY: owned non-inheritable OpenProcess handle, closed exactly once.
@@ -26,6 +33,7 @@ fn valid(handle: HANDLE) -> bool {
     !handle.is_null() && handle as isize != -1
 }
 
+#[cfg(not(test))]
 impl Source for Desktop {
     type Process = Process;
 
@@ -88,11 +96,13 @@ impl Source for Desktop {
     }
 
     fn image(&self, check: impl Fn() -> Attempt<()>) -> Attempt<Option<Protected>> {
-        let Some(target) = Thumbnail::new() else {
+        // SAFETY: the guard returns this display DC on the calling thread.
+        let primary = Primary(unsafe { GetDC(null_mut()) });
+        let Some(target) = Thumbnail::new(primary.0) else {
             return Ok(None);
         };
         check()?;
-        let copied = target.copy_primary();
+        let copied = primary.copy_to(&target);
         check()?;
         if !copied {
             return Ok(None);
@@ -106,32 +116,57 @@ impl Source for Desktop {
 const W: i32 = WIDTH as i32;
 const H: i32 = HEIGHT as i32;
 
-// Keep all four handles on this thread, including partial construction failures.
+#[cfg(not(test))]
+struct Primary(HDC);
+
+#[cfg(not(test))]
+impl Drop for Primary {
+    fn drop(&mut self) {
+        if valid(self.0) {
+            // SAFETY: paired with GetDC(NULL) on this thread.
+            unsafe { ReleaseDC(null_mut(), self.0) };
+        }
+    }
+}
+
+#[cfg(not(test))]
+impl Primary {
+    fn copy_to(&self, target: &Thumbnail) -> bool {
+        // SAFETY: the primary display starts at (0,0), even on a virtual
+        // desktop with monitors at negative coordinates. Both DCs are live.
+        unsafe {
+            let w = GetSystemMetrics(SM_CXSCREEN);
+            let h = GetSystemMetrics(SM_CYSCREEN);
+            target.copy_from(self.0, w, h)
+                && GetSystemMetrics(SM_CXSCREEN) == w
+                && GetSystemMetrics(SM_CYSCREEN) == h
+        }
+    }
+}
+
 #[derive(Default)]
 struct Thumbnail {
-    desk: HDC,
     dc: HDC,
     bitmap: HBITMAP,
     original: HGDIOBJ,
 }
 
 impl Thumbnail {
-    fn new() -> Option<Self> {
-        // SAFETY: each successfully acquired handle is owned by the guard
-        // before the next fallible step. Only the small bitmap is allocated.
+    fn new(source: HDC) -> Option<Self> {
+        if !valid(source) {
+            return None;
+        }
+        // SAFETY: borrow a live source DC. Each acquired handle is owned by
+        // the guard before the next fallible step. Only a small bitmap is allocated.
         unsafe {
             let mut t = Self {
-                desk: GetDC(null_mut()),
+                dc: CreateCompatibleDC(source),
                 ..Self::default()
             };
-            if !valid(t.desk) {
-                return None;
-            }
-            t.dc = CreateCompatibleDC(t.desk);
             if !valid(t.dc) {
                 return None;
             }
-            t.bitmap = CreateCompatibleBitmap(t.desk, W, H);
+            t.bitmap = CreateCompatibleBitmap(source, W, H);
             if !valid(t.bitmap) {
                 return None;
             }
@@ -146,18 +181,12 @@ impl Thumbnail {
         }
     }
 
-    fn copy_primary(&self) -> bool {
-        // SAFETY: the primary display starts at (0,0), even on a virtual
-        // desktop with monitors at negative coordinates. Both DCs are live.
-        unsafe {
-            let w = GetSystemMetrics(SM_CXSCREEN);
-            let h = GetSystemMetrics(SM_CYSCREEN);
-            w >= W
-                && h >= H
-                && StretchBlt(self.dc, 0, 0, W, H, self.desk, 0, 0, w, h, SRCCOPY) != 0
-                && GetSystemMetrics(SM_CXSCREEN) == w
-                && GetSystemMetrics(SM_CYSCREEN) == h
-        }
+    fn copy_from(&self, source: HDC, width: i32, height: i32) -> bool {
+        // SAFETY: both DCs are live on this thread. The destination bitmap
+        // has exactly W by H pixels, regardless of the source dimensions.
+        width >= W
+            && height >= H
+            && unsafe { StretchBlt(self.dc, 0, 0, W, H, source, 0, 0, width, height, SRCCOPY) != 0 }
     }
 
     fn read(mut self) -> Option<Zeroizing<Vec<u8>>> {
@@ -198,7 +227,7 @@ impl Thumbnail {
 impl Drop for Thumbnail {
     fn drop(&mut self) {
         // SAFETY: restore the original selection before deleting the memory
-        // DC, then the owned bitmap. Return the borrowed screen DC once.
+        // DC, then the owned bitmap.
         unsafe {
             if valid(self.original) {
                 SelectObject(self.dc, self.original);
@@ -209,9 +238,10 @@ impl Drop for Thumbnail {
             if valid(self.bitmap) {
                 DeleteObject(self.bitmap);
             }
-            if valid(self.desk) {
-                ReleaseDC(null_mut(), self.desk);
-            }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod tests;

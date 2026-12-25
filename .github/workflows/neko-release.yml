@@ -28,6 +28,7 @@ env:
   CANDIDATE_RUN: ${{ inputs.candidate_run }}
   ACCEPTANCE_RUN: ${{ inputs.acceptance_run }}
   CHANNEL: ${{ inputs.channel }}
+  NEKO_REVIEW_APP_ID: ${{ vars.NEKO_REVIEW_APP_ID }}
   RELEASE_MODE: ${{ vars.NEKO_RELEASE }}
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 jobs:

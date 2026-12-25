@@ -32,6 +32,7 @@ jobs:
       - name: Verify independent evidence
         env:
           GH_TOKEN: ${{ github.token }}
+          NEKO_REVIEW_APP_ID: ${{ vars.NEKO_REVIEW_APP_ID }}
         run: |
           set -euo pipefail
           [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]

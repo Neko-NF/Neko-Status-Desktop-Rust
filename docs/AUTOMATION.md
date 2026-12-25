@@ -20,7 +20,7 @@
 
 `.github/workflows/neko-windows.yml` 在 push、pull_request 与手动调度时检查。没有根 Cargo.toml 的初始交接只做清单检查。建立 Rust 工程后，根目录必须有 Cargo.toml 和 Cargo.lock。发布目标为 x86_64-pc-windows-msvc。工具链和脚本需与实际项目同步。按锁定依赖运行格式、Clippy、行为检查和 release 构建。若普通 PR 与工作分支推送重复构建，主代理可按实际分支收窄 push 范围，但保留默认分支的 push 构建。`neko-preview-<SHA>` 仅含预览 EXE，可能尚缺运行资源。
 
-尽早实现 `tools/ci/package.ps1`，带两个字符串参数 `-BinDir` 和 `-OutDir`。输入是已构建的 Windows 文件夹，输出只能来自列明的产品文件和必要资源。不得扫描、复制用户设置或把开发凭据打包。签名若可用，应在受控阶段完成并对最终字节重新核验，不将签名密钥给模型。默认分支 push 成功后将以下三个文件作为 `neko-candidate-<完整 SHA>` 上传。
+`tools/ci/package.ps1` 仅用于离线 Win32 原型，工件名为 `neko-offline-dev-<SHA>`。GPUI 的 `tools/ci/candidate.ps1` 直接读取 Cargo release 输出、锁文件和资源白名单，写入新目录并逐项解压核验。单独的 `neko-desktop-rehearsal-<SHA>` 仅用于内部验证。开发版、调试包、评估包均没有候选资格。只有非 dev 版本从默认分支 push 的 Neko Windows CI 调用干净构建，核对待交付文本、三十张视图、托盘、十轮开关后才可生成候选。输入是已构建的 Windows 文件夹，输出只能来自列明的产品文件和必要资源。不得扫描、复制用户设置或把开发凭据打包。签名若可用，应在受控阶段完成并对最终字节重新核验，不将签名密钥给模型。默认分支 push 成功后将以下三个文件作为 `neko-candidate-<完整 SHA>` 上传。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -36,7 +36,23 @@
 
 ### 3. 可信验收适配器
 
-主代理在实际 UI、部署目标和可用审阅工具确定后，实现 `tools/ci/accept.py`。它在只读 Ubuntu 作业执行，参数是 `--sha <完整SHA> --run <候选运行ID> --channel preview或stable --out VERDICT.json`。使用标准库和预装 gh，必要的新依赖必须固定并经审查。没有这个适配器时验收主动失败。
+适配器读取 [GitHub Checks](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) 与 [Actions 工件摘要](https://docs.github.com/en/rest/actions/artifacts#list-workflow-run-artifacts)。它不签发评审。受信边界是由项目维护方指定且自行验证审阅者身份和实测材料的独立 GitHub App，仓库变量 `NEKO_REVIEW_APP_ID` 只含其十进制 ID，不能由调度参数或源码设置。不要把普通 CI、能被 PR 任意驱动的 App 或自行生成的结果设为可信来源。没有配置时保留阻断。
+
+对同一默认分支 SHA 和候选运行，独立来源提交四个完成且成功的 Check Run，名称为 `Neko review / <role>`，每个角色只接受唯一结果。重复、未结束、不同源、过期、失败或被重用的评审都不能通过。创建报告应在候选工件上传后，七日内使用，仍需工件有效。不要提交凭据、桌面内容或实际服务身份。
+
+报告的 `output.summary` 是 UTF-8 JSON 对象，沿用下表的 sha、candidate_run、channel、tag、sha256、decision 和 blocking_findings。另含六张默认概览图文件名到 SHA-256 的映射 view_sha256、同次运行评估工件的 evaluation_digest、role、由受信方核验且各不重复的正整数 reviewer_id、GitHub 返回的完整 artifact_digest，以及 evidence 对象。每个 evidence 键对应下列一项，值包含布尔 passed 和非空文本 conditions、observations、retest，分别说明测试条件、实际观察与修复复验。UI 观察须指向对应合成图。所有角色共用视图和评估工件摘要，适配器验证尺寸和受测 EXE。发布预检及公开草稿之前还会重新读取检查状态、来源、报告摘要与七天时限，无法读取即停止。适配器从检查 ID 生成本仓库审阅链接，拒绝接收报告自带链接作为来源。实际交互、独立性和报告内容仍需受信方核实。
+
+| 角色 | 所有版本 | 正式版另需 |
+| --- | --- | --- |
+| privacy | privacy | service_compatibility |
+| windows | real_windows、keyboard_dpi、rollback | soak |
+| ui | ui_six_views | 无 |
+| distribution | licensing、clean_unzip | stable_scope |
+
+`python3 -I tools/ci/test_accept.py` 使用内存夹具验证混用候选、伪造来源、过期、重复字段、错误版本和归档替换。不会调用远端、生成可发布的结论或运行压缩包里的程序。
+
+
+已接入 `tools/ci/accept.py`。它在只读 Ubuntu 作业执行，参数是 `--sha <完整SHA> --run <候选运行ID> --channel preview或stable --out VERDICT.json`。使用标准库和预装 gh，必要的新依赖必须固定并经审查。缺少可信来源或任一独立报告时验收主动失败。
 
 - 仅接受已验证的默认分支、可信作者或明确允许的独立工作流。查证实际来源与同版对应关系、各项结论、材料是否可读和时效。禁止只读 PR 的自勾选项、任何人可伪造的标签、工作流入参或把信任建立在子代理名称字符串上。拒绝不可信 fork、过期材料和不同版本混用。不要执行任何下载的脚本。
 - 公开发布的内容取自精确的候选工件。复核者资源、声明或界面缺少时退出非零，不能造一份全 true 的 JSON。对验收、打包及发布机制本身的修改同样安排独立复核。

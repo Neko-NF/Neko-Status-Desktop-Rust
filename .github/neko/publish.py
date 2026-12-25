@@ -1,4 +1,5 @@
 """Release only reviewed bytes. No unpacked candidate is ever executed here."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -44,6 +45,48 @@ def run_ok(row, sha, branch, workflow, event):
             "wrong workflow source")
     require(row["path"] == ".github/workflows/" + workflow and row["event"] == event and
             row["status"] == "completed" and row["conclusion"] == "success", "wrong run or status")
+
+
+def reports(sha, issuer):
+    # Refuse ambiguous old/new results rather than selecting a convenient pass.
+    result = api(f"commits/{sha}/check-runs?app_id={issuer}&filter=all&per_page=100")
+    rows = result["check_runs"]
+    require(len(rows) == result["total_count"] <= 100, "incomplete list of reviews")
+    selected = {}
+    for role in CORE:
+        matches = [r for r in rows if r["name"] == f"Neko review / {role}"]
+        require(len(matches) == 1, f"missing or conflicting {role} review")
+        selected[role] = matches[0]
+    return selected
+
+
+def report_digest(rows):
+    # Freeze only review fields, never unstable counters or user display data.
+    summary = {key: [r["id"], r["head_sha"], r["app"]["id"], r["status"], r["conclusion"],
+                     r["started_at"], r["completed_at"], r["output"]["summary"]]
+               for key, r in rows.items()}
+    return hashlib.sha256(json.dumps(summary, sort_keys=True).encode()).hexdigest()
+
+
+def recheck_reviews(record):
+    issuer = os.environ.get("NEKO_REVIEW_APP_ID", "")
+    require(re.fullmatch("[1-9][0-9]{0,18}", issuer) and record["review_app_id"] == int(issuer),
+            "independent review source changed")
+    rows = reports(record["sha"], int(issuer))
+    require(report_digest(rows) == record["report_digest"], "reviews changed since acceptance")
+    now = datetime.now(timezone.utc)
+    run = record["candidate_run"]
+    name = "neko-desktop-evaluation-" + record["sha"]
+    result = api(f"actions/runs/{run}/artifacts?name={name}&per_page=100")
+    require(len(result["artifacts"]) == result["total_count"] == 1, "missing evaluation artifact")
+    item = result["artifacts"][0]
+    require(item["name"] == name and item["expired"] is False and
+            now < datetime.fromisoformat(item["expires_at"]) and
+            str(item["workflow_run"]["id"]) == run and item["workflow_run"]["head_sha"] == record["sha"]
+            and item["digest"] == record["evaluation_digest"], "evaluation changed or expired")
+    for row in rows.values():
+        age = now - datetime.fromisoformat(row["completed_at"])
+        require(timedelta() <= age <= timedelta(days=7), "expired review")
 
 
 def validate(record, sha, build, channel, folder):
@@ -118,7 +161,9 @@ def main():
         proof = folder / "accepted" / "VERDICT.json"
         require(proof.is_file() and not proof.is_symlink() and proof.stat().st_size < 100000, "no verdict")
         c = folder / "candidate"
-        tag, notes = validate(json.loads(proof.read_text("utf-8")), sha, build, channel, c)
+        record = json.loads(proof.read_text("utf-8"))
+        tag, notes = validate(record, sha, build, channel, c)
+        recheck_reviews(record)
         preview = channel == "preview"
         require(not any(r["ref"] == "refs/tags/" + tag for r in api("git/matching-refs/tags/" + tag)),
                 "tag already exists, reconcile manually before resuming")
@@ -146,6 +191,7 @@ def main():
         check_head(branch, sha)
         if any(r["ref"] == "refs/tags/" + tag for r in api("git/matching-refs/tags/" + tag)):
             require(api("commits/" + tag)["sha"] == sha, "conflicting tag before publication")
+        recheck_reviews(record)
         api(path, "PATCH", {"draft": False, "prerelease": preview, "target_commitish": sha,
                              "make_latest": "false" if preview else "true"})
         public = api("releases/tags/" + tag)
