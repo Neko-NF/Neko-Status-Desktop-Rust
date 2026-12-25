@@ -852,7 +852,7 @@ impl Desktop {
                 };
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
-                if id != Notices {
+                if id != Notices && !self.automatic.reading_status() {
                     self.read_automatic(cx);
                 }
                 if self.page == Page::Overview {

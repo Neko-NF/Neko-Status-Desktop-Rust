@@ -19,6 +19,7 @@ pub(super) struct Panel {
 struct Inspection {
     source: SettingsSource,
     file: FileStatus,
+    legacy: conflict::Conflict,
     #[cfg(windows)]
     startup: startup::State,
 }
@@ -73,6 +74,7 @@ impl Desktop {
         let work = cx.background_executor().spawn(async move {
             Inspection {
                 file: source.inspect(),
+                legacy: conflict::check(),
                 source,
                 #[cfg(windows)]
                 startup: startup::status(),

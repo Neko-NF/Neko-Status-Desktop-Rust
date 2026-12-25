@@ -50,12 +50,8 @@ impl Results {
     pub fn summary(&self) -> String {
         let mut out = String::from("Neko Status · 服务体检");
         // Activity and scope include the user's privacy choices. Only include
-        // the state of pairing, legacy compatibility and the anonymous test.
-        for row in self
-            .local
-            .iter()
-            .chain([&self.pairing, &self.legacy, &self.probe])
-        {
+        // the state of pairing and the anonymous test alongside generic local checks.
+        for row in self.local.iter().chain([&self.pairing, &self.probe]) {
             out.push_str("\r\n");
             out.push_str(row.name);
             out.push_str(" · ");
@@ -108,12 +104,15 @@ fn pairing(state: State) -> Line {
 }
 
 fn legacy(block: Option<Conflict>) -> Line {
-    let row = |value, tone| Line::new("旧版兼容", value, tone);
+    let row = |value, tone| Line::new("旧版客户端", value, tone);
     match block {
-        Some(Conflict::Running) => row("上次发现旧版运行", Warn),
-        Some(Conflict::Configured) => row("上次发现旧版启动项", Warn),
-        Some(Conflict::Unknown) => row("上次无法确认", Warn),
-        _ => row("暂无结果", Quiet),
+        Some(Conflict::Clear) => row("未发现冲突", Good),
+        Some(Conflict::Running) => row("正在运行", Warn).note("请退出旧版，避免两次上报。"),
+        Some(Conflict::Configured) => {
+            row("设为开机启动", Warn).note("请在旧版中关闭开机自启动，再重新检测。")
+        }
+        Some(Conflict::Unknown) => row("无法确认", Warn).note("请确认旧版已退出，再重新检测。"),
+        None => row("未检测", Quiet),
     }
 }
 
@@ -195,9 +194,9 @@ impl Desktop {
             _ => Line::new("系统托盘", "不可用", Warn).note("请保持窗口打开，或最小化到任务栏。"),
         };
         let session = match (local, registered) {
-            (false, _) => Line::new("会话通知", "未检测", Quiet),
-            (true, true) => Line::new("会话通知", "已登记", Good),
-            _ => Line::new("会话通知", "等待 Windows", Warn)
+            (false, _) => Line::new("锁屏检测", "未检测", Quiet),
+            (true, true) => Line::new("锁屏检测", "可用", Good),
+            _ => Line::new("锁屏检测", "等待 Windows", Warn)
                 .note("会自动重试。恢复后即可测试连接和上报。"),
         };
         let host = self.host.borrow();
@@ -238,7 +237,11 @@ impl Desktop {
             },
             activity,
             scope: scope(&report),
-            legacy: legacy(report.legacy_block),
+            legacy: if self.health.task.is_some() {
+                Line::new("旧版客户端", "检测中…", Quiet)
+            } else {
+                legacy(self.health.local.as_ref().map(|result| result.legacy))
+            },
             probe,
         }
     }
@@ -257,7 +260,12 @@ mod tests {
         assert_eq!(pairing(State::Local).tone, Quiet);
         assert_eq!(pairing(State::Locked).tone, Error);
         assert_eq!(legacy(None).tone, Quiet);
-        assert_eq!(legacy(Some(Conflict::Unknown)).tone, Warn);
+        assert_eq!(legacy(Some(Conflict::Clear)).tone, Good);
+        for state in [Conflict::Running, Conflict::Configured, Conflict::Unknown] {
+            let result = legacy(Some(state));
+            assert_eq!(result.tone, Warn);
+            assert!(result.note.is_some());
+        }
         assert!(
             scope(&sharing::Snapshot::default())
                 .iter()
@@ -305,7 +313,7 @@ mod tests {
             pairing: pairing(State::Local).note(private),
             activity: Line::new("上报状态", private, Error).note(private),
             scope: scope(&report),
-            legacy: legacy(None),
+            legacy: legacy(Some(Conflict::Running)),
             probe: Line::new("服务器连接", "未测试", Quiet).note(private),
         };
         let text = results.summary();
@@ -317,6 +325,8 @@ mod tests {
             "synthetic-key",
             "标题",
             "截图",
+            "旧版客户端",
+            "正在运行",
         ] {
             assert!(!text.contains(hidden));
         }

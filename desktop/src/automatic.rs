@@ -70,6 +70,9 @@ impl Panel {
             Phase::Countdown(_) => 3,
         }
     }
+    pub(super) fn reading_status(&self) -> bool {
+        matches!(self.stored, Stored::Reading(_))
+    }
     pub fn configured(&self) -> bool {
         !matches!(self.stored, Stored::Off)
     }

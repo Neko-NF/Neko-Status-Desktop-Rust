@@ -170,13 +170,6 @@ impl Desktop {
                     e.child(bold(format!("当前 {} 秒", self.interval), 14., p.accent))
                 }),
         );
-        let panel = panel.when(self.automatic.configured(), |e| {
-            e.child(text(
-                "若已开启「启动后上报」，更改间隔时会先关闭。可在「隐私」中重新开启。",
-                13.,
-                p.warning,
-            ))
-        });
         if self.storage_unavailable() {
             return panel.child(text("无法读取间隔，暂不能更改。", 13., p.warning));
         }
@@ -190,6 +183,15 @@ impl Desktop {
                 p.quiet,
             ));
         }
+        // Keep the same line before the controls while the vault read finishes.
+        let (hint, color) = if demo {
+            ("演示期间不会上报。", p.quiet)
+        } else if self.automatic.configured() {
+            ("若已开启启动上报，改间隔会先关闭。", p.warning)
+        } else {
+            ("可设 5–3600 秒，下次上报时生效。", p.quiet)
+        };
+        let panel = panel.child(text(hint, 13., color));
         let mut times = row().flex_wrap().gap(dp(3.));
         for (action, seconds, label) in PERIODS {
             times = times.child(
@@ -219,19 +221,9 @@ impl Desktop {
         panel
             .child(times)
             .child(custom)
-            .child(text(
-                self.period_error.unwrap_or(if demo {
-                    "演示期间不会上报。"
-                } else {
-                    "可设 5–3600 秒，下次开始上报时生效。"
-                }),
-                13.,
-                if self.period_error.is_some() {
-                    p.danger
-                } else {
-                    p.quiet
-                },
-            ))
+            .when_some(self.period_error, |e, error| {
+                e.child(text(error, 13., p.danger))
+            })
             .when(self.interval >= 300, |e| {
                 e.child(text(
                     "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
