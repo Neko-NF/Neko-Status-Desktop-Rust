@@ -1410,7 +1410,7 @@ impl Render for Desktop {
                             .when(self.page != Page::Overview, |e| {
                                 e.p(px(if small {
                                     14.
-                                } else if matches!(self.page, Page::Privacy | Page::Settings | Page::Account | Page::System) {
+                                } else if matches!(self.page, Page::Privacy | Page::Settings | Page::Account) {
                                     24.
                                 } else {
                                     36.

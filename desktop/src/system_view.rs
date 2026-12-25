@@ -115,6 +115,22 @@ fn reader() -> impl FnMut() -> Option<Snapshot> {
     || None
 }
 
+// A slow driver must not keep the previous speed on screen. Dropping
+// the task does not interrupt a native call. ACCESS prevents a second
+// enumeration until the first one has released its table.
+async fn within<T>(read: impl Future<Output = T>, timer: impl Future<Output = ()>) -> Option<T> {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+    let mut read = pin!(read);
+    let mut timer = pin!(timer);
+    poll_fn(|cx| {
+        if timer.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        read.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
 impl Desktop {
     pub(super) fn sync_system(&mut self, w: &Window, visible: bool, cx: &mut Context<Self>) {
         let panel = &mut self.device_info;
@@ -146,17 +162,23 @@ impl Desktop {
                     source = reader();
                 }
                 previous = (start, epoch);
-                let (returned, mut result) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let result = source();
-                        (source, result)
-                    })
-                    .await;
-                if epoch != guard::generation() || start.elapsed() >= STALE {
-                    result = None;
-                }
-                source = if result.is_some() { returned } else { reader() };
+                let read = cx.background_executor().spawn(async move {
+                    let result = source();
+                    (source, result)
+                });
+                let timer = cx.background_executor().timer(STALE - PERIOD);
+                let result = match within(read, timer).await {
+                    Some((returned, Some(value)))
+                        if epoch == guard::generation() && start.elapsed() < STALE - PERIOD =>
+                    {
+                        source = returned;
+                        Some(value)
+                    }
+                    _ => {
+                        source = reader();
+                        None
+                    }
+                };
                 if !weak
                     .update_in(cx, |s, w, cx| {
                         if s.page != Page::System || s.ask_close || !w.is_visible() {
@@ -313,7 +335,7 @@ impl Desktop {
                     ),
             );
         }
-        let height = (tall - if width < 700. { 28. } else { 48. }).max(148.);
+        let height = (tall - if width < 700. { 28. } else { 72. }).max(148.);
         let content = div()
             .flex()
             .w_full()
@@ -439,6 +461,24 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn discard_slow_or_simultaneously_expired_readings() {
+        use std::future::{pending, ready};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert_eq!(
+            runtime.block_on(super::within(ready(9), pending())),
+            Some(9)
+        );
+        assert_eq!(
+            runtime.block_on(super::within(pending::<i32>(), ready(()))),
+            None
+        );
+        assert_eq!(runtime.block_on(super::within(ready(9), ready(()))), None);
     }
 
     #[test]
