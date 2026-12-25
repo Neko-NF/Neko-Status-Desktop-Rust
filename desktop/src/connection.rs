@@ -60,6 +60,7 @@ enum Step {
     Registered(registration::Received),
     Removing(Option<Instant>),
     Consent {
+        startup: bool,
         base: bool,
         optional: privacy::Scope,
         minutes: u32,
@@ -326,7 +327,7 @@ impl Desktop {
         let ready = preview || guard::monitor_ready();
         let mut focus = Back;
         match id {
-            ReviewShare
+            ReviewShare | ReviewStartup
                 if matches!(state, State::Paired { .. })
                     && !self.storage_unavailable()
                     && ready
@@ -334,8 +335,13 @@ impl Desktop {
                     && self.host.borrow().snapshot().start_issue.is_none()
                     && !self.connect.busy() =>
             {
+                let startup = id == ReviewStartup;
+                if startup && !self.can_choose_startup() {
+                    return;
+                }
                 self.connect.epoch = epoch;
                 self.connect.stage = Step::Consent {
+                    startup,
                     base: false,
                     optional: Default::default(),
                     minutes: 30,
@@ -347,6 +353,7 @@ impl Desktop {
             AllowBase | AllowApp | AllowTitle | AllowScreen | Timed15 | Timed30 | Timed60
             | UntilStop => {
                 let Step::Consent {
+                    startup,
                     base,
                     optional,
                     minutes,
@@ -369,6 +376,7 @@ impl Desktop {
                     Timed15 => *minutes = 15,
                     Timed30 => *minutes = 30,
                     Timed60 => *minutes = 60,
+                    UntilStop if *startup => return,
                     _ => *minutes = 0,
                 }
                 *since = Some(Instant::now());
@@ -376,6 +384,7 @@ impl Desktop {
             }
             StartShare => {
                 let Step::Consent {
+                    startup,
                     base: true,
                     optional,
                     minutes,
@@ -387,7 +396,16 @@ impl Desktop {
                 if since.is_some() {
                     return;
                 }
-                if optional.any() && !self.commit_reviewed_rules(w) {
+                if startup && optional.any() && self.interval >= minutes.saturating_mul(60) {
+                    return;
+                }
+                if startup && self.connect.draft_rules() {
+                    self.connect
+                        .fail("请先在隐私规则中保存名单，再设置启动上报。");
+                    cx.notify();
+                    return;
+                }
+                if !startup && optional.any() && !self.commit_reviewed_rules(w) {
                     self.connect
                         .fail("排除名单未保存。未开始上报，请重新核对。");
                     cx.notify();
@@ -407,13 +425,23 @@ impl Desktop {
                     cx.notify();
                     return;
                 }
+                if startup {
+                    return self.check_automatic(optional, minutes, epoch, w, cx);
+                }
                 if self.host.borrow_mut().start(
-                    minutes,
-                    epoch,
-                    window,
+                    crate::sharing::Consent {
+                        minutes,
+                        epoch,
+                        window,
+                        scope: optional,
+                        screen_interval: self
+                            .prefs
+                            .screenshot
+                            .interval()
+                            .filter(|_| optional.screen),
+                        startup: None,
+                    },
                     &self.profile,
-                    optional,
-                    self.prefs.screenshot.interval().filter(|_| optional.screen),
                 ) {
                     self.history_open = false;
                     self.retry_motion = None;
@@ -699,6 +727,9 @@ impl Desktop {
             }
             CancelDevice => self.connect.abandon(),
             _ => return,
+        }
+        if matches!(id, AcceptDevice | RemoveDevice) {
+            self.refresh_automatic();
         }
         self.keys[focus as usize].focus(w, cx);
         cx.notify();

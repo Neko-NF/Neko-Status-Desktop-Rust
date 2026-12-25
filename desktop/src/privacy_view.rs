@@ -44,6 +44,9 @@ impl Desktop {
                 .border_color(rgb(p.line))
                 .rounded(px(14.))
         };
+        if self.automatic.busy() {
+            return self.automatic_view(body, panel(), cx);
+        }
         if self.picture.open() {
             return self.picture_view(body, panel(), w, cx);
         }
@@ -201,7 +204,12 @@ impl Desktop {
         if !self.connect.busy() && !self.rehearse && !self.host.borrow().preview() {
             info = self.picture_entry(info, report.active, cx);
         }
-        let left = col().gap(px(16.)).child(left);
+        let left = col()
+            .gap(px(16.))
+            .child(left)
+            .when(!self.connect.busy() && !self.rehearse, |left| {
+                self.automatic_entry(left, panel(), cx)
+            });
         let mut history = None;
         if !self.connect.busy() && (!report.history.is_empty() || report.can_retry) {
             let demo = self.host.borrow().preview();

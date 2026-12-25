@@ -134,6 +134,18 @@ impl Desktop {
             .is_none()
             .then_some("请输入 5 到 3600 之间的整数。");
         if let Some(seconds) = requested {
+            let _edit = if seconds != self.profile.interval {
+                match self.invalidate_automatic() {
+                    Ok(edit) => edit,
+                    Err(reason) => {
+                        self.period_error = Some(reason);
+                        cx.notify();
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             if self.persist && !self.profile.save(self.prefs, seconds) {
                 self.period_error = Some("上报间隔未保存。请检查文件权限后重试。");
             } else {
@@ -158,6 +170,13 @@ impl Desktop {
                     e.child(bold(format!("当前 {} 秒", self.interval), 14., p.accent))
                 }),
         );
+        let panel = panel.when(self.automatic.configured(), |e| {
+            e.child(text(
+                "更改上报或截图间隔会先关闭启动上报。可在隐私中重新开启。",
+                13.,
+                p.warning,
+            ))
+        });
         if self.storage_unavailable() {
             return panel.child(text("无法读取间隔，暂不能更改。", 13., p.warning));
         }
@@ -411,6 +430,23 @@ impl Desktop {
                 self.transfer.dismiss();
                 let window = guard::Foreground::read(w);
                 let valid = || review.live() && window.valid();
+                let _edit = if matches!(review.source, Source::File(_) | Source::Revert) {
+                    if !valid() {
+                        self.transfer.notice = Some(EXPIRED);
+                        cx.notify();
+                        return;
+                    }
+                    match self.invalidate_automatic() {
+                        Ok(edit) => edit,
+                        Err(reason) => {
+                            self.transfer.notice = Some(reason);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let result = match &review.source {
                     Source::File(file) => self.profile.import(file, valid),
                     Source::Revert => self.profile.undo(valid),
@@ -443,7 +479,7 @@ impl Desktop {
                         match review.source {
                             Source::Sample => "已应用示例，仅影响当前演示窗口。",
                             Source::RevertSample => "已还原示例设置，仅影响当前演示窗口。",
-                            Source::Revert => "已还原导入前设置。配对与授权未改变。",
+                            Source::Revert => "已还原导入前设置。保留配对，未恢复上报授权。",
                             Source::File(_) => "设置已导入。旧文件未改动，上报仍需单独授权。",
                         }
                     }
@@ -471,7 +507,7 @@ impl Desktop {
                 .child(cancel);
         };
         let undo = review.reverting();
-        let mut panel = panel
+        let panel = panel
             .child(
                 row()
                     .gap(px(9.))
@@ -493,11 +529,18 @@ impl Desktop {
                 if undo {
                     "将恢复导入前的外观、关闭方式、上报与截图间隔，移除导入的排除项。手动新增与删除的规则会保留。"
                 } else {
-                    "服务器、账号、上报权限和启动项保持不变。"
+                    "将保留服务器、账号、配对和开机自启动设置。"
                 },
                 14.,
                 p.quiet,
             ));
+        let mut panel = panel.when(self.automatic.configured(), |e| {
+            e.child(text(
+                "确认后会先关闭启动上报。即使导入或还原失败，也需要重新授权。",
+                13.,
+                p.warning,
+            ))
+        });
         let line = |key, value: String| {
             row()
                 .w_full()

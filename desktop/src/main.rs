@@ -2,6 +2,7 @@
 //! GPUI only owns the visible surface. The Windows resident owns live samples.
 mod account;
 mod account_view;
+mod automatic;
 mod background;
 mod chart;
 mod conflict;
@@ -119,6 +120,10 @@ enum Intent {
     SaveRules,
     CloseRules,
     ReviewShare,
+    ReviewStartup,
+    SaveStartup,
+    CancelStartup,
+    ForgetStartup,
     AllowBase,
     AllowApp,
     AllowTitle,
@@ -252,6 +257,7 @@ struct Desktop {
     clicks: ClickGuard,
     user: account_view::Panel,
     picture: picture::Panel,
+    automatic: automatic::Panel,
     scheme: Scheme,
     prefs: Preferences,
     ink: Ink,
@@ -432,10 +438,7 @@ impl Desktop {
         };
         cx.observe_window_visibility(window, |s, v, w, cx| {
             if !v.is_visible() {
-                s.restore_account_focus(w, cx);
-                s.picture_blur(w, cx);
-                s.restore_import_focus(w, cx);
-                s.leave_lab(cx);
+                s.on_blur(w, cx);
             }
         })
         .detach();
@@ -451,10 +454,7 @@ impl Desktop {
             if !w.is_window_active() {
                 s.shortcut_down = false;
                 s.shortcut_release = None;
-                s.restore_account_focus(w, cx);
-                s.picture_blur(w, cx);
-                s.restore_import_focus(w, cx);
-                s.leave_lab(cx);
+                s.on_blur(w, cx);
             } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled) {
                 s.refresh_theme(w, cx, false);
             } else {
@@ -467,10 +467,11 @@ impl Desktop {
             weak.upgrade()
                 .is_none_or(|view| view.update(cx, |s, cx| s.should_close(w, cx)))
         });
-        let app = Self {
+        let mut app = Self {
             clicks: ClickGuard::default(),
             user: Default::default(),
             picture: Default::default(),
+            automatic: Default::default(),
             host,
             connect: Default::default(),
             trial: Default::default(),
@@ -516,6 +517,7 @@ impl Desktop {
             return_focus: Home,
         };
         app.apply(window, cx);
+        app.prepare_automatic(window, cx);
         if app.host.borrow().snapshot().active {
             Self::observe_reports(cx);
         }
@@ -595,7 +597,35 @@ impl Desktop {
             theme.ring = rgb(p.focus).into();
         });
     }
+    fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.host.borrow_mut().cancel_unstarted();
+        if self.page == Page::Privacy && (self.automatic.busy() || self.connect.busy()) {
+            // The focused control disappears below. Retain keyboard navigation
+            // on return, without activating a hidden window.
+            self.keys[Privacy as usize].focus(w, cx);
+        }
+        self.restore_account_focus(w, cx);
+        self.picture_blur(w, cx);
+        self.restore_import_focus(w, cx);
+        self.leave_lab(cx);
+    }
+
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.automatic.busy() && !matches!(id, CancelStartup | SaveStartup | ForgetStartup) {
+            self.cancel_automatic();
+            if matches!(id, Back | Pause) {
+                self.keys[Privacy as usize].focus(w, cx);
+                cx.notify();
+                return;
+            }
+            if !matches!(
+                id,
+                Home | Privacy | Settings | Notices | AccountPage | ToggleTheme
+            ) {
+                cx.notify();
+                return;
+            }
+        }
         if self.picture.open() {
             if !matches!(
                 id,
@@ -649,6 +679,7 @@ impl Desktop {
             return;
         }
         match id {
+            CancelStartup | SaveStartup | ForgetStartup => return self.automatic_action(id, w, cx),
             OpenPicture | CancelPicture | SendPicture | ConfirmPicture | BackToPicture
             | ZoomPicture | PictureLater | PictureKey => return self.picture_action(id, w, cx),
             AccountPage | ResumeAccount => return self.open_account(w, cx),
@@ -693,8 +724,8 @@ impl Desktop {
             | NextRules | AddRule | DropRule | SaveRules | CloseRules => {
                 return self.rule_action(id, w, cx);
             }
-            ReviewShare | AllowBase | AllowApp | AllowTitle | AllowScreen | StartShare
-            | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod
+            ReviewShare | ReviewStartup | AllowBase | AllowApp | AllowTitle | AllowScreen
+            | StartShare | Timed15 | Timed30 | Timed60 | UntilStop | KeyMethod | LoginMethod
             | RegisterMethod | SubmitRegistration | LoginExisting | ChooseName | RetryPair
             | TestServer | Continue | Verify | AcceptDevice | CancelDevice | ForgetDevice
             | RemoveDevice | EditSite => {
@@ -714,6 +745,7 @@ impl Desktop {
                 };
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
+                self.refresh_automatic();
                 if self.page == Page::Overview {
                     self.return_focus = if matches!(id, Details | RecoverSettings) {
                         id
@@ -817,6 +849,7 @@ impl Desktop {
             return;
         }
         let action = match (key.modifiers.control, key.key.as_str()) {
+            (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
             (true, ".") if self.picture.open() => CancelPicture,
             (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
@@ -885,6 +918,7 @@ impl Desktop {
             id,
             Details
                 | ConfirmPicture
+                | SaveStartup
                 | RecoverSettings
                 | Start
                 | Confirm
@@ -965,6 +999,10 @@ impl Desktop {
                 if matches!(
                     id,
                     OpenPicture
+                        | CancelStartup
+                        | SaveStartup
+                        | ForgetStartup
+                        | ReviewStartup
                         | PictureLater
                         | PictureKey
                         | SendPicture
@@ -996,6 +1034,7 @@ impl Desktop {
                                 _ => return,
                             },
                         );
+                        s.refresh_automatic();
                     }
                     let next = if s.host.borrow().snapshot().active {
                         Pause
@@ -1306,6 +1345,7 @@ impl Render for Desktop {
                                     // stopped state even when reading older reports.
                                     + 32 * (self.connect.scroll_step() + self.transfer.scroll_step() + self.user.scroll_step())
                                     + 512*self.picture.scroll_step()
+                                    + 4096*self.automatic.scroll_step()
                                     + 16 * usize::from(self.page == Page::Privacy && report.active)
                                     + 8 * usize::from(
                                         self.transfer.busy() || self.connect.editing(),

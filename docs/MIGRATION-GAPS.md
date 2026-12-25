@@ -44,7 +44,8 @@
 | `serverMode` production/local、`serverUrlProd`、`serverUrlLocal`、`serverConfigured` false | `endpoint` | 不从旧文件恢复信任或联网，不将“已配置”当验证通过。来源由用户重填、校验、核对。单独保存常用地址前需评估多服务及来源隔离。 |
 | `deviceKey`、`deviceId`、`authToken`、`authRefreshToken`、`authAccessTokenExpiresAt`、`authRefreshTokenExpiresAt`、`authSessionState`、`authClientInstanceId`、`authUser`、`localTestAccounts`、`_secure.version/values` | `protectedKey` | 不解密、不复制、不预览、不记录。v1 旧版或加密不可用时可能有明文，测试账户也可能有密码。新会话重新配对，选择记住时绑定准确服务源。 |
 | `enable2FA` false、`authPromptDismissed` false | `migration` 为 null/imported/dismissed、`version` 为 1 | 独立语义。v1 2FA 开关仅见配置和 UI，不能当认证凭据或安全证据。旧引导和迁移状态不决定 Rust 是否导入，v2 版本须显式校验。 |
-| `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。登录时仅托盘本地运行，延迟与显示偏好待补。 |
+| `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。默认登录后留在托盘。本人单独启用 37 后显示窗口，前台 15 秒可取消。旧延时不带入，绝不隐藏倒计时。 |
+| 37 启动后上报 | 没有可继承的许可 | 仅在本用户本机主动选择。15、30、60 分钟。Windows 凭据中的启动选择及 HKCU 中的独立确认值均须与设备配对、程序副本和设置一致。账号会话不能授权设备。删除、导入、还原和缩小范围先撤销，失败要重新核对。 |
 | `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。恢复仅映射存在的页面。旧卡片坐标、折叠标志不适配新界面。 |
 | `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | 未承接。先尊重关闭和勿扰，不改全局专注设置。启用后验证真实通知、去重、权限失败、托盘退路和重启。 |
 | `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |

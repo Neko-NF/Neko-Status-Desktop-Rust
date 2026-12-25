@@ -2,6 +2,8 @@
 //! No enumeration, service name, account name, fingerprint or key in metadata.
 //! https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw
 use super::{Blob, Slot};
+mod approval;
+pub(super) use approval::Approval;
 use std::ptr;
 use windows_sys::Win32::{
     Foundation::{ERROR_NOT_FOUND, GetLastError},
@@ -11,6 +13,48 @@ use windows_sys::Win32::{
     },
 };
 use zeroize::Zeroize;
+
+/// This marker separates consenting installations that share WinCred and
+/// settings. It is not a publisher signature or an integrity guarantee.
+pub(super) fn installation() -> Option<super::Stamp> {
+    use sha2::{Digest, Sha256};
+    use std::{fs::File, os::windows::io::AsRawHandle, sync::OnceLock};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    static INSTALLATION: OnceLock<Option<super::Stamp>> = OnceLock::new();
+    *INSTALLATION.get_or_init(|| {
+        let path = std::env::current_exe().ok()?;
+        let file = File::open(&path).ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: query only. The owned file and stack buffer outlive the call.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+            || info.nNumberOfLinks != 1
+            || (info.nFileIndexHigh == 0 && info.nFileIndexLow == 0)
+        {
+            return None;
+        }
+        let mut stamp = Sha256::new()
+            .chain_update(env!("CARGO_PKG_VERSION").as_bytes())
+            .chain_update([0])
+            .chain_update(path.as_os_str().as_encoded_bytes());
+        for part in [
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+            info.ftCreationTime.dwHighDateTime,
+            info.ftCreationTime.dwLowDateTime,
+            info.ftLastWriteTime.dwHighDateTime,
+            info.ftLastWriteTime.dwLowDateTime,
+            info.nFileSizeHigh,
+            info.nFileSizeLow,
+        ] {
+            stamp.update(part.to_le_bytes());
+        }
+        Some(stamp.finalize().into())
+    })
+}
 
 pub(super) struct Target(Vec<u16>);
 
@@ -32,6 +76,10 @@ impl Drop for Buffer {
 
 impl Slot for Target {
     fn read(&self) -> Result<Option<Blob>, ()> {
+        self.versioned().map(|row| row.map(|(blob, _)| blob))
+    }
+
+    fn versioned(&self) -> Result<Option<(Blob, u64)>, ()> {
         let mut result = ptr::null_mut();
         // SAFETY: Target owns the terminated name and the output pointer is writable.
         if unsafe { CredReadW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0, &mut result) } == 0 {
@@ -63,7 +111,9 @@ impl Slot for Target {
         if record.Type != CRED_TYPE_GENERIC || record.Persist != CRED_PERSIST_LOCAL_MACHINE {
             return Err(());
         }
-        Ok(Some(blob))
+        let written = record.LastWritten;
+        let time = (u64::from(written.dwHighDateTime) << 32) | u64::from(written.dwLowDateTime);
+        Ok(Some((blob, time)))
     }
 
     fn write(&mut self, blob: &mut [u8]) -> Result<(), ()> {

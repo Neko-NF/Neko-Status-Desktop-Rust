@@ -123,7 +123,10 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     });
                     // Only the first successful registration may suppress the
                     // launch window. A missing tray always needs a visible exit.
-                    if std::mem::take(&mut start_hidden) && tray {
+                    if std::mem::take(&mut start_hidden)
+                        && tray
+                        && host.borrow().cold_start.is_none()
+                    {
                         continue;
                     }
                     if let Some((_, weak)) = &view

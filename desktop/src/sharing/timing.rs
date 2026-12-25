@@ -52,6 +52,19 @@ impl Grant {
         retry: bool,
         current: impl Fn() -> bool,
     ) -> Option<(privacy::Attachment, Inclusion)> {
+        if self.first_automatic() {
+            let why = "启动首轮仅发状态";
+            return current().then(|| {
+                (
+                    privacy::Attachment::default(),
+                    Inclusion {
+                        app_reason: (self.scope.app != privacy::AppMode::Off).then_some(why),
+                        screen_reason: self.scope.screen.then_some(why),
+                        ..Default::default()
+                    },
+                )
+            });
+        }
         let collect = |scope| privacy::collect(scope, retry, &self.rules, &current);
         // The first report after connection trouble has no optional data
         // and does not postpone or consume the next timed attempt.

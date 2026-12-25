@@ -1,5 +1,6 @@
 //! Session changes invalidate outstanding forms even if GPUI was suspended.
 //! The shell thread interrupts a request directly, without waiting for a redraw.
+mod visibility;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -178,6 +179,44 @@ pub fn available() -> bool {
             && used == 16
             && name[7] == 0
             && String::from_utf16_lossy(&name[..7]).eq_ignore_ascii_case("default")
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PaintedArea {
+    edges: [f32; 4],
+    scale: f32,
+    viewport: [f32; 2],
+}
+
+impl PaintedArea {
+    pub(crate) fn read(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, w: &gpui_kit::Window) -> Self {
+        let size = w.viewport_size();
+        Self {
+            edges: [
+                bounds.left().into(),
+                bounds.top().into(),
+                bounds.right().into(),
+                bounds.bottom().into(),
+            ],
+            scale: w.scale_factor(),
+            viewport: [size.width.into(), size.height.into()],
+        }
+    }
+
+    pub(crate) fn fits(self, window: Foreground) -> bool {
+        visibility::fits(window.handle(), self.edges, self.scale, self.viewport)
+    }
+}
+
+pub(crate) fn screen_on() -> bool {
+    #[cfg(all(windows, not(test)))]
+    {
+        crate::power_status::read().screen == Some("on")
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        false
     }
 }
 

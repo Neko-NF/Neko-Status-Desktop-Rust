@@ -22,7 +22,7 @@
 |11|P0 隐私规则、排除与撤销|P screenshot，M app-shell.js:515–623、system-utils.js:693。V privacy、engine:551。点窗口、选 EXE、快捷预设、手填、全局保护|PARTIAL|R connection/rules、privacy/native/picker 和 sharing。手填、多选窗口所属程序、名单撤销、单独停发标题/应用/截图。缺文件选择、直接点选窗口和旧路径兼容 · C、F、I|本地先检查进程，命中直接省略，按需点选不扫标题。试算与执行同规则，主窗/托盘停发，部分撤回保留原期限|
 |12|P0 元数据与退出|M ipc/api.ipc.js:70、main.js:1263、lifecycle-service.js:25、V engine:719。v1 启动可同步上报/截图开关，退出队列按当前密钥补发。V 只在活跃授权内尽力退出|PARTIAL|R sharing::exit、protocol::exit，独立 meta 未覆盖 · B|开关元数据另验实际服务存储和副作用，禁止启动附送。退出在有效时限内按原会话发送，断网不跨授权重放|
 |13|P0 托盘、切回与退出|M app-shell.js:337–460，v1 关闭可询问、隐藏、退出，托盘支持启停上报和代理单独暂停/退出。V main:244 仅开启窗口、暂停、退出|IMPLEMENTED|R resident、session、background。单实例、关窗三选项、托盘退出先停。丢失图标回前台并重试，Explorer 和睡眠待实测 · A、F、G|单实例、关窗释放、菜单即停、图标消失有退路，重开恢复读数，退出撤销本次授权。禁止无确认重新分享|
-|14|P0 Windows 登录启动|M ipc/service.ipc.js、main.js:1215，自启持 key 即启动上报，30 秒兜底覆盖停发意图。V startup.ts 精确核对 HKCU Run 路径和 --background|IMPLEMENTED|R startup、background、session 精确登记、回读、系统禁用提示、开机仅托盘。注销重登、移动目录、系统策略与卸载待验 · G|独立开关、只改自己精确匹配的项，回读检查占用/失败，勿写 StartupApproved，登录最多静默本机采样，无托盘显示窗口|
+|14|P0 Windows 登录启动|M ipc/service.ipc.js、main.js:1215，自启持 key 即启动上报，30 秒兜底覆盖停发意图。V startup.ts 精确核对 HKCU Run 路径和 --background|IMPLEMENTED|R startup、background、session 精确登记、回读、系统禁用提示、登录默认托盘，37 单独授权才显示倒计时。注销重登、移动目录、系统策略与卸载待验 · G|独立开关、只改自己精确匹配的项，回读检查占用/失败，勿写 StartupApproved，静默登录只做本机采样，37 倒计时和无托盘时显示窗口|
 |15|P0 弱网、限流、睡眠和故障恢复|M status-service.js:207–245,509、report-recovery-policy。V main:440、engine:273，恢复重试、不补发敏感数据|PARTIAL|R sharing、desktop_guard、resident。限流、锁屏、恢复、WTS 失败重试和终止错误引导，真实休眠未验 · F|瞬断与内部故障分开，429 不可早试，断点重采，锁屏、退出、时钟回拨均不得重放。watchdog 并回调度|
 |16|P0 配置只读导入、回退|M user-data-path.js、config-store.helpers.js、resilient-json-store.js，V store:399,451。v1 可自动覆盖/修复旧文件，v2 导入支持有限|PARTIAL|R migration、import_view、preferences/profile 可选 v2 和四个 v1 目录的主文件或备份，迁入定时、主题色、v2 减动、v1 关闭方式、上报和截图间隔、名单。缺部分偏好与 Windows 验收 · D、J、L|仅按需读取，逐字段前后值、忽略原因、预览期间源变更拒绝、确认原子写入、保留手改和可还原，不继承任何敏感授权|
 |17|P1 状态服务体检|M ipc/service.ipc.js:67，权限、进程、存储、延迟、重启策略。部分权限直接常量 granted，屏幕探测会取图|PARTIAL|R connection/probe 可查源站和数据库，Notices、conflict 等错误仍分散。缺统一可修复体检 · F|区分未检查、关闭、不可用、失败和正常，输出脱敏可复制。无截图授权时不取图，禁用能力不报错|
@@ -49,7 +49,7 @@
 |35|P3 旧外观、实验室、数学曲线、辅助线和控制台|P ui-lab、renderer/js/components/{loading-curves,developer-mode,developer-console}、M app-shell|MISSING|无旧实验入口。R palette、motion 继续承担新版品质|旧预设和调试入口不进入普通模式。保持 GPUI 图标、主题、高对比和状态反馈。开发诊断另隔离|
 |36|P3 Chromium 缓存和本地测试账号|M main.js:207–248、ipc/auth.ipc.js:117、P settings。多处开关分别写同一配置|MISSING|R main 仅显式 --demo、--pair-lab 启用 Windows 演示。普通模式若继承旧版隔离变量则停止，手动启动有恢复提示。无假账号回退|普通模式无虚假登录和演示数据。开发模式不能写真实凭据或发送数据|
 |36b|P3 重复入口、重复设置|M app-shell.js 与 P dashboard、settings 共享多处开关|PARTIAL|R main、resident 复用部分动作，菜单与窗口状态仍需联验|修改后所有入口同步显示同一状态，旧入口无额外权限|
-|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|MISSING|当前版本只支持本次授权，逐项记住与倒计时未接入|默认关闭。逐项另选，每次启动上报前有可取消的可见倒计时。取消、到期、撤回、锁屏、目标或规则变化时不恢复。不得恢复清晰图授权|
+|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，首条仅状态，后续可选应用名、标题、保护图。待 Windows 实机 · M2|默认关闭。实测换包、用户切换、计时中遮挡或失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
 
 ## 证据索引
 
@@ -68,3 +68,4 @@
 - K　[独立账号](../desktop/README.md#账号)。Linux X11 原生 GPUI 在隔离桌面用合成账号、内存凭据槽、回环限定源站和替代前台检测，直连原 S 空库。注册、登录、刷新、续期、改错再改对密码、退出、再登录退出共 12 次请求，5 条刷新会话均撤销，无设备、上报或退出事件。另验未替换适配器的协议测试。不能替代 Windows WinCred、锁屏和实际桌面验收。
 - L　[截图间隔](../desktop/src/sharing/timing.rs)。Linux X11 原生 GPUI 设 47 秒，换自动、重启、恢复定时、只读失败与重试、示例导入还原。真实临时文件另验兼容和回退。隔离调度测试用合成图、5 秒状态和 10 秒截图，在 35 秒内 9 次上报、4 次取图，含断线、回执丢失、重连及缩权。原生桌面、跨屏和睡眠仍待验。
 - M1　[立即截图](../desktop/src/picture.rs)。Linux GPUI 私有 X11 以合成主屏、前台、设备与内存凭据替代 Windows，直连授权 S 原包空库。预览取消、到期、最小化及重启均无流量。1120×720 明暗及 344×401 窄窗实看，1600×900 合成大图放大、滚动与返回。键盘或双击在最终确认前零流量，各一次设备校验和一次上报，320×180 PNG 逐字节相同，无应用、标题、报告指纹、退出事件或重传。协议另测后续基础上报仍保留旧图。真实 Windows 路径未验。
+- M2　[启动后上报](../desktop/src/automatic.rs)与[本机确认](../desktop/src/vault/startup.rs)。隔离 Linux GPUI、临时凭据与合成设备直连授权 S 原包空库。重启后首个可取消帧 15 秒内无流量，随后核对并收到一次基础上报回执。主动退出 1 次通知，暂停后退出 0 次。另验全选重启取消、失焦、最小化、关闭启动后上报再启动，均未多发。显示器、会话、托盘与凭据由适配器替代。Windows 真实登录、跨屏、撤回和关机恢复仍需实测。

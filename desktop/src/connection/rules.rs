@@ -81,7 +81,10 @@ impl Form {
         self.reviewed.is_some() || self.editor.is_some()
     }
     pub fn can_edit_rules(&self) -> bool {
-        matches!(self.stage, Step::Closed | Step::Consent { .. })
+        matches!(
+            self.stage,
+            Step::Closed | Step::Consent { startup: false, .. }
+        )
     }
     pub fn rule_count(&self, profile: &Profile) -> String {
         if let Some(names) = &self.reviewed {
@@ -150,8 +153,14 @@ impl Desktop {
         }
         let window = guard::Foreground::read(w);
         let epoch = self.connect.epoch;
+        if names == self.profile.rules && !self.profile.rules_pending() {
+            return self.profile.current() && window.valid();
+        }
+        let edit = self.invalidate_automatic();
         self.profile
-            .save_rules(names, || epoch == guard::generation() && window.valid())
+            .save_rules(names, || {
+                edit.is_ok() && epoch == guard::generation() && window.valid()
+            })
             .is_ok()
     }
 
@@ -354,8 +363,12 @@ impl Desktop {
             .child(text(
                 if self.host.borrow().preview() {
                     "演示仅在当前窗口生效，请使用示例文件名。"
+                } else if consent && self.automatic.configured() {
+                    "开始上报时才保存名单。修改名单后，需要重新授权启动上报。"
                 } else if consent {
                     "确认名单只更新草稿，开始上报可选内容时才保存。"
+                } else if self.automatic.configured() {
+                    "保存更改后，启动上报将关闭。核对名单后可重新授权。"
                 } else {
                     "保存在本机，设置不会开启上报。"
                 },
@@ -477,7 +490,24 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{edit, restore_saved};
+    use super::{Form, Step, edit, privacy, restore_saved};
+    #[test]
+    fn startup_uses_only_the_already_saved_exclusions() {
+        for startup in [true, false] {
+            let form = Form {
+                stage: Step::Consent {
+                    startup,
+                    base: true,
+                    optional: privacy::Scope::default(),
+                    minutes: 15,
+                    since: None,
+                },
+                ..Default::default()
+            };
+            assert_eq!(form.can_edit_rules(), !startup);
+        }
+    }
+
     #[test]
     fn can_restore_the_original_spelling_next_to_a_legacy_alias() {
         let mut names = vec!["Cafe\u{301}.exe".into()];

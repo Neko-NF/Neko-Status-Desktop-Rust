@@ -124,6 +124,18 @@ impl Desktop {
                 next.screenshot.seconds = *sec;
             }
         }
+        let _edit = if next.screenshot != self.profile.prefs.screenshot {
+            match self.invalidate_automatic() {
+                Ok(edit) => edit,
+                Err(reason) => {
+                    self.image_time.error = Some(reason);
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         if self.persist && !self.profile.save(next, self.interval) {
             self.image_time.error = Some("截图间隔未保存。请检查文件权限后重试。");
         } else {

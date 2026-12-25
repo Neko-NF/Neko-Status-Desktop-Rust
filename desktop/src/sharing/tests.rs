@@ -7,6 +7,8 @@ fn synthetic() -> Grant {
         scope: Scope::default(),
         screen_timer: None,
         single: None,
+        startup: None,
+        dispatched: AtomicBool::new(false),
         origin: "http://127.0.0.1".into(),
         key: Zeroizing::new("fixture-key".into()),
         vault: Arc::new(Mutex::new(Vault::fixture())),
@@ -20,6 +22,71 @@ fn synthetic() -> Grant {
         read_profile: Arc::new(|| Some(Profile::default())),
         desktop: || Ok(()),
         limit: Some(Duration::from_secs(900)),
+    }
+}
+
+fn automatic() -> Arc<Grant> {
+    let mut grant = synthetic();
+    grant.scope = Scope {
+        app: AppMode::WithTitle,
+        screen: true,
+    };
+    grant.screen_timer = Some(ScreenTimer::new(45));
+    let mut vault = grant.vault.lock().unwrap();
+    vault
+        .save("https://fixture.example", "fixture-key", || true)
+        .unwrap();
+    let plan = crate::vault::startup::Plan {
+        scope: grant.scope,
+        minutes: 15,
+        device_id: 81,
+    };
+    grant.startup = Some(Resume::new(
+        vault.fixture_startup(plan),
+        81,
+        guard::Foreground::fixture(),
+        guard::PaintedArea::default(),
+    ));
+    drop(vault);
+    Arc::new(grant)
+}
+
+#[test]
+fn startup_is_cancellable_until_first_dispatch_and_never_collects_on_that_round() {
+    for dispatch in [false, true] {
+        let mut ledger = Ledger::default();
+        let g = automatic();
+        assert!(ledger.begin(g.clone()));
+        let (attachment, included) = g.collect(false, || true).unwrap();
+        assert_eq!(attachment.app_fields(), ("隐身模式", ""));
+        assert!(attachment.screen.is_none());
+        assert_eq!(included.app_reason, Some("启动首轮仅发状态"));
+        assert_eq!(included.screen_reason, included.app_reason);
+        if dispatch {
+            ledger.dispatch(included);
+        }
+        ledger.cancel_unstarted();
+        assert_eq!(ledger.active(), dispatch);
+        assert_eq!(ledger.snapshot().history.len(), usize::from(dispatch));
+        if dispatch {
+            ledger.finish(Err(Error::Unconfirmed));
+            assert!(!ledger.active());
+            assert!(ledger.snapshot().receipt.contains("结果未知"));
+        }
+    }
+    let mut regular = Ledger::default();
+    assert!(regular.begin(Arc::new(synthetic())));
+    regular.cancel_unstarted();
+    assert!(regular.active());
+}
+
+#[test]
+fn quitting_before_first_dispatch_never_sends_a_lifecycle_event() {
+    for grant in [Arc::new(synthetic()), automatic()] {
+        for tray in [false, true] {
+            let stop = Arc::new(AtomicBool::new(false));
+            assert!(ExitWait::begin(grant.clone(), tray, stop, Instant::now()).is_none());
+        }
     }
 }
 
@@ -131,6 +198,7 @@ fn unavailable_settings_block_exit_even_when_the_grant_used_defaults() {
     });
     let mut sharing = Sharing::default();
     assert!(lock(&sharing.state).begin(grant));
+    lock(&sharing.state).dispatch(Inclusion::default());
     sharing.exit(false);
     assert!(observed.load(Ordering::Acquire));
     assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));

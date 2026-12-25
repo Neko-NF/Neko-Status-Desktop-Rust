@@ -25,6 +25,7 @@ impl Desktop {
     // Called by both the platform close request and Ctrl+W. Returning false
     // keeps the window alive until a focused choice has been made.
     pub(super) fn should_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.host.borrow_mut().cancel_unstarted();
         self.clear_picture(w);
         self.leave_lab(cx);
         match self.prefs.close {
@@ -270,12 +271,12 @@ impl Desktop {
             State::Off => (
                 EnableStartup,
                 "开启",
-                "开启后，登录 Windows 时在托盘运行，不自动上报。",
+                "登录 Windows 后在托盘运行。启动上报需在隐私中单独开启。",
             ),
             State::Registered => (
                 DisableStartup,
                 "关闭",
-                "已登记，登录 Windows 后在托盘运行，不自动上报。",
+                "登录 Windows 后在托盘运行。若已开启启动上报，会先显示倒计时。",
             ),
             State::DisabledByWindows => (
                 DisableStartup,

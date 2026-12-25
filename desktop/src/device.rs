@@ -17,6 +17,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub(crate) mod automatic;
+
 const LIMIT: Duration = Duration::from_secs(20);
 
 pub type Host = Rc<RefCell<Device>>;
@@ -50,6 +52,7 @@ pub struct Device {
     pub revisions: crate::preferences::Revisions,
     // Keep just a warning if the form is destroyed before the reply.
     pub registration_pending: bool,
+    pub cold_start: Option<automatic::ColdStart>,
     pub account: crate::account::Account,
     vault: Option<Arc<Mutex<Vault>>>,
     sharing: crate::sharing::Sharing,
@@ -151,7 +154,13 @@ impl Device {
                 State::Paired { remembered: true },
             ),
         };
+        let cold_start = if state == (State::Paired { remembered: true }) {
+            vault.as_ref().and_then(automatic::ColdStart::load)
+        } else {
+            None
+        };
         Self {
+            cold_start,
             vault: vault.map(|v| Arc::new(Mutex::new(v))),
             identity,
             state,
@@ -336,22 +345,19 @@ impl Device {
 
     pub fn start(
         &mut self,
-        minutes: u32,
-        epoch: u64,
-        window: guard::Foreground,
+        consent: crate::sharing::Consent,
         profile: &crate::preferences::Profile,
-        scope: crate::privacy::Scope,
-        screen_interval: Option<u32>,
     ) -> bool {
-        let consent = crate::sharing::Consent {
+        let crate::sharing::Consent {
             epoch,
-            window,
             minutes,
             scope,
             screen_interval,
-        };
+            ..
+        } = consent;
         if !consent.valid_timing()
             || self.snapshot().active
+            || (consent.startup.is_some() && self.state != (State::Paired { remembered: true }))
             || !self.recheck()
             || epoch != guard::generation()
             || !matches!(minutes, 0 | 15 | 30 | 60)
@@ -494,6 +500,10 @@ impl Device {
             #[cfg(all(windows, not(test)))]
             crate::resident::refresh();
         }
+    }
+
+    pub fn cancel_unstarted(&mut self) {
+        self.sharing.cancel_unstarted();
     }
 
     pub fn pause(&mut self) {
