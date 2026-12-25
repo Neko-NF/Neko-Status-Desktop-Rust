@@ -46,16 +46,16 @@ fn importing_paths_leaves_only_names_and_undo_keeps_later_manual_ones() {
     fs::write(dir.old(), raw).unwrap();
     let review = inspect(&dir.0).unwrap();
     assert_eq!(review.rules, ["Notes.exe", "Writer.exe"]);
-    assert!(profile.import(&review, || false).is_err());
+    assert!(profile.import(&review, false, || false).is_err());
     assert!(!dir.0.join(SETTINGS).exists());
-    profile.import(&review, || true).unwrap();
+    profile.import(&review, false, || true).unwrap();
     let mut next = dir.open();
     assert_eq!(next.rules, ["Notes.exe", "Writer.exe"]);
     let stored = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
     assert!(!stored.contains("PrivateFolder") && !stored.contains("enableScreenshot"));
     next.save_rules(vec!["Notes.exe".into(), "Editor.exe".into()], || true)
         .unwrap();
-    dir.open().undo(|| true).unwrap();
+    dir.open().undo(false, || true).unwrap();
     assert_eq!(dir.open().rules, ["Editor.exe"]);
     assert_eq!(fs::read_to_string(dir.old()).unwrap(), raw);
 }
