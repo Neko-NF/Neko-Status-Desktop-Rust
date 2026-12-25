@@ -1,6 +1,7 @@
 //! The shell, popup menu and sampling clock belong to a single Win32 thread.
 //! Only owned snapshots and commands cross into the GPUI event loop.
 use crate::{
+    desktop_guard::{self, Monitor},
     monitor::{History, INTERVAL},
     sensors,
 };
@@ -48,7 +49,7 @@ fn wide(s: &str) -> Vec<u16> {
 pub enum Event {
     Open,
     Exit,
-    TrayExit,
+    TrayExit(Option<crate::sharing::ExitWait>),
     Paused,
     Sample(History),
     Tray(bool),
@@ -101,7 +102,7 @@ pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), Star
             CHANNEL.with(|slot| {
                 let _ = slot.set(tx.clone());
             });
-            let owner = match Owner::create(demo, no_tray) {
+            let mut owner = match Owner::create(demo, no_tray) {
                 Ok(owner) => owner,
                 Err(error) => {
                     let _ = ready.send(Err(error));
@@ -117,7 +118,7 @@ pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), Star
             sample(&tx);
             report_tray(owner.sink, &tx, tray.active);
             if ready.send(Ok(owner.sink as usize)).is_ok() {
-                dispatch(owner.sink, &mut tray, &tx);
+                dispatch(&mut owner, &mut tray, &tx);
             }
             // Drop the shell registration and menu before their owner and icon.
             drop(tray);
@@ -146,7 +147,7 @@ struct Owner {
     class: *const u16,
     sink: HWND,
     icon: HICON,
-    registered: bool,
+    monitor: Monitor,
 }
 
 impl Owner {
@@ -192,7 +193,7 @@ impl Owner {
             TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
             // Explorer broadcasts reach hidden top-level windows, not HWND_MESSAGE.
             let mut owner = Self {
-                registered: false,
+                monitor: Monitor::new(demo, Instant::now()),
                 mutex,
                 instance,
                 class,
@@ -219,12 +220,19 @@ impl Owner {
             if owner.sink.is_null() || SetTimer(owner.sink, CLOCK, INTERVAL as u32, None) == 0 {
                 return Err(StartError::Unavailable);
             }
-            if !demo {
-                owner.registered =
-                    WTSRegisterSessionNotification(owner.sink, NOTIFY_FOR_THIS_SESSION) != 0;
-                crate::desktop_guard::registered(owner.registered);
-            }
+            owner.refresh_monitor();
             Ok(owner)
+        }
+    }
+
+    fn refresh_monitor(&mut self) {
+        let sink = self.sink;
+        // SAFETY: the owner has created the sink on this thread. A successful
+        // registration is matched by exactly one unregister before destruction.
+        if self.monitor.register(Instant::now(), || unsafe {
+            WTSRegisterSessionNotification(sink, NOTIFY_FOR_THIS_SESSION) != 0
+        }) {
+            desktop_guard::registered(true);
         }
     }
 }
@@ -234,8 +242,8 @@ impl Drop for Owner {
         // SAFETY: created here, used after the dispatch loop or during startup rollback.
         unsafe {
             if !self.sink.is_null() {
-                if self.registered {
-                    crate::desktop_guard::registered(false);
+                if matches!(self.monitor, Monitor::Active) {
+                    desktop_guard::registered(false);
                     WTSUnRegisterSessionNotification(self.sink);
                 }
                 KillTimer(self.sink, CLOCK);
@@ -348,10 +356,12 @@ fn report_tray(sink: HWND, tx: &Sender<Event>, active: bool) {
     let _ = tx.force_send(Event::Tray(active));
 }
 
-fn dispatch(sink: HWND, tray: &mut tray::Tray, tx: &Sender<Event>) {
+fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
+    let sink = owner.sink;
     let mut msg = MSG::default();
     let mut open = false;
     let mut active = tray.active;
+    let mut closing = false;
     while !tx.is_closed() {
         // SAFETY: this is the private shell thread, not GPUI's message pump.
         unsafe {
@@ -361,11 +371,19 @@ fn dispatch(sink: HWND, tray: &mut tray::Tray, tx: &Sender<Event>) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // Keep pumping WTS and power notifications during the final request.
+        // No subsequent tray event may evict or duplicate the exit command.
+        if closing {
+            continue;
+        }
         while !tx.is_closed() {
             let pending = PENDING.take();
             if pending.exit {
                 let _ = tx.force_send(Event::Exit);
                 return;
+            }
+            if pending.tick {
+                owner.refresh_monitor();
             }
             if pending.restore {
                 tray.add();
@@ -386,9 +404,10 @@ fn dispatch(sink: HWND, tray: &mut tray::Tray, tx: &Sender<Event>) {
                 MENU.set(false);
                 match action {
                     Some(QUIT) => {
-                        // Keep the session observer registered while the UI
-                        // attempts its bounded, user-requested exit event.
-                        let _ = tx.force_send(Event::TrayExit);
+                        let wait = crate::sharing::begin_tray_exit();
+                        let _ = tx.force_send(Event::TrayExit(wait));
+                        closing = true;
+                        break;
                     }
                     Some(PAUSE) => {
                         crate::desktop_guard::interrupt();
@@ -409,7 +428,7 @@ fn dispatch(sink: HWND, tray: &mut tray::Tray, tx: &Sender<Event>) {
             break;
         }
     }
-    if !tx.is_closed() {
+    if !closing && !tx.is_closed() {
         let _ = tx.force_send(Event::Exit);
     }
 }

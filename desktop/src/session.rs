@@ -60,6 +60,11 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
         let mut history = History::default();
         let mut tray = false;
         while let Ok(event) = events.recv().await {
+            if crate::desktop_guard::closing()
+                && !matches!(&event, Event::TrayExit(_) | Event::Exit)
+            {
+                continue;
+            }
             if view.as_ref().is_some_and(|(handle, weak)| {
                 weak.upgrade().is_none() || !cx.update(|cx| cx.windows().contains(handle))
             }) {
@@ -70,8 +75,10 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     host.borrow_mut().pause();
                     break;
                 }
-                Event::TrayExit => {
-                    host.borrow_mut().exit(true);
+                Event::TrayExit(wait) => {
+                    if let Some(wait) = wait {
+                        wait.finish();
+                    }
                     break;
                 }
                 Event::Paused => {

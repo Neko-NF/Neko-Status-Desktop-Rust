@@ -53,7 +53,7 @@ pub struct Sharing {
     state: Arc<Mutex<Ledger>>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 static TRAY: Mutex<std::sync::Weak<Grant>> = Mutex::new(std::sync::Weak::new());
 
 #[cfg(windows)]
@@ -63,6 +63,28 @@ pub fn tray_scope() -> Option<&'static str> {
         .and_then(|g| g.upgrade())
         .filter(|g| g.live(&g.stop))
         .map(|g| g.scope.label())
+}
+
+/// Called on the shell thread, even when GPUI is rebuilding a window or is
+/// blocked on storage. No stale menu item or pairing probe can authorize exit.
+#[cfg(any(windows, test))]
+pub(crate) fn begin_tray_exit() -> Option<ExitWait> {
+    let started = Instant::now();
+    let grant = TRAY.lock().ok().and_then(|slot| slot.upgrade());
+    let exit = Arc::new(AtomicBool::new(false));
+    // Always close the gate, even when there was no grant at all.
+    let previous = guard::close_for_tray_exit(&exit);
+    let grant = grant?;
+    // A replaced watcher may no longer belong to this grant. Cancel both,
+    // but never infer permission to send anything from a stale tray entry.
+    grant.stop.store(true, Ordering::Release);
+    if let Some(worker) = grant.scheduler.get() {
+        worker.unpark();
+    }
+    if !previous.is_some_and(|token| Arc::ptr_eq(&token, &grant.stop)) {
+        return None;
+    }
+    ExitWait::begin(grant, true, exit, started)
 }
 
 struct Grant {
@@ -267,22 +289,61 @@ impl Sharing {
         if !guard::watch(&stop, grant.epoch) {
             return;
         }
+        if let Some(wait) = ExitWait::begin(grant, tray, stop, started) {
+            wait.finish();
+        }
+    }
+}
+
+/// The shell may hand this bounded wait to GPUI. All credentials and the
+/// actual operation stay on the worker, and dropping the wait cancels it.
+pub(crate) struct ExitWait {
+    deadline: Instant,
+    stop: Arc<AtomicBool>,
+    done: mpsc::Receiver<()>,
+}
+
+impl ExitWait {
+    fn begin(
+        grant: Arc<Grant>,
+        tray: bool,
+        stop: Arc<AtomicBool>,
+        started: Instant,
+    ) -> Option<Self> {
         let budget = grant.remaining().unwrap_or(EXIT_WAIT).min(EXIT_WAIT);
+        let deadline = started + budget;
+        if !grant.live(&stop) || Instant::now() >= deadline {
+            return None;
+        }
         let (done, wait) = mpsc::sync_channel(1);
         let signal = stop.clone();
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name("status-exit".into())
             .spawn(move || {
-                if grant.live(&signal) && started.elapsed() < EXIT_WAIT {
+                if grant.live(&signal) && Instant::now() < deadline {
                     let _ = protocol::exit(&grant.origin, &grant.key, tray, &signal, || {
-                        grant.check(&signal).is_ok() && started.elapsed() < EXIT_WAIT
+                        grant.check(&signal).is_ok() && Instant::now() < deadline
                     });
                 }
                 let _ = done.send(());
-            });
-        let left = budget.saturating_sub(started.elapsed());
-        let _ = wait.recv_timeout(left);
-        stop.store(true, Ordering::Release);
+            })
+            .ok()?;
+        Some(Self {
+            deadline,
+            stop,
+            done: wait,
+        })
+    }
+
+    pub(crate) fn finish(self) {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        let _ = self.done.recv_timeout(left);
+    }
+}
+
+impl Drop for ExitWait {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
     }
 }
 

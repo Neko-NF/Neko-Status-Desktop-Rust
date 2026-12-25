@@ -293,6 +293,98 @@ fn confirmed_session_exits_once_under_the_same_runtime_identity() {
 }
 
 #[test]
+fn tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant() {
+    use crate::protocol::tests::{Fixture, answer};
+    use std::process::Command;
+
+    // Shutdown is irreversible. Keep its process-wide gate isolated from the
+    // other tests, rather than add a reset switch to the application.
+    const CHILD: &str = "NEKO_TEST_TRAY_EXIT";
+    let Ok(case) = std::env::var(CHILD) else {
+        for case in ["active", "interrupted", "unrelated", "paused"] {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "sharing::tests::tray_exit_cancels_before_the_ui_and_only_notifies_for_a_live_grant"])
+                .env(CHILD, case)
+                .status().unwrap();
+            assert!(status.success(), "{case}");
+        }
+        return;
+    };
+
+    let fixture = Fixture::new();
+    let mut grant = synthetic();
+    grant.origin = fixture.target();
+    let blocked = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    blocked.set_nonblocking(true).unwrap();
+    if case != "active" {
+        grant.origin = format!("http://{}", blocked.local_addr().unwrap());
+    }
+    let (started, syncing) = mpsc::sync_channel(1);
+    let release = Arc::new(std::sync::Barrier::new(2));
+    if case == "interrupted" {
+        let worker = release.clone();
+        grant.read_profile = Arc::new(move || {
+            started.send(()).unwrap();
+            worker.wait();
+            Some(Profile::default())
+        });
+    }
+    let grant = Arc::new(grant);
+    let mut state = Ledger::default();
+    assert!(state.begin(grant.clone()));
+    state.dispatch(Inclusion::default());
+    *TRAY.lock().unwrap() = Arc::downgrade(&grant);
+    assert!(guard::watch(&grant.stop, grant.epoch));
+    let other = Arc::new(AtomicBool::new(false));
+    if case == "paused" {
+        state.pause();
+    } else if case == "unrelated" {
+        assert!(guard::watch(&other, grant.epoch));
+    }
+
+    // No UI receiver has run yet.
+    let wait = begin_tray_exit();
+    assert!(guard::closing());
+    assert!(grant.stop.load(Ordering::Acquire));
+    assert!(!state.active());
+    assert!(state.snapshot().receipt.contains("结果未知"));
+    assert!(!guard::watch(&other, grant.epoch));
+    assert!(begin_tray_exit().is_none());
+    match case.as_str() {
+        "active" => {
+            let (stream, event) =
+                fixture.receive("POST /api/v2/status/lifecycle", Some("Bearer fixture-key"));
+            assert_eq!(event["source"], "tray");
+            answer(
+                stream,
+                200,
+                "",
+                &serde_json::json!({"success":true, "eventId":event["eventId"]}).to_string(),
+            );
+            wait.unwrap().finish();
+        }
+        "interrupted" => {
+            syncing.recv_timeout(EXIT_WAIT).unwrap();
+            guard::interrupt();
+            let wait = wait.unwrap();
+            assert!(wait.stop.load(Ordering::Acquire));
+            release.wait();
+            wait.finish();
+        }
+        "unrelated" | "paused" => {
+            assert!(wait.is_none());
+            assert_eq!(other.load(Ordering::Acquire), case == "unrelated");
+        }
+        _ => unreachable!(),
+    }
+    assert!(
+        blocked
+            .accept()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
 fn short_retry_after_cannot_shorten_the_effective_wait_on_reauthorization() {
     let mut state = Ledger::default();
     assert!(state.begin(Arc::new(synthetic())));

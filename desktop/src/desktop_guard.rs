@@ -6,7 +6,15 @@ use std::sync::{
 };
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static REQUEST: Mutex<Weak<AtomicBool>> = Mutex::new(Weak::new());
+struct Gate {
+    current: Weak<AtomicBool>,
+    closing: bool,
+}
+
+static REQUEST: Mutex<Gate> = Mutex::new(Gate {
+    current: Weak::new(),
+    closing: false,
+});
 
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
@@ -21,11 +29,11 @@ pub fn registered(available: bool) {
     interrupt();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub fn interrupt() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
-    if let Ok(current) = REQUEST.lock()
-        && let Some(stop) = current.upgrade()
+    if let Ok(slot) = REQUEST.lock()
+        && let Some(stop) = slot.current.upgrade()
     {
         stop.store(true, Ordering::Release);
     }
@@ -35,22 +43,94 @@ pub fn watch(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
     let Ok(mut slot) = REQUEST.lock() else {
         return false;
     };
-    if generation() != epoch {
+    if slot.closing || generation() != epoch {
         return false;
     }
-    *slot = Arc::downgrade(stop);
+    slot.current = Arc::downgrade(stop);
     true
+}
+
+/// Terminal transition, serialized with watch. Reserve only the exit request
+/// for interruption by lock/suspend. The caller must match the stopped token
+/// to a live grant before sending a lifecycle event.
+#[cfg(any(windows, test))]
+pub fn close_for_tray_exit(exit: &Arc<AtomicBool>) -> Option<Arc<AtomicBool>> {
+    let mut slot = REQUEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.closing {
+        return None;
+    }
+    slot.closing = true;
+    let previous = slot.current.upgrade();
+    slot.current = Arc::downgrade(exit);
+    previous.filter(|token| !token.swap(true, Ordering::AcqRel) && !REQUEST.is_poisoned())
+}
+
+#[cfg(any(windows, test))]
+pub fn closing() -> bool {
+    REQUEST.lock().unwrap_or_else(|e| e.into_inner()).closing
+}
+
+/// Registration is separate from being on the unlocked input desktop. Views
+/// can explain temporary unavailability without probing the desktop on paint.
+pub fn monitor_ready() -> bool {
+    #[cfg(windows)]
+    {
+        REGISTERED.load(Ordering::Acquire)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+// At sign-in Remote Desktop Services may not yet accept notification
+// registrations. Retry on the existing sampling clock, never per message.
+#[cfg(any(windows, test))]
+pub enum Monitor {
+    Disabled,
+    Pending { due: std::time::Instant, delay: u64 },
+    Active,
+}
+
+#[cfg(any(windows, test))]
+impl Monitor {
+    pub fn new(demo: bool, now: std::time::Instant) -> Self {
+        if demo {
+            Self::Disabled
+        } else {
+            Self::Pending { due: now, delay: 5 }
+        }
+    }
+
+    pub fn register(&mut self, now: std::time::Instant, register: impl FnOnce() -> bool) -> bool {
+        let Self::Pending { due, delay } = self else {
+            return false;
+        };
+        if now < *due {
+            return false;
+        }
+        if register() {
+            *self = Self::Active;
+            true
+        } else {
+            *due = now + std::time::Duration::from_secs(*delay);
+            *delay = (*delay * 2).min(60);
+            false
+        }
+    }
 }
 
 #[cfg(not(windows))]
 pub fn available() -> bool {
-    false
+    monitor_ready()
 }
 
 #[cfg(windows)]
 pub fn available() -> bool {
     use windows_sys::Win32::System::StationsAndDesktops::*;
-    if !REGISTERED.load(Ordering::Acquire) {
+    if !monitor_ready() {
         return false;
     }
     let mut name = [0u16; 64];
@@ -131,7 +211,8 @@ impl Foreground {
             // SAFETY: query only. No messages or pointers are sent to the
             // window and a stale, hidden or foreign HWND cannot pass.
             unsafe {
-                !hwnd.is_null()
+                !closing()
+                    && !hwnd.is_null()
                     && available()
                     && GetForegroundWindow() == hwnd
                     && GetWindowThreadProcessId(hwnd, &mut pid) != 0
@@ -142,5 +223,28 @@ impl Foreground {
         }
         #[cfg(not(windows))]
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Monitor;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn late_session_monitor_recovers_once_without_repeated_registration() {
+        let now = Instant::now();
+        let mut demo = Monitor::new(true, now);
+        assert!(!demo.register(now, || panic!("never register in demo")));
+        let mut monitor = Monitor::new(false, now);
+        for (second, next) in [(0, 5), (5, 15), (15, 35), (35, 75), (75, 135), (135, 195)] {
+            assert!(!monitor.register(now + Duration::from_secs(second), || false));
+            assert!(!monitor.register(now + Duration::from_secs(next - 1), || panic!("too soon")));
+        }
+        assert!(monitor.register(now + Duration::from_secs(195), || true));
+        assert!(!monitor.register(now + Duration::from_secs(500), || panic!(
+            "already registered"
+        )));
+        assert!(matches!(monitor, Monitor::Active));
     }
 }
