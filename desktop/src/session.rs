@@ -59,6 +59,7 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
         let mut view: Option<View> = None;
         let mut history = History::default();
         let mut tray = false;
+        let mut start_hidden = crate::startup::background();
         while let Ok(event) = events.recv().await {
             if crate::desktop_guard::closing()
                 && !matches!(&event, Event::TrayExit(_) | Event::Exit)
@@ -92,6 +93,7 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     continue;
                 }
                 Event::Open => {
+                    start_hidden = false;
                     if let Some((window, _)) = &view
                         && raise(*window, cx)
                     {
@@ -107,6 +109,11 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                             QuitMode::LastWindowClosed
                         })
                     });
+                    // Only the first successful registration may suppress the
+                    // launch window. A missing tray always needs a visible exit.
+                    if std::mem::take(&mut start_hidden) && tray {
+                        continue;
+                    }
                     if let Some((_, weak)) = &view
                         && let Some(v) = weak.upgrade()
                     {

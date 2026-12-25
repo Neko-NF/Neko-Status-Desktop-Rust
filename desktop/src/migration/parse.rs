@@ -1,7 +1,7 @@
 //! Borrow raw fields from the zeroizing input, only deserializing the public
 //! preferences. Unknown fields in a v1 file can include plaintext secrets.
 use super::{Appearance, Mode, READ, RULES, Result, merge, valid_rules};
-use crate::preferences::{Night, REPORT_SECONDS};
+use crate::preferences::{CloseAction, Night, REPORT_SECONDS};
 use serde_json::{from_str, value::RawValue};
 use std::collections::{HashMap, HashSet};
 
@@ -181,7 +181,15 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
         || row.contains_key("darkModeStart")
         || row.contains_key("darkModeEnd");
     let night = if has_schedule { schedule(row) } else { None };
+    let close =
+        value(row, "closeAction").and_then(|s| match from_str::<String>(s).ok()?.as_str() {
+            "ask" => Some(CloseAction::Ask),
+            "minimize" => Some(CloseAction::Tray),
+            "exit" => Some(CloseAction::Exit),
+            _ => None,
+        });
     let appearance = Appearance {
+        close,
         theme: mode.filter(|mode| *mode != Mode::Scheduled || night.is_some()),
         night,
         seed: seed.and_then(color),
@@ -189,7 +197,8 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
         reduced: None,
     };
     let interval = interval(row, "reportInterval");
-    let ignored_preference = (has_schedule && night.is_none())
+    let ignored_preference = (row.contains_key("closeAction") && close.is_none())
+        || (has_schedule && night.is_none())
         || (row.contains_key("themeMode") && appearance.theme.is_none())
         || (seed.is_some() && appearance.seed.is_none())
         || (swatch.is_some() && appearance.swatch.is_none())
@@ -199,7 +208,7 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     if appearance == Appearance::default() && interval.is_none() && rules.is_empty() {
         // A recognized config with no portable values is authoritative. Do
         // not revive older exclusions or preferences from a different copy.
-        return Err("旧配置没有可导入的外观、5–3600 秒间隔或排除项。");
+        return Err("旧配置没有可导入的外观、窗口、间隔或排除项。");
     }
     Ok(Some(Settings {
         appearance,

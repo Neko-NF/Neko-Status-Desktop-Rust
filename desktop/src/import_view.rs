@@ -296,6 +296,7 @@ impl Desktop {
                     Source::Sample,
                     "演示 · 合成旧版配置",
                     Preferences {
+                        close: preferences::CloseAction::Ask,
                         mode: Mode::Dark,
                         accent: Accent::Custom(0x755bc4),
                         still: true,
@@ -564,6 +565,21 @@ impl Desktop {
                     ))
                 },
             )
+            .when(
+                review.next.mode == Mode::Scheduled
+                    && review.next.night.start == review.next.night.end,
+                |e| e.child(text("深色时段起止相同，将全天使用浅色。", 13., p.warning)),
+            )
+            .when(self.prefs.close != review.next.close, |e| {
+                e.child(line(
+                    "关闭窗口时",
+                    format!(
+                        "{}  →  {}",
+                        self.prefs.close.label(),
+                        review.next.close.label()
+                    ),
+                ))
+            })
             .when(self.prefs.accent != review.next.accent, |e| {
                 e.child(line(
                     "主题色",

@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! GPUI only owns the visible surface. The Windows resident owns live samples.
+mod background;
 mod chart;
 mod conflict;
 mod connection;
@@ -31,6 +32,8 @@ mod sensors;
 mod session;
 mod settings;
 mod sharing;
+#[cfg(any(windows, test))]
+mod startup;
 mod system_accent;
 mod vault;
 
@@ -148,6 +151,20 @@ enum Intent {
     PreviewSettings,
     CancelImport,
     CommitImport,
+    AskOnClose,
+    TrayOnClose,
+    ExitOnClose,
+    CancelClose,
+    KeepRunning,
+    QuitNow,
+    #[cfg(windows)]
+    EnableStartup,
+    #[cfg(windows)]
+    DisableStartup,
+    #[cfg(windows)]
+    RefreshStartup,
+    #[cfg(windows)]
+    SystemStartup,
     Forget,
 }
 use Intent::*;
@@ -164,6 +181,11 @@ struct Desktop {
     page: Page,
     history: History,
     tray: bool,
+    ask_close: bool,
+    #[cfg(windows)]
+    startup: Option<startup::State>,
+    #[cfg(windows)]
+    startup_error: Option<&'static str>,
     fixed: Option<u64>,
     minutes: u8,
     interval: u32,
@@ -320,6 +342,11 @@ impl Desktop {
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
+            #[cfg(windows)]
+            if w.is_window_active() && s.page == Page::Settings && !s.ask_close {
+                s.refresh_startup();
+                cx.notify();
+            }
             if !w.is_window_active() {
                 s.shortcut_down = false;
                 s.shortcut_release = None;
@@ -333,16 +360,9 @@ impl Desktop {
         })
         .detach();
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            if let Some(view) = weak.upgrade() {
-                view.update(cx, |s, cx| {
-                    s.leave_lab(cx);
-                    if !s.tray {
-                        s.host.borrow_mut().exit(false);
-                    }
-                });
-            }
-            true
+        window.on_window_should_close(cx, move |w, cx| {
+            weak.upgrade()
+                .is_none_or(|view| view.update(cx, |s, cx| s.should_close(w, cx)))
         });
         let app = Self {
             host,
@@ -363,6 +383,11 @@ impl Desktop {
             page,
             history,
             tray,
+            ask_close: false,
+            #[cfg(windows)]
+            startup: None,
+            #[cfg(windows)]
+            startup_error: None,
             fixed,
             minutes: 5,
             interval: profile.interval,
@@ -474,7 +499,16 @@ impl Desktop {
         {
             self.transfer.dismiss();
         }
+        if self.ask_close && !matches!(id, CancelClose | KeepRunning | QuitNow | Pause) {
+            return;
+        }
         match id {
+            CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
+            AskOnClose | TrayOnClose | ExitOnClose => self.choose_close(id, cx),
+            #[cfg(windows)]
+            EnableStartup | DisableStartup | RefreshStartup | SystemStartup => {
+                return self.startup_action(id, w, cx);
+            }
             PreviewSettings | CancelImport | CommitImport => {
                 return self.transfer_action(id, w, cx);
             }
@@ -534,6 +568,10 @@ impl Desktop {
                     }
                     _ => Page::Privacy,
                 };
+                #[cfg(windows)]
+                if self.page == Page::Settings {
+                    self.refresh_startup();
+                }
                 if matches!(id, Details | RecoverSettings) {
                     focus = Back;
                 }
@@ -573,7 +611,7 @@ impl Desktop {
     // This shortcut may open a review, never select scope or commit anything.
     fn capture_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = &e.keystroke;
-        if key.key != "enter" {
+        if self.ask_close || key.key != "enter" {
             return;
         }
         // Some backends deliver repeat as a release/press pair, with no
@@ -625,9 +663,19 @@ impl Desktop {
                 cx.quit();
                 return;
             }
-            (true, "w") | (false, "escape")
-                if key.modifiers.control || self.page == Page::Overview =>
-            {
+            (false, "escape") if self.ask_close => CancelClose,
+            _ if self.ask_close => return,
+            (true, "w") => {
+                cx.stop_propagation();
+                if !self.tray && self.prefs.close == preferences::CloseAction::Tray {
+                    self.leave_lab(cx);
+                    w.minimize_window();
+                } else if self.should_close(w, cx) {
+                    w.remove_window();
+                }
+                return;
+            }
+            (false, "escape") if self.page == Page::Overview => {
                 self.leave_lab(cx);
                 cx.stop_propagation();
                 if self.tray {
@@ -677,6 +725,7 @@ impl Desktop {
                 | StartShare
                 | CommitImport
                 | SaveRules
+                | KeepRunning
                 | Pause
         );
         let primary = primary && !(id == Details && self.host.borrow().snapshot().active);
@@ -905,6 +954,9 @@ impl Desktop {
             .py(px(12.));
         match self.page {
             Page::Settings => {
+                if self.ask_close {
+                    return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
+                }
                 let viewport = w.viewport_size();
                 let layouts = viewport.width.as_f32() >= 950. && viewport.height.as_f32() >= 600.;
                 return self.settings(body, narrow, area >= 916., layouts, cx);
@@ -945,6 +997,9 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.ask_close {
+            return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
+        }
         let viewport = w.viewport_size();
         let width = viewport.width.as_f32();
         let height = viewport.height.as_f32();
