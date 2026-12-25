@@ -70,11 +70,43 @@ impl Permit {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Open,
+    Choose,
+    Save,
+    Remove,
+    Clear,
+}
+
+impl Operation {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Open => "正在读取常用服务器…",
+            Self::Choose => "正在核对地址…",
+            Self::Save => "正在保存地址…",
+            Self::Remove => "正在移除地址…",
+            Self::Clear => "正在清除列表…",
+        }
+    }
+
+    pub(super) fn editing(self) -> bool {
+        matches!(self, Self::Save | Self::Remove | Self::Clear)
+    }
+
+    pub(super) fn keeps_address(self, issue: &Problem) -> bool {
+        matches!(self, Self::Open)
+            && matches!(
+                issue,
+                Problem::Expired | Problem::Interrupted | Problem::Unavailable | Problem::Busy
+            )
+    }
+}
+
 pub(super) struct Pending {
     permit: Arc<Permit>,
     reply: mpsc::Receiver<Answer>,
-    pub(super) title: &'static str,
-    pub(super) editing: bool,
+    pub(super) operation: Operation,
 }
 
 impl Drop for Pending {
@@ -85,14 +117,14 @@ impl Drop for Pending {
 
 impl Pending {
     pub(super) fn start(job: Job, epoch: u64, window: guard::Foreground) -> Result<Self, Problem> {
-        let title = match &job {
-            Job::Open => "正在读取常用服务器…",
-            Job::Choose(..) => "正在核对地址…",
-            Job::Apply(_, Change::Save(..)) => "正在保存地址…",
-            Job::Apply(_, Change::Remove(..)) => "正在移除地址…",
-            Job::Apply(_, Change::ClearDamaged) => "正在清除列表…",
+        let operation = match &job {
+            Job::Open => Operation::Open,
+            Job::Choose(..) => Operation::Choose,
+            Job::Apply(_, Change::Save(..)) => Operation::Save,
+            Job::Apply(_, Change::Remove(..)) => Operation::Remove,
+            Job::Apply(_, Change::ClearDamaged) => Operation::Clear,
         };
-        Self::spawn(title, matches!(job, Job::Apply(..)), move |permit| {
+        Self::spawn(operation, move |permit| {
             let foreground = || window.valid() && epoch == guard::generation();
             if !foreground() || !permit.fresh() || permit.state.load(Ordering::Acquire) != READY {
                 return Err(Problem::Interrupted);
@@ -114,8 +146,7 @@ impl Pending {
     }
 
     fn spawn(
-        title: &'static str,
-        editing: bool,
+        operation: Operation,
         run: impl FnOnce(&Permit) -> Answer + Send + 'static,
     ) -> Result<Self, Problem> {
         if BUSY.swap(true, Ordering::AcqRel) {
@@ -140,8 +171,7 @@ impl Pending {
         Ok(Self {
             permit,
             reply,
-            title,
-            editing,
+            operation,
         })
     }
 
@@ -194,11 +224,28 @@ mod tests {
     }
 
     #[test]
+    fn only_opening_an_unavailable_list_keeps_the_unsubmitted_address() {
+        for issue in [Problem::Unavailable, Problem::Expired, Problem::Interrupted] {
+            assert!(Operation::Open.keeps_address(&issue));
+            for job in [
+                Operation::Choose,
+                Operation::Save,
+                Operation::Remove,
+                Operation::Clear,
+            ] {
+                assert!(!job.keeps_address(&issue));
+            }
+        }
+        assert!(!Operation::Open.keeps_address(&Problem::Changed));
+        assert!(!Operation::Open.keeps_address(&Problem::Unconfirmed));
+    }
+
+    #[test]
     fn a_stalled_operation_cannot_queue_a_second_call_or_commit_after_dismissal() {
         let (entered, started) = mpsc::channel();
         let (release, resume) = mpsc::channel();
         let (report, result) = mpsc::channel();
-        let pending = Pending::spawn("", true, move |permit| {
+        let pending = Pending::spawn(Operation::Save, move |permit| {
             entered.send(()).unwrap();
             resume.recv_timeout(LIMIT).unwrap();
             report.send(permit.commit()).unwrap();
@@ -209,7 +256,7 @@ mod tests {
         assert!(pending.poll().is_none());
         drop(pending);
         assert!(matches!(
-            Pending::spawn("", false, |_| unreachable!()),
+            Pending::spawn(Operation::Open, |_| unreachable!()),
             Err(Problem::Busy)
         ));
         release.send(()).unwrap();
@@ -228,8 +275,11 @@ mod tests {
                     wall: SystemTime::now() - LIMIT,
                 }),
                 reply,
-                title: "",
-                editing: state == SENT,
+                operation: if state == SENT {
+                    Operation::Save
+                } else {
+                    Operation::Choose
+                },
             };
             assert!(matches!(pending.poll(),Some(Err(why)) if why == problem));
         }

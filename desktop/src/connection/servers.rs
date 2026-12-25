@@ -108,7 +108,11 @@ impl Manager {
 
     fn problem(&mut self, issue: Problem) {
         if self.waiting() || matches!(issue, Problem::Changed | Problem::Unavailable) {
-            if let Some((_, address)) = &mut self.back {
+            let opening = matches!(
+                &self.storage,
+                Storage::Waiting(request) if request.operation.keeps_address(&issue)
+            );
+            if !opening && let Some((_, address)) = &mut self.back {
                 address.clear();
             }
             self.storage = Storage::Failed(issue);
@@ -320,7 +324,7 @@ impl Desktop {
             if id != CancelDevice {
                 return;
             }
-            if request.editing {
+            if request.operation.editing() {
                 list.problem(request.cancel());
                 cx.notify();
                 return;

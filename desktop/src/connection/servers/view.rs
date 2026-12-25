@@ -52,15 +52,15 @@ impl Desktop {
             let mut controls = actions().child(button(CancelDevice, done));
             match &list.storage {
                 Storage::Waiting(request) => {
-                    let cancel = if request.editing {
+                    let cancel = if request.operation.editing() {
                         "停止等待"
                     } else {
                         "取消"
                     };
                     return panel
                         .child(heading)
-                        .child(text(request.title, 14., p.text))
-                        .when(request.editing, |e| {
+                        .child(text(request.operation.title(), 14., p.text))
+                        .when(request.operation.editing(), |e| {
                             e.child(note("停止等待不会撤回已提交的更改。"))
                         })
                         .child(actions().child(button(CancelDevice, cancel)));
