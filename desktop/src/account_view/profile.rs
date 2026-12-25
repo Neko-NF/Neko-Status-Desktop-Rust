@@ -248,9 +248,9 @@ impl Desktop {
         let button = |id, label| self.account_button(id, label, cx);
         let info = |label, value: &str| {
             row()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .w_full()
-                .child(text(label, 14., p.quiet).w(px(56.)).flex_none())
+                .child(text(label, 14., p.quiet).w(dp(56.)).flex_none())
                 .child(col().flex_1().child(connection::destination(value, p)))
         };
         if let Some(index) = editor.conflict() {
@@ -295,7 +295,7 @@ impl Desktop {
                 ))
                 .child(
                     row()
-                        .gap(px(8.))
+                        .gap(dp(8.))
                         .flex_wrap()
                         .child(button(
                             UseServerValue,
@@ -320,11 +320,11 @@ impl Desktop {
         }
         let disabled = |label: &'static str| {
             row()
-                .w(px(116.))
-                .h(px(36.))
+                .w(dp(116.))
+                .h(dp(36.))
                 .justify_center()
                 .bg(rgb(p.base))
-                .rounded(px(8.))
+                .rounded(dp(8.))
                 .id("account-save-disabled")
                 .role(Role::Button)
                 .aria_label(label)
@@ -346,7 +346,7 @@ impl Desktop {
             ))
             .child(
                 col()
-                    .gap(px(6.))
+                    .gap(dp(6.))
                     .w_full()
                     .child(info(
                         "账号",
@@ -367,7 +367,7 @@ impl Desktop {
                 });
             return panel.child(
                 row()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .flex_wrap()
                     .child(button(CancelAccount, "返回修改"))
                     .when(show_clear, |e| {
@@ -387,7 +387,7 @@ impl Desktop {
             );
         }
         panel = panel.child(entry(0)).child(entry(1));
-        let mut actions = row().gap(px(8.)).flex_wrap();
+        let mut actions = row().gap(dp(8.)).flex_wrap();
         if !active {
             if !who.check_password && who.renewal_until > account::now() {
                 actions = actions.child(button(RenewLogin, "继续登录"));

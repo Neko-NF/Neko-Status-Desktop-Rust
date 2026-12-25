@@ -219,6 +219,7 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
         });
     let screenshot = timing(row);
     let portable = Portable {
+        scale: value(row, "uiScale").and_then(|s| from_str(s).ok()),
         screenshot,
         close,
         theme: mode.filter(|mode| *mode != Mode::Scheduled || night.is_some()),
@@ -247,6 +248,10 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
         (
             row.contains_key("closeAction") && close.is_none(),
             "关闭方式",
+        ),
+        (
+            row.contains_key("uiScale") && portable.scale.is_none(),
+            "界面缩放",
         ),
         (has_schedule && night.is_none(), "深色时间段"),
         (

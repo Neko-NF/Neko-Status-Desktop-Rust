@@ -223,7 +223,7 @@ impl Desktop {
         let entry = |label: &'static str, part| {
             let error = draft.invalid.filter(|(at, _)| *at == part);
             col()
-                .gap(px(5.))
+                .gap(dp(5.))
                 .w_full()
                 .child(bold(label, 14., p.text))
                 .child(Input::new(draft.input(part)).aria_label(label))
@@ -241,7 +241,7 @@ impl Desktop {
         };
         let actions = row()
             .flex_wrap()
-            .gap(px(8.))
+            .gap(dp(8.))
             .when(!preview, |e| {
                 e.child(self.submit_when_ready(SubmitRegistration, "确认注册", draft.remaining, cx))
             })
@@ -290,7 +290,7 @@ impl Desktop {
             ))
             .child(
                 row()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .flex_wrap()
                     .child(action(LoginExisting, "去登录"))
                     .when(edit, |e| e.child(action(ChooseName, "更改用户名")))

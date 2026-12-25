@@ -100,16 +100,16 @@ impl Desktop {
         };
         let dialog = col()
             .w_full()
-            .max_w(px(450.))
-            .p(px(20.))
-            .gap(px(16.))
+            .max_w(dp(450.))
+            .p(dp(if narrow { 14. } else { 20. }))
+            .gap(dp(if narrow { 10. } else { 16. }))
             .bg(rgb(p.surface))
-            .rounded(px(14.))
+            .rounded(dp(14.))
             .border_1()
             .border_color(rgb(p.line))
             .child(
                 row()
-                    .gap(px(10.))
+                    .gap(dp(10.))
                     .child(logo(p.accent))
                     .child(bold("关闭窗口", 20., p.text)),
             )
@@ -127,19 +127,19 @@ impl Desktop {
             .when(active, |e| e.child(row().child(button(Pause, "暂停上报"))))
             .child(if narrow {
                 col()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .w_full()
                     .child(button(KeepRunning, keep))
                     .child(
                         row()
-                            .gap(px(8.))
+                            .gap(dp(8.))
                             .w_full()
                             .child(button(CancelClose, "取消"))
                             .child(button(QuitNow, "退出程序")),
                     )
             } else {
                 row()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .justify_end()
                     .child(button(CancelClose, "取消"))
                     .child(button(QuitNow, "退出程序"))
@@ -150,7 +150,7 @@ impl Desktop {
             .font_family(UI_FONT)
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
-            .p(px(16.))
+            .p(dp(16.))
             .items_center()
             .justify_center()
             .on_key_down(cx.listener(Self::key))
@@ -159,7 +159,7 @@ impl Desktop {
 
     pub(super) fn background_preferences(&self, section: Div, cx: &Context<Self>) -> Div {
         let p = self.ink;
-        let mut choices = row().gap(px(4.)).flex_wrap();
+        let mut choices = row().gap(dp(4.)).flex_wrap();
         for (id, action) in [
             (AskOnClose, CloseAction::Ask),
             (TrayOnClose, CloseAction::Tray),
@@ -169,9 +169,9 @@ impl Desktop {
                 if self.prefs.close == action {
                     choices = choices.child(
                         row()
-                            .h(px(32.))
-                            .px(px(9.))
-                            .rounded(px(8.))
+                            .h(dp(32.))
+                            .px(dp(9.))
+                            .rounded(dp(8.))
                             .bg(rgb(p.base))
                             .border_1()
                             .border_color(rgb(p.line))
@@ -182,8 +182,8 @@ impl Desktop {
             }
             choices = choices.child(
                 self.button(id, action.label(), action == self.prefs.close, cx)
-                    .h(px(32.))
-                    .px(px(9.))
+                    .h(dp(32.))
+                    .px(dp(9.))
                     .child(action.label())
                     .a11y_disabled(false),
             );
@@ -319,7 +319,7 @@ impl Desktop {
                             cx,
                         )
                         .border_color(rgb(p.muted))
-                        .h(px(32.))
+                        .h(dp(32.))
                         .child(label)
                         .a11y_disabled(false),
                     ),

@@ -3,7 +3,9 @@ use crate::palette::{Accent, PRESETS, Scheme};
 use gpui_kit::WindowAppearance;
 use std::path::PathBuf;
 mod profile;
+mod scale;
 pub use profile::{Profile, Revisions};
+pub use scale::UiScale;
 
 pub const REPORT_SECONDS: std::ops::RangeInclusive<u32> = 5..=3600;
 pub const SCREENSHOT_SECONDS: std::ops::RangeInclusive<u32> = 10..=u32::MAX;
@@ -121,6 +123,7 @@ impl CloseAction {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
+    pub scale: UiScale,
     pub close: CloseAction,
     pub screenshot: ScreenshotTiming,
     pub mode: Mode,
@@ -135,6 +138,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            scale: UiScale::default(),
             close: CloseAction::default(),
             screenshot: ScreenshotTiming::default(),
             mode: Mode::System,
@@ -279,6 +283,7 @@ impl Preferences {
             None => Accent::Preset(value.parse().ok()?),
         };
         let prefs = Self {
+            scale: UiScale::default(),
             close: CloseAction::default(),
             screenshot: ScreenshotTiming::default(),
             mode,
@@ -329,6 +334,7 @@ mod tests {
                 Accent::Custom(0x001aff),
             ] {
                 let prefs = Preferences {
+                    scale: UiScale::default(),
                     close: CloseAction::default(),
                     screenshot: ScreenshotTiming::default(),
                     mode,

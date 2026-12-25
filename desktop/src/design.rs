@@ -8,6 +8,35 @@ pub const UI_FONT: &str = if cfg!(windows) {
     "Noto Sans CJK SC"
 };
 pub const MAX_BODY: f32 = 1840.;
+const BASE_REM: f32 = 16.;
+
+// Use rem units for app layout. Keep OS coordinates, hit tests, bitmap
+// dimensions and one-pixel hairlines in logical pixels.
+pub fn dp(value: f32) -> Rems {
+    rems(value / BASE_REM)
+}
+
+pub fn ui_factor(window: &Window) -> f32 {
+    window.rem_size().as_f32() / BASE_REM
+}
+
+pub fn scale_window(window: &mut Window, pref: crate::preferences::UiScale) {
+    let viewport = window.viewport_size();
+    let fit = pref.fitted(viewport.width.as_f32(), viewport.height.as_f32());
+    window.set_rem_size(px(BASE_REM * f32::from(fit) / 100.));
+}
+
+// Kit exposes discrete switch sizes even when the surrounding text uses rem.
+// Keep the standard hit target at smaller stops.
+pub fn toggle_switch(id: &'static str, window: &Window) -> component::switch::Switch {
+    use component::Sizable as _;
+    let switch = component::switch::Switch::new(id);
+    if ui_factor(window) >= 1.25 {
+        switch.large()
+    } else {
+        switch
+    }
+}
 
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -17,8 +46,8 @@ pub fn col() -> Div {
 }
 pub fn text(value: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px((size * 1.45).round()))
+        .text_size(dp(size))
+        .line_height(dp((size * 1.45).round()))
         .text_color(rgb(color))
         .child(value.into())
 }
@@ -29,7 +58,7 @@ pub fn bold(value: impl Into<SharedString>, size: f32, color: u32) -> Div {
 pub fn logo(color: u32) -> Svg {
     svg()
         .data(include_bytes!("../assets/brand/neko.svg"))
-        .size(px(34.))
+        .size(dp(34.))
         .text_color(rgb(color))
 }
 
@@ -137,7 +166,7 @@ impl Icon {
         );
         svg()
             .data(data.as_bytes())
-            .size(px(side))
+            .size(dp(side))
             .text_color(rgb(color))
             .flex_none()
     }

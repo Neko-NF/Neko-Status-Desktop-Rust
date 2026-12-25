@@ -47,6 +47,7 @@ const SOURCES: [(&str, [&str; 2]); 5] = [
 
 #[derive(PartialEq, Default)]
 pub struct Portable {
+    pub scale: Option<crate::preferences::UiScale>,
     pub screenshot: Option<crate::preferences::ScreenshotTiming>,
     pub close: Option<crate::preferences::CloseAction>,
     pub theme: Option<Mode>,
@@ -60,6 +61,7 @@ impl Portable {
     pub fn apply(&self, current: Preferences) -> Preferences {
         let accent = self.seed.map(Accent::Custom).unwrap_or(current.accent);
         Preferences {
+            scale: self.scale.unwrap_or(current.scale),
             close: self.close.unwrap_or(current.close),
             screenshot: self.screenshot.unwrap_or(current.screenshot),
             mode: self.theme.unwrap_or(current.mode),

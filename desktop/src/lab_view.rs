@@ -106,7 +106,7 @@ impl Desktop {
                 .when(!matches!(id, Start | Confirm), |e| e.bg(rgb(p.surface)))
                 .child(label)
         };
-        let mut buttons = row().gap(px(12.)).h(px(36.));
+        let mut buttons = row().gap(dp(12.)).h(dp(36.));
         match status {
             Status::Paired => {
                 buttons = buttons.child(action(Forget, "解除模拟配对").a11y_disabled(false))
@@ -114,7 +114,7 @@ impl Desktop {
             Status::Checking | Status::Candidate => {
                 buttons = buttons.child(
                     action(Cancel, "取消")
-                        .w(px(108.))
+                        .w(dp(108.))
                         .justify_center()
                         .a11y_disabled(false),
                 );
@@ -125,18 +125,18 @@ impl Desktop {
             _ => {
                 buttons = buttons.child(
                     action(Start, "开始本机演练")
-                        .w(px(108.))
+                        .w(dp(108.))
                         .justify_center()
-                        .px(px(5.))
+                        .px(dp(5.))
                         .a11y_disabled(false),
                 )
             }
         }
         col()
             .w_full()
-            .gap(px(10.))
-            .p(px(16.))
-            .rounded(px(12.))
+            .gap(dp(10.))
+            .p(dp(16.))
+            .rounded(dp(12.))
             .bg(rgb(p.banner))
             .child(bold("配对演练 · 合成身份", 16., p.text))
             .child(text(message, 14., p.text))

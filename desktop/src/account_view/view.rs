@@ -42,13 +42,13 @@ impl Desktop {
     ) -> Div {
         let p = self.ink;
         let host = self.host.borrow();
-        let panel = panel.py(px(if narrow { 16. } else { 22. })).gap(px(14.));
+        let panel = panel.py(dp(if narrow { 16. } else { 22. })).gap(dp(14.));
         let title = |s| bold(s, 18., p.text);
         let note = |s| text(s, 14., p.quiet);
         let button = |id, label| self.account_button(id, label, cx);
         if self.user.drop_target() && self.user.epoch == guard::generation() && w.is_visible() {
             return body
-                .max_w(px(720.))
+                .max_w(dp(720.))
                 .child(self.hidden_drop_target(panel, cx));
         }
         if self.user.task.is_none()
@@ -63,7 +63,7 @@ impl Desktop {
             );
         }
         if self.connect.servers_open() {
-            return body.max_w(px(720.)).child(self.saved_servers(panel, cx));
+            return body.max_w(dp(720.)).child(self.saved_servers(panel, cx));
         }
         let short_crop = self
             .user
@@ -71,7 +71,7 @@ impl Desktop {
             .as_ref()
             .is_some_and(|edit| edit.short_crop(tall));
         if short_crop {
-            body = col().gap(px(8.)).w_full();
+            body = col().gap(dp(8.)).w_full();
         }
         if let Some(message) = self
             .user
@@ -89,8 +89,8 @@ impl Desktop {
             body = body.child(
                 text(label, 14., color)
                     .w_full()
-                    .p(px(12.))
-                    .rounded(px(8.))
+                    .p(dp(12.))
+                    .rounded(dp(8.))
                     .bg(rgb(p.surface)),
             );
         }
@@ -98,16 +98,16 @@ impl Desktop {
             && let Status::Known(who) = host.account.status()
         {
             return body
-                .max_w(px(720.))
-                .child(self.avatar_view(panel, photo, who, narrow, short_crop, cx));
+                .max_w(dp(720.))
+                .child(self.avatar_view(panel, photo, who, narrow, tall, cx));
         }
         if let Some(editor) = &self.user.editor
             && matches!(self.user.confirm, None | Some((SubmitAccount, _)))
             && !host.account.busy()
         {
             return body
-                .max_w(px(568.))
-                .child(self.account_form(panel, editor, narrow, cx));
+                .max_w(dp(568.))
+                .child(self.account_form(panel, editor, narrow, w, cx));
         }
         let panel = match host.account.status() {
             Status::Pending(job) => {
@@ -149,6 +149,7 @@ impl Desktop {
         mut panel: Div,
         editor: &Editor,
         narrow: bool,
+        w: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
@@ -159,7 +160,7 @@ impl Desktop {
         let entry = |i: usize| {
             let (label, input) = &editor.inputs[i];
             col()
-                .gap(px(6.))
+                .gap(dp(6.))
                 .w_full()
                 .child(bold(*label, 14., p.text))
                 .child(Input::new(input).aria_label(*label))
@@ -171,7 +172,7 @@ impl Desktop {
             return panel
                 .child(
                     row()
-                        .gap(px(10.))
+                        .gap(dp(10.))
                         .child(Icon::Account.draw(p.accent, 22.))
                         .child(bold("登录 / 注册", 19., p.text)),
                 )
@@ -179,7 +180,7 @@ impl Desktop {
                 .child(entry(0))
                 .child(
                     row()
-                        .gap(px(8.))
+                        .gap(dp(8.))
                         .flex_wrap()
                         .child(button(EnterServer, "继续"))
                         .when(self.account_choosing_site(), |e| {
@@ -219,7 +220,7 @@ impl Desktop {
             };
             panel = panel.child(
                 row()
-                    .gap(px(5.))
+                    .gap(dp(5.))
                     .child(tab(AccountLogin, "账号登录", is_login))
                     .child(tab(AccountRegister, "注册账号", !is_login)),
             );
@@ -228,11 +229,11 @@ impl Desktop {
         };
         panel = panel.child(
             row()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .child(
                     col()
                         .flex_1()
-                        .gap(px(4.))
+                        .gap(dp(4.))
                         .child(note("服务器"))
                         .child(connection::destination(website, p)),
                 )
@@ -246,10 +247,10 @@ impl Desktop {
         if is_login {
             panel = panel.child(
                 row()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .flex_wrap()
                     .child(
-                        Switch::new("account-remember")
+                        toggle_switch("account-remember", w)
                             .label("记住登录")
                             .color(rgb(p.accent))
                             .checked(editor.remember)
@@ -286,14 +287,14 @@ impl Desktop {
             .child(note(hint))
             .child(
                 row()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .flex_wrap()
                     .child(self.submit_when_ready(SubmitAccount, primary, seconds, cx))
                     .when(mode == Mode::Password, |e| {
                         e.child(button(CancelAccount, "取消"))
                     }),
             )
-            .when(!narrow, |e| e.gap(px(16.)))
+            .when(!narrow, |e| e.gap(dp(16.)))
     }
 }
 
@@ -325,7 +326,7 @@ impl Desktop {
         panel = panel
             .child(
                 row()
-                    .gap(px(12.))
+                    .gap(dp(12.))
                     .when_else(
                         active && self.user.icon.is_some(),
                         |e| e.child(self.current_avatar(48.)),
@@ -352,7 +353,7 @@ impl Desktop {
             .child(
                 col()
                     .w_full()
-                    .gap(px(7.))
+                    .gap(dp(7.))
                     .when_some(who.profile, |e, profile| {
                         e.child(connection::destination(&profile.username, p))
                             .child(note(match (profile.admin, profile.email.is_some()) {
@@ -385,13 +386,13 @@ impl Desktop {
             };
             return panel.child(note(explain)).child(
                 row()
-                    .gap(px(10.))
+                    .gap(dp(10.))
                     .flex_wrap()
                     .child(button(CancelAccount, "取消"))
                     .when_else(
                         at.elapsed() >= Duration::from_millis(600),
                         |e| e.child(self.submit_when_ready(ConfirmAccount, action, delay, cx)),
-                        |e| e.child(text(action, 14., p.quiet).px(px(10.)).a11y_disabled(true)),
+                        |e| e.child(text(action, 14., p.quiet).px(dp(10.)).a11y_disabled(true)),
                     ),
             );
         }
@@ -417,7 +418,7 @@ impl Desktop {
             });
         if active || renew {
             let actions = row()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .flex_wrap()
                 .when(active, |e| {
                     e.child(self.submit_when_ready(
@@ -438,7 +439,7 @@ impl Desktop {
         }
         panel.child(
             row()
-                .gap(px(if narrow { 4. } else { 12. }))
+                .gap(dp(if narrow { 4. } else { 12. }))
                 .flex_wrap()
                 .child(button(SignOut, "退出登录"))
                 .child(button(RemoveLogin, "仅在本机退出")),

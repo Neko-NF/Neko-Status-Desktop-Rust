@@ -35,12 +35,12 @@ impl Desktop {
                 "已停发"
             };
             let mut surface = col()
-                .w(px(width))
-                .h(px(height))
-                .px(px(if compact { 14. } else { 22. }))
-                .gap(px(if compact { 5. } else { 14. }))
+                .w(dp(width))
+                .h(dp(height))
+                .px(dp(if compact { 14. } else { 22. }))
+                .gap(dp(if compact { 5. } else { 14. }))
                 .bg(rgb(p.banner))
-                .rounded(px(14.))
+                .rounded(dp(14.))
                 .flex_none()
                 .justify_center();
             let address = text(target, 14., p.text).w_full().truncate();
@@ -49,12 +49,12 @@ impl Desktop {
                 let line = || div().h(px(1.)).bg(rgb(p.line));
                 surface = surface
                     .justify_start()
-                    .pt(px(24.))
-                    .pb(px(20.))
-                    .gap(px(12.))
+                    .pt(dp(24.))
+                    .pb(dp(20.))
+                    .gap(dp(12.))
                     .child(
                         row()
-                            .gap(px(9.))
+                            .gap(dp(9.))
                             .child(Icon::Shield.draw(p.accent, 20.))
                             .child(bold(heading, 23., p.text)),
                     )
@@ -69,8 +69,8 @@ impl Desktop {
                     .child(text(report.receipt, 14., p.text))
                     .child(
                         row()
-                            .mt(px(6.))
-                            .gap(px(8.))
+                            .mt(dp(6.))
+                            .gap(dp(8.))
                             .when(report.active, |e| e.child(pause))
                             .child(details),
                     )
@@ -80,8 +80,8 @@ impl Desktop {
                             e.child(div().flex_1()).child(
                                     img(self.art[2 + usize::from(self.scheme == Scheme::Night)]
                                         .clone())
-                                    .w(px(width - 44.))
-                                    .h(px((width - 44.) * 0.45)),
+                                    .w(dp(width - 44.))
+                                    .h(dp((width - 44.) * 0.45)),
                                 )
                         },
                     );
@@ -94,7 +94,7 @@ impl Desktop {
                 let label = col()
                     .min_w_0()
                     .flex_1()
-                    .gap(px(4.))
+                    .gap(dp(4.))
                     .child(bold(
                         if width < 450. && report.scope.screen {
                             match report.scope.app {
@@ -112,7 +112,7 @@ impl Desktop {
                     ))
                     .child(address);
                 let line = row()
-                    .gap(px(10.))
+                    .gap(dp(10.))
                     .child(label)
                     .when(report.active, |e| e.child(pause))
                     .when(!report.active || width >= 480., |e| e.child(details));
@@ -130,11 +130,11 @@ impl Desktop {
             .bg(rgb(p.banner))
             .overflow_hidden()
             .flex_none()
-            .rounded(px(14.))
+            .rounded(dp(14.))
             .border_1()
             .border_color(rgb(p.line))
-            .h(px(height))
-            .w(px(width));
+            .h(dp(height))
+            .w(dp(width));
         if show_art {
             let art_width = if split {
                 width - 2.
@@ -146,8 +146,8 @@ impl Desktop {
                     .absolute()
                     .bottom_0()
                     .right(px(1.))
-                    .w(px(art_width))
-                    .h(px(art_width * if split { 0.45 } else { 0.36 }))
+                    .w(dp(art_width))
+                    .h(dp(art_width * if split { 0.45 } else { 0.36 }))
                     .child(
                         img(self.art
                             [usize::from(self.scheme == Scheme::Night) + 2 * usize::from(split)]
@@ -162,18 +162,18 @@ impl Desktop {
             "仅本机"
         };
         let status = col()
-            .gap(px(4.))
+            .gap(dp(4.))
             .when(!compact && height >= 150., |e| {
                 e.child(
                     row()
-                        .gap(px(8.))
+                        .gap(dp(8.))
                         .child(Icon::Monitor.draw(p.quiet, 16.))
                         .child(text("这台电脑", 13., p.quiet)),
                 )
             })
             .child(
                 row()
-                    .gap(px(12.))
+                    .gap(dp(12.))
                     .child(bold(title, if compact { 17. } else { 26. }, p.text)),
             )
             .child(text(
@@ -242,12 +242,12 @@ impl Desktop {
             col().justify_center()
         }
         .size_full()
-        .px(px(if compact { 12. } else { 26. }))
+        .px(dp(if compact { 12. } else { 26. }))
         .child(status)
         .when(split, |e| {
             e.justify_start()
-                .pt(px(28.))
-                .gap(px(spacing))
+                .pt(dp(28.))
+                .gap(dp(spacing))
                 .child(div().h(px(1.)).bg(rgb(p.line)))
                 .child(extra("设备配对", self.pairing_text()))
                 .child(extra("上报范围", "无"))
@@ -255,7 +255,7 @@ impl Desktop {
         })
         .child(
             row()
-                .when(!compact, |e| e.mt(px(if split { 6. } else { 12. })))
+                .when(!compact, |e| e.mt(dp(if split { 6. } else { 12. })))
                 .child(main.a11y_disabled(false)),
         );
         let bar = bar.when(summary_fits, |bar| {
@@ -285,7 +285,7 @@ impl Desktop {
                     .child(bold(value, 14., p.text))
             };
             bar.mt_0()
-                .child(div().h(px(1.)).mt(px(14.)).bg(rgb(p.line)))
+                .child(div().h(px(1.)).mt(dp(14.)).bg(rgb(p.line)))
                 .child(bold(
                     format!("近 {} 分钟 · 均值 / 峰值", self.minutes),
                     15.,
@@ -367,12 +367,13 @@ impl Desktop {
                 .text_system()
                 .shape_line(
                     label.to_owned().into(),
-                    px(size),
+                    px(size * ui_factor(window)),
                     &[style.to_run(label.len())],
                     None,
                 )
                 .width
                 .as_f32()
+                / ui_factor(window)
         };
         let lane = (width - 2. * pad - 2.) / 3.;
         let reading =
@@ -393,22 +394,29 @@ impl Desktop {
                 });
                 col()
                     .flex_1()
-                    .gap(px(4.))
+                    .gap(dp(4.))
                     .child(
                         row()
-                            .gap(px(7.))
+                            .gap(dp(7.))
                             .child(glyph.draw(tint, if dense { 15. } else { 18. }))
                             .child(bold(label, if dense { 12. } else { 14. }, p.quiet)),
                     )
                     .child(
                         row()
                             .items_baseline()
-                            .gap(px(10.))
+                            .gap(dp(10.))
                             .child(bold(value, size, tint))
                             .when_some(info, |e, v| e.child(text(v, 13., p.quiet))),
                     )
             };
-        let vertical = if short { 10. } else { 20. };
+        let snug = dense && height < 204.;
+        let vertical = if snug {
+            6.
+        } else if short {
+            10.
+        } else {
+            20.
+        };
         let readings = row()
             .w_full()
             .flex_none()
@@ -468,19 +476,19 @@ impl Desktop {
         );
         let legend = |name: &'static str, color: u32, round: bool| {
             row()
-                .gap(px(5.))
+                .gap(dp(5.))
                 .child(
                     div()
-                        .size(px(8.))
-                        .rounded(px(if round { 4. } else { 1. }))
+                        .size(dp(8.))
+                        .rounded(dp(if round { 4. } else { 1. }))
                         .bg(rgb(color)),
                 )
                 .child(text(name, if dense { 11. } else { 13. }, p.quiet))
         };
         let period = |intent: Intent, label: &'static str, selected: bool| {
             self.button(intent, label, selected, cx)
-                .h(px(if dense { 24. } else { 29. }))
-                .px(px(if dense { 6. } else { 11. }))
+                .h(dp(if dense { 24. } else { 29. }))
+                .px(dp(if dense { 6. } else { 11. }))
                 .child(text(
                     label,
                     if dense { 11. } else { 13. },
@@ -492,15 +500,15 @@ impl Desktop {
             .justify_between()
             .child(
                 row()
-                    .gap(px(if dense { 9. } else { 16. }))
+                    .gap(dp(if dense { 9. } else { 16. }))
                     .when(!dense, |e| e.child(bold("使用趋势", 17., p.text)))
                     .child(legend("CPU", p.accent, true))
                     .child(legend("内存", p.memory, false)),
             )
             .child(
                 row()
-                    .p(px(2.))
-                    .rounded(px(10.))
+                    .p(dp(2.))
+                    .rounded(dp(10.))
                     .bg(rgb(p.base))
                     .child(period(Minute, "1 分钟", self.minutes == 1))
                     .child(period(Five, "5 分钟", self.minutes == 5)),
@@ -508,14 +516,20 @@ impl Desktop {
         col()
             .flex_1()
             .min_w_0()
-            .h(px(height))
+            .h(dp(height))
             .bg(rgb(p.surface))
             .border_1()
             .border_color(rgb(p.line))
-            .rounded(px(14.))
-            .px(px(pad))
-            .py(px(vertical))
-            .gap(px(if short { 7. } else { 14. }))
+            .rounded(dp(14.))
+            .px(dp(pad))
+            .py(dp(vertical))
+            .gap(dp(if snug {
+                4.
+            } else if short {
+                7.
+            } else {
+                14.
+            }))
             .child(readings)
             .child(div().h(px(1.)).bg(rgb(p.line)).flex_none())
             .child(heading)
@@ -536,9 +550,9 @@ impl Desktop {
                     ))
                     .child(
                         self.button(SystemInfo, "网络与系统信息，Ctrl+4", false, cx)
-                            .h(px(if dense { 24. } else { 30. }))
-                            .px(px(if dense { 6. } else { 10. }))
-                            .gap(px(5.))
+                            .h(dp(if dense { 24. } else { 30. }))
+                            .px(dp(if dense { 6. } else { 10. }))
+                            .gap(dp(5.))
                             .child(bold(
                                 "网络与系统信息",
                                 if dense { 12. } else { 14. },
@@ -558,7 +572,13 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Div {
         let inline_demo = width < 580. && self.fixed.is_some();
-        let pad = if width < 580. || height < 420. {
+        let reporting = self.host.borrow().snapshot().has_session;
+        // Even at 200% in a 960×640 window keep the sampling time visible.
+        // Never compress the active reporting scope to make room.
+        let snug = !reporting && width < 560. && height < 310.;
+        let pad = if snug {
+            6.
+        } else if width < 580. || height < 420. {
             10.
         } else if width < 940. {
             20.
@@ -567,12 +587,19 @@ impl Desktop {
         };
         let width = (width - 2. * pad).clamp(292., MAX_BODY);
         let top = pad.max((height - 1120.) * 0.5);
-        let height = (height - 2. * pad).clamp(290., 1120.);
+        let height = (height - 2. * pad).clamp(if snug { 258. } else { 290. }, 1120.);
         let split = self.layout == Layout::Split && width >= 850. && height >= 476.;
-        let gap = if height < 420. { 10. } else { 20. };
+        let gap = if snug {
+            6.
+        } else if height < 420. {
+            10.
+        } else {
+            20.
+        };
         let narrow = width < 560.;
-        let reporting = self.host.borrow().snapshot().has_session;
-        let hero_h = if reporting
+        let hero_h = if snug {
+            60.
+        } else if reporting
             && (narrow || height < 510. || width < 640. || self.scheme == Scheme::Contrast)
         {
             if narrow { 116. } else { 110. }
@@ -596,7 +623,13 @@ impl Desktop {
         let chart_h = if split {
             height
         } else {
-            (height - h - gap).max(if narrow { 204. } else { 275. })
+            (height - h - gap).max(if snug {
+                192.
+            } else if narrow {
+                204.
+            } else {
+                275.
+            })
         };
         let hero = self.hero(hero_w, h, split, inline_demo, cx);
         let metrics = self.metrics(chart_w, chart_h, window, cx);
@@ -605,6 +638,6 @@ impl Desktop {
         } else {
             col().child(hero).child(metrics)
         };
-        content.gap(px(gap)).w(px(width)).my(px(top))
+        content.gap(dp(gap)).w(dp(width)).my(dp(top))
     }
 }

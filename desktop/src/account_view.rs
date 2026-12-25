@@ -40,6 +40,10 @@ impl Panel {
         self.task.is_none()
     }
 
+    pub(super) fn changing_avatar(&self) -> bool {
+        self.avatar.is_some()
+    }
+
     pub fn editing(&self) -> bool {
         self.avatar.is_some()
             || self.confirm.is_some()

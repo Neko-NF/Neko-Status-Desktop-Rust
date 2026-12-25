@@ -332,9 +332,9 @@ impl Desktop {
             panel = panel.child(
                 row()
                     .w_full()
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .gap(px(8.))
+                    .p(dp(12.))
+                    .rounded(dp(8.))
+                    .gap(dp(8.))
                     .bg(rgb(p.base))
                     .id(("source", i))
                     .role(Role::Button)
@@ -354,7 +354,7 @@ impl Desktop {
                     .child(
                         col()
                             .flex_1()
-                            .gap(px(3.))
+                            .gap(dp(3.))
                             .child(bold(label, 14., p.text))
                             .when_some(item.when.as_ref(), |e, time| {
                                 e.child(text(time.clone(), 13., p.quiet))
@@ -362,7 +362,7 @@ impl Desktop {
                     )
                     .child(
                         row()
-                            .gap(px(4.))
+                            .gap(dp(4.))
                             .flex_none()
                             .child(text("预览", 14., p.accent))
                             .child(Icon::Next.draw(p.accent, 16.)),
@@ -376,7 +376,7 @@ impl Desktop {
         }
         panel.child(
             row()
-                .gap(px(8.))
+                .gap(dp(8.))
                 .child(
                     self.button(CancelImport, "取消", false, cx)
                         .child("取消")

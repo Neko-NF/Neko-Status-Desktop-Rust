@@ -38,6 +38,33 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn zoom_import_reopens_at_the_selected_stop_and_undo_restores_the_entire_profile() {
+    let dir = Fixture::new();
+    let mut profile = dir.open();
+    let prior = Preferences {
+        scale: crate::preferences::UiScale::try_from(90).unwrap(),
+        ..profile.prefs
+    };
+    assert!(profile.save(prior, 10));
+    let before = fs::read(dir.0.join(SETTINGS)).unwrap();
+    fs::create_dir_all(dir.old().parent().unwrap()).unwrap();
+    let old = r#"{"uiScale":175,"autoStart":true,"enableScreenshot":true}"#;
+    fs::write(dir.old(), old).unwrap();
+    let preview = inspect(&dir.0).unwrap();
+    assert_eq!(preview.portable.apply(prior).scale.percent(), 175);
+    assert!(profile.import(&preview, || false).is_err());
+    assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), before);
+    profile.import(&preview, || true).unwrap();
+    let mut next = dir.open();
+    assert_eq!(next.prefs.scale.percent(), 175);
+    assert_eq!(next.rollback_settings().unwrap().0.scale.percent(), 90);
+    next.undo(|| true).unwrap();
+    assert_eq!(dir.open().prefs, prior);
+    assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), before);
+    assert_eq!(fs::read_to_string(dir.old()).unwrap(), old);
+}
+
+#[test]
 fn window_choice_import_reopen_and_undo_never_touch_launch_or_grants() {
     for (old, expected) in [
         ("ask", CloseAction::Ask),

@@ -27,6 +27,37 @@ const V2: &str = "Neko Next Electron/profile.v1.json";
 const V1: &str = "neko-status-desktop/neko-config.json";
 
 #[test]
+fn only_exact_legacy_scale_values_override_the_current_preference() {
+    let dir = Fixture::new();
+    let current = Preferences {
+        scale: crate::preferences::UiScale::try_from(125).unwrap(),
+        ..Preferences::default()
+    };
+    for source in [
+        "null", r#""100""#, "100.0", "-90", "0", "50", "145", "201", "300", "true",
+    ] {
+        dir.put(V1, format!(r#"{{"themeMode":"light","uiScale":{source}}}"#));
+        let preview = inspect(&dir.0).unwrap();
+        assert_eq!(preview.ignored, ["界面缩放"]);
+        assert_eq!(preview.portable.apply(current).scale, current.scale);
+    }
+    dir.put(V1, r#"{"uiScale":100}"#);
+    assert_eq!(
+        inspect(&dir.0)
+            .unwrap()
+            .portable
+            .apply(current)
+            .scale
+            .percent(),
+        100
+    );
+    dir.put(V1, r#"{"themeMode":"dark"}"#);
+    let missing = inspect(&dir.0).unwrap();
+    assert!(missing.ignored.is_empty());
+    assert_eq!(missing.portable.apply(current).scale, current.scale);
+}
+
+#[test]
 fn screenshot_migration_never_uses_legacy_capture_or_stale_manual_flags() {
     let fixture = Fixture::new();
     let parse = |raw: &str| {

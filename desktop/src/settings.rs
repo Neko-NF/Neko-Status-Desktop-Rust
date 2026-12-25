@@ -1,5 +1,6 @@
 //! Appearance and accent are independent. Save the user's seed, never the derived palette.
 use super::*;
+mod scale;
 pub(crate) mod screenshot;
 const SWATCHES: [Intent; 7] = [Blue, Iris, Graphite, Lavender, Apricot, Sakura, Ocean];
 
@@ -86,19 +87,20 @@ impl Desktop {
         narrow: bool,
         wide: bool,
         can_choose_layout: bool,
+        w: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
         let prefs = self.prefs;
         let section = || {
             col()
-                .gap(px(10.))
+                .gap(dp(10.))
                 .w_full()
-                .p(px(if narrow { 12. } else { 18. }))
+                .p(dp(if narrow { 12. } else { 18. }))
                 .bg(rgb(p.surface))
                 .border_1()
                 .border_color(rgb(p.line))
-                .rounded(px(12.))
+                .rounded(dp(12.))
         };
         let line = |name: &'static str| {
             row()
@@ -108,17 +110,17 @@ impl Desktop {
         };
         let responsive = |name: &'static str| {
             if narrow {
-                col().gap(px(8.)).child(bold(name, 14., p.text))
+                col().gap(dp(8.)).child(bold(name, 14., p.text))
             } else {
                 line(name)
             }
         };
-        let segments = || row().gap(px(3.)).rounded(px(9.)).bg(rgb(p.base)).p(px(3.));
+        let segments = || row().gap(dp(3.)).rounded(dp(9.)).bg(rgb(p.base)).p(dp(3.));
         // Kit’s control wrapper reports bounds for keyboard focus scrolling.
         let option = |id, label: &'static str, selected| {
             self.button(id, label, selected, cx)
-                .px(px(if narrow { 7. } else { 12. }))
-                .h(px(32.))
+                .px(dp(if narrow { 7. } else { 12. }))
+                .h(dp(32.))
                 .child(label)
                 .a11y_disabled(false)
         };
@@ -137,7 +139,7 @@ impl Desktop {
         let choices = responsive("主题模式").child(modes);
         let divider = || div().h(px(1.)).bg(rgb(p.line)).w_full().flex_none();
         let switch = |label: &'static str, checked: bool| {
-            Switch::new(label)
+            toggle_switch(label, w)
                 .accessibility_label(label)
                 .checked(checked)
                 .color(rgb(p.accent))
@@ -154,7 +156,7 @@ impl Desktop {
                 s.refresh_theme(w, cx, true);
             }),
         ));
-        let mut swatches = row().flex_wrap().gap(px(if narrow { 4. } else { 7. }));
+        let mut swatches = row().flex_wrap().gap(dp(if narrow { 4. } else { 7. }));
         for (i, &(label, day, night)) in PRESETS.iter().enumerate() {
             let active = prefs.accent == Accent::Preset(i);
             let color = if self.scheme == Scheme::Day {
@@ -165,10 +167,10 @@ impl Desktop {
             swatches = swatches.child(
                 self.button(SWATCHES[i], label, active, cx)
                     .border_color(rgb(if active { p.accent } else { p.line }))
-                    .h(px(35.))
-                    .px(px(9.))
-                    .gap(px(6.))
-                    .child(div().size(px(14.)).rounded(px(7.)).bg(rgb(color)))
+                    .h(dp(35.))
+                    .px(dp(9.))
+                    .gap(dp(6.))
+                    .child(div().size(dp(14.)).rounded(dp(7.)).bg(rgb(color)))
                     .child(text(label, 13., if active { p.accent } else { p.text }))
                     .a11y_disabled(false),
             );
@@ -181,16 +183,16 @@ impl Desktop {
                     prefs.accent == Accent::System,
                     cx,
                 )
-                .h(px(35.))
+                .h(dp(35.))
                 .child("跟随 Windows")
                 .a11y_disabled(false),
             );
         }
         let mut custom = row()
-            .gap(px(10.))
+            .gap(dp(10.))
             .child(
                 div()
-                    .w(px(128.))
+                    .w(dp(128.))
                     .child(Input::new(&self.field).aria_label("自定义主题色，六位十六进制")),
             )
             .child(
@@ -225,12 +227,12 @@ impl Desktop {
             .when(prefs.mode == Mode::Scheduled, |e| {
                 let time_field = |index: usize, name: &'static str| {
                     div()
-                        .w(px(83.))
+                        .w(dp(83.))
                         .child(Input::new(&self.time_fields[index]).aria_label(name))
                 };
                 e.child(
                     row()
-                        .gap(px(6.))
+                        .gap(dp(6.))
                         .flex_wrap()
                         .when(!narrow, |e| e.child(text("深色时间段", 14., p.text)))
                         .child(time_field(0, "深色开始时间，24 小时制"))
@@ -238,8 +240,8 @@ impl Desktop {
                         .child(time_field(1, "深色结束时间，24 小时制"))
                         .child(
                             self.button(ApplyNight, "应用深色时间段", false, cx)
-                                .h(px(32.))
-                                .px(px(8.))
+                                .h(dp(32.))
+                                .px(dp(8.))
                                 .border_color(rgb(p.muted))
                                 .child("应用时段")
                                 .a11y_disabled(false),
@@ -269,6 +271,8 @@ impl Desktop {
                 })
             })
             .child(divider())
+            .child(self.scale_control(w, cx))
+            .child(divider())
             .child(contrast)
             .child(divider())
             .child(motion);
@@ -279,7 +283,7 @@ impl Desktop {
                     .child(bold("主题色", 15., p.text))
                     .child(
                         self.button(Reset, "恢复默认外观", false, cx)
-                            .h(px(30.))
+                            .h(dp(30.))
                             .child(text("恢复默认外观", 13., p.accent))
                             .a11y_disabled(false),
                     ),
@@ -320,8 +324,8 @@ impl Desktop {
                 e.child(
                     text(message, 14., p.text)
                         .bg(rgb(p.banner))
-                        .rounded(px(8.))
-                        .p(px(12.))
+                        .rounded(dp(8.))
+                        .p(dp(12.))
                         .w_full(),
                 )
             })
@@ -340,13 +344,13 @@ impl Desktop {
             ))
         });
         if wide {
-            let group = || col().flex_1().gap(px(14.));
-            body.max_w(px(1020.)).child(
+            let group = || col().flex_1().gap(dp(14.));
+            body.max_w(dp(1020.)).child(
                 div()
                     .w_full()
                     .flex()
                     .items_start()
-                    .gap(px(16.))
+                    .gap(dp(16.))
                     .child(
                         group()
                             .child(appearance)

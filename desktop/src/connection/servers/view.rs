@@ -27,7 +27,7 @@ impl Desktop {
                 .child(label)
                 .a11y_disabled(false)
         };
-        let actions = || row().gap(px(8.)).flex_wrap();
+        let actions = || row().gap(dp(8.)).flex_wrap();
         let note = |label: &'static str| text(label, 13., p.quiet);
         let title = match &list.page {
             PageState::List => "常用服务器",
@@ -41,7 +41,7 @@ impl Desktop {
         let mut heading = row()
             .flex_wrap()
             .justify_between()
-            .gap(px(6.))
+            .gap(dp(6.))
             .child(bold(title, 18., p.text));
         if matches!(list.page, PageState::List) {
             let mut controls = actions().child(button(CancelDevice, "完成"));
@@ -97,10 +97,10 @@ impl Desktop {
                             .track_focus(&list.handles[i][usize::from(edit)])
                             .role(Role::Button)
                             .aria_label(format!("{label} {site}"))
-                            .h(px(36.))
+                            .h(dp(36.))
                             .flex_none()
-                            .px(px(10.))
-                            .rounded(px(8.))
+                            .px(dp(10.))
+                            .rounded(dp(8.))
                             .cursor_pointer()
                             .hover(move |e| e.bg(rgb(p.selected)))
                             .focus_visible(move |e| e.border_2().border_color(rgb(p.focus)))
@@ -112,7 +112,7 @@ impl Desktop {
                             .a11y_disabled(false)
                     };
                     panel = panel.child(div().h(px(1.)).bg(rgb(p.line))).child(
-                        col().gap(px(5.)).child(destination(site, p)).child(
+                        col().gap(dp(5.)).child(destination(site, p)).child(
                             actions()
                                 .when(fill, |e| e.child(control(false)))
                                 .child(control(true)),
