@@ -24,6 +24,9 @@ impl Desktop {
         matches!(self.lab.status(), Status::Checking | Status::Candidate)
     }
     pub(super) fn leave_lab(&mut self, cx: &mut Context<Self>) {
+        self.leave_forms(false, cx);
+    }
+    pub(super) fn leave_forms(&mut self, keep_rules: bool, cx: &mut Context<Self>) {
         if self.page == Page::Health {
             self.health = Default::default();
             cx.notify();
@@ -39,7 +42,7 @@ impl Desktop {
             self.transfer.dismiss();
             cx.notify();
         }
-        if self.connect.busy() || self.connect.has_paired_test() {
+        if !keep_rules && (self.connect.busy() || self.connect.has_paired_test()) {
             self.connect.abandon();
             cx.notify();
         }

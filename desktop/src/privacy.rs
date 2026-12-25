@@ -5,8 +5,11 @@ pub(crate) mod manual;
 mod mosaic;
 #[cfg(any(windows, test))]
 mod native;
+pub(crate) mod program;
 pub(crate) use attachment::{AppMode, Attachment, Inclusion, Scope, Withdrawal, collect};
 pub(crate) use mosaic::Protected;
+#[cfg(all(windows, not(test)))]
+pub(crate) use native::picker::point;
 pub mod preview;
 
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
@@ -147,8 +150,7 @@ fn choose<'a, T>(
     let Some(name) = name.filter(|n| valid_rule(n) && valid_rules(rules)) else {
         return block(Skip::Unavailable);
     };
-    let key = exclusion_key(name);
-    if rules.iter().any(|rule| exclusion_key(rule) == key) {
+    if program::Exclusions::new(rules).contains(name) {
         return block(Skip::Excluded);
     }
 

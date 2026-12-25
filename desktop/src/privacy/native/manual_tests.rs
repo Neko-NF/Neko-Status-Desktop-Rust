@@ -48,6 +48,27 @@ fn clear_checks_only_intersecting_owners_even_with_an_empty_list_and_never_reads
 }
 
 #[test]
+fn saved_v1_prefix_prevents_manual_capture_even_for_background_owners() {
+    for s in [
+        Fixture {
+            path: Cell::new(r"C:\Samples\Notes.EXE.helper.exe"),
+            ..Default::default()
+        },
+        Fixture {
+            other_path: r"C:\Samples\Notes.exe-工具.exe",
+            layout: |s| Ok(background(s, [0, 0, 1, 1])),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            capture(&s, &["notes.exe".into()]).err(),
+            Some("主屏有已排除的应用")
+        );
+        assert_eq!(s.seen(Copy), 0);
+    }
+}
+
+#[test]
 fn denied_ambiguous_own_or_straddling_windows_prevent_copy() {
     let edge = |s: &Fixture| Ok(background(s, [1919, 0, 2000, 1]));
     for (s, rules, why) in [

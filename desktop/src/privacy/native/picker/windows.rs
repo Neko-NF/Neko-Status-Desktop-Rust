@@ -56,7 +56,7 @@ unsafe extern "system" fn visit(hwnd: HWND, context: isize) -> i32 {
     1
 }
 
-fn owner(raw: isize) -> Option<Focus> {
+pub(super) fn owner(raw: isize, extra_exclusions: u32) -> Option<Focus> {
     let hwnd = raw as HWND;
     let mut pid = 0;
     let mut cloaked = 0u32;
@@ -76,7 +76,7 @@ fn owner(raw: isize) -> Option<Focus> {
         SetLastError(ERROR_SUCCESS);
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if (style == 0 && GetLastError() != ERROR_SUCCESS)
-            || style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
+            || style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | extra_exclusions) != 0
             || DwmGetWindowAttribute(
                 hwnd,
                 DWMWA_CLOAKED as u32,
@@ -125,7 +125,7 @@ pub(in crate::privacy) fn list(
         &super::super::windows::Desktop,
         &state.handles,
         state.limited,
-        owner,
+        |hwnd| owner(hwnd, 0),
         current,
     )
 }

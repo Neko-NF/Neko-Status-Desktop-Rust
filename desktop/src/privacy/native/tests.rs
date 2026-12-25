@@ -24,6 +24,7 @@ struct Fixture {
     events: RefCell<Vec<Step>>,
     window: Cell<super::Focus>,
     path: Cell<&'static str>,
+    other_path: &'static str,
     title: Cell<&'static str>,
     change: fn(&Self, Step),
     layout: fn(&Self) -> Result<screen_guard::Layout, ScreenBlock>,
@@ -42,6 +43,7 @@ impl Default for Fixture {
                 tid: 3,
             }),
             path: Cell::new(r"C:\Samples\Editor.exe"),
+            other_path: r"C:\Samples\Σ.exe",
             title: Cell::new("夜航📝"),
             change: |_, _| {},
             layout: |s| Ok(s.primary()),
@@ -122,7 +124,7 @@ impl Source for Fixture {
         if *process == self.window.get().pid {
             copy(self.path.get(), buffer)
         } else {
-            copy(r"C:\Samples\Σ.exe", buffer)
+            copy(self.other_path, buffer)
         }
     }
 
@@ -790,6 +792,56 @@ fn excluded_name_only_short_circuits_before_any_caption_or_image() {
 }
 
 #[test]
+fn saved_v1_prefix_protects_the_foreground_and_other_windows() {
+    let rules = &["nOtEs.exe".to_owned()];
+    let foreground = Fixture {
+        path: Cell::new(r"C:\Samples\Notes.ExE.helper.exe"),
+        ..Default::default()
+    };
+    blocked(foreground.run(Scope { rules, ..both() }), Omitted::Excluded);
+    for step in [Length, Step::Text, Prepare, Copy] {
+        assert_eq!(foreground.seen(step), 0);
+    }
+
+    let background = Fixture {
+        other_path: r"C:\Other\Notes.EXE-副本.exe",
+        layout: |s| Ok(background(s, [10, 10, 100, 100])),
+        ..Default::default()
+    };
+    let items = background.run(Scope { rules, ..both() });
+    assert!(items.app.is_ok());
+    assert!(matches!(
+        items.screen,
+        Err(Omitted::Screen(ScreenBlock::Excluded))
+    ));
+    assert_eq!(background.seen(Copy), 0);
+}
+
+#[test]
+fn picked_and_imported_names_block_other_locations_before_title_or_capture() {
+    use crate::privacy::program::{legacy_rule, selected};
+    let path = r"C:\Program Files\日记\editor.EXE";
+    for name in [
+        selected(path, |drive| drive == b'C').unwrap().to_owned(),
+        legacy_rule(path).unwrap(),
+    ] {
+        let fixture = Fixture::default();
+        assert_eq!(name, "editor.EXE");
+        blocked(
+            fixture.run(Scope {
+                rules: &[name],
+                ..both()
+            }),
+            Omitted::Excluded,
+        );
+        assert_eq!(fixture.seen(Path), 1);
+        for step in [Length, Step::Text, Prepare, Copy] {
+            assert_eq!(fixture.seen(step), 0);
+        }
+    }
+}
+
+#[test]
 fn picker_only_returns_distinct_valid_basename_rules() {
     let source = Fixture::default();
     let applications = picker::names(
@@ -818,6 +870,35 @@ fn picker_only_returns_distinct_valid_basename_rules() {
     assert_eq!(source.seen(Open), 4);
     assert_eq!(source.seen(Path), 4);
     assert_eq!(source.events.borrow().len(), 8);
+}
+
+#[test]
+fn a_pointed_window_only_queries_its_original_executable() {
+    let source = Fixture::default();
+    let expected = source.window.get();
+    let owner = |hwnd| {
+        assert_eq!(hwnd, expected.hwnd);
+        Some(source.window.get())
+    };
+    assert!(picker::selected(&source, expected, owner, || false).is_none());
+    source.window.set(super::Focus { tid: 4, ..expected });
+    assert!(picker::selected(&source, expected, owner, || true).is_none());
+    assert!(source.events.borrow().is_empty());
+
+    source.window.set(expected);
+    let name = picker::selected(&source, expected, owner, || true).unwrap();
+    assert_eq!(&*name, "Editor.exe");
+    assert_eq!(&*source.events.borrow(), &[Open, Path]);
+
+    source.events.borrow_mut().clear();
+    source
+        .path
+        .set(r"C:\Windows\System32\ApplicationFrameHost.exe");
+    assert!(picker::selected(&source, expected, owner, || true).is_none());
+    source.events.borrow_mut().clear();
+    let revoked = || source.seen(Open) == 0;
+    assert!(picker::selected(&source, expected, owner, revoked).is_none());
+    assert_eq!(&*source.events.borrow(), &[Open]);
 }
 
 #[test]
