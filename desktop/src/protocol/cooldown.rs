@@ -20,7 +20,7 @@ impl Cooldown {
         Self(Mutex::new(Vec::new()))
     }
 
-    fn limited(&self, origin: &str) -> Option<Error> {
+    pub(super) fn limited(&self, origin: &str) -> Option<Error> {
         let now = Instant::now();
         let (until, reason) = self.update(origin, None, now)?;
         let remaining = until.saturating_duration_since(now).as_secs_f64().ceil() as u64;

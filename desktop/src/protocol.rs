@@ -1,5 +1,6 @@
-//! Worker-only protocol. Return device keys only to the host's short-lived
-//! candidate. No raw reply, URL, transport error or identity goes to the UI.
+//! Worker-only protocol. Only the resident handles account sessions and
+//! device keys. No transport error, raw reply or credential goes to the UI.
+pub(crate) mod account;
 mod cooldown;
 mod identity;
 mod transport;

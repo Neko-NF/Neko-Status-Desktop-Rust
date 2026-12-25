@@ -83,6 +83,7 @@ pub enum Icon {
     Check,
     Home,
     Shield,
+    Account,
     Settings,
     Moon,
     Sun,
@@ -101,6 +102,9 @@ impl Icon {
         let path = match self {
             Self::Check => "M4 12l5 5L20 6",
             Self::Home => "M3 10 12 3l9 7v9q0 2-2 2h-5v-7h-4v7H5q-2 0-2-2Z",
+            Self::Account => {
+                "M16.25 7.5a4.25 4.25 0 1 1-8.5 0 4.25 4.25 0 0 1 8.5 0ZM4 20c.4-3.6 3.1-5.8 8-5.8s7.6 2.2 8 5.8"
+            }
             Self::Shield => "M12 2Q8 5 4 5v6q0 7 8 11 8-4 8-11V5q-4 0-8-3ZM8.5 12l2.5 2.5 4.8-5",
             Self::Settings => {
                 "M9 4l.9-2h4.2l.9 2 2 .9 2.1-.5 2 3.6-1.5 1.8v4.4l1.5 1.8-2 3.6-2.1-.5-2 .9-.9 2H9.9L9 20l-2-.9-2.1.5-2-3.6 1.5-1.8V9.8L2.9 8l2-3.6 2.1.5Z M15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 1 0 7 0"

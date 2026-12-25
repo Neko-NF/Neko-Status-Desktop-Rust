@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! GPUI only owns the visible surface. The Windows resident owns live samples.
+mod account;
+mod account_view;
 mod background;
 mod chart;
 mod conflict;
@@ -67,6 +69,7 @@ enum Page {
     Privacy,
     Settings,
     Notices,
+    Account,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -160,6 +163,21 @@ enum Intent {
     Every120,
     Every300,
     ApplyPeriod,
+    AccountPage,
+    ResumeAccount,
+    CheckAccount,
+    EnterServer,
+    AccountLogin,
+    AccountRegister,
+    AccountAddress,
+    SubmitAccount,
+    RefreshProfile,
+    RenewLogin,
+    ChangePassword,
+    SignOut,
+    RemoveLogin,
+    ConfirmAccount,
+    CancelAccount,
     PreviewSettings,
     ChooseSource,
     CancelImport,
@@ -182,7 +200,38 @@ enum Intent {
 }
 use Intent::*;
 
+#[derive(Default)]
+struct ClickGuard {
+    last_click: Option<(Instant, Point<Pixels>)>,
+}
+impl ClickGuard {
+    // A second press must not land on the setting revealed by the first.
+    // Only protect the previous hit position, never keyboard navigation.
+    pub fn protect(&mut self, event: &gpui::ClickEvent) {
+        self.last_click = (!event.is_keyboard()).then(|| (Instant::now(), event.position()));
+    }
+
+    pub fn repeated(&mut self, event: &gpui::MouseDownEvent) -> bool {
+        if event.button != gpui::MouseButton::Left {
+            return false;
+        }
+        let Some((at, pos)) = self.last_click.take() else {
+            return false;
+        };
+        if (at.elapsed() < Duration::from_millis(600) || event.click_count > 1)
+            && (pos.x - event.position.x).as_f32().abs() <= 8.
+            && (pos.y - event.position.y).as_f32().abs() <= 8.
+        {
+            self.last_click = Some((Instant::now(), pos));
+            return true;
+        }
+        false
+    }
+}
+
 struct Desktop {
+    clicks: ClickGuard,
+    user: account_view::Panel,
     scheme: Scheme,
     prefs: Preferences,
     ink: Ink,
@@ -349,12 +398,16 @@ impl Desktop {
         };
         cx.observe_window_visibility(window, |s, v, w, cx| {
             if !v.is_visible() {
+                s.restore_account_focus(w, cx);
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             }
         })
         .detach();
         cx.observe_window_activation(window, |s, w, cx| {
+            if w.is_window_active() && s.user.hidden() {
+                s.restore_account_focus(w, cx);
+            }
             #[cfg(windows)]
             if w.is_window_active() && s.page == Page::Settings && !s.ask_close {
                 s.refresh_startup();
@@ -363,6 +416,7 @@ impl Desktop {
             if !w.is_window_active() {
                 s.shortcut_down = false;
                 s.shortcut_release = None;
+                s.restore_account_focus(w, cx);
                 s.restore_import_focus(w, cx);
                 s.leave_lab(cx);
             } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled) {
@@ -378,6 +432,8 @@ impl Desktop {
                 .is_none_or(|view| view.update(cx, |s, cx| s.should_close(w, cx)))
         });
         let app = Self {
+            clicks: ClickGuard::default(),
+            user: Default::default(),
             host,
             connect: Default::default(),
             trial: Default::default(),
@@ -503,7 +559,11 @@ impl Desktop {
     }
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         let mut focus = id;
-        if matches!(id, Home | Back | Settings | RecoverSettings | Notices) {
+        if matches!(
+            id,
+            Home | Back | Settings | RecoverSettings | Notices | AccountPage
+        ) || (self.page == Page::Account && matches!(id, Privacy | Details | Pause))
+        {
             self.history_open = false;
             self.leave_lab(cx);
         }
@@ -519,6 +579,12 @@ impl Desktop {
             return;
         }
         match id {
+            AccountPage | ResumeAccount => return self.open_account(w, cx),
+            CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
+            | SubmitAccount | RefreshProfile | RenewLogin | ChangePassword | SignOut
+            | RemoveLogin | ConfirmAccount | CancelAccount => {
+                return self.account_action(id, w, cx);
+            }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
             AskOnClose | TrayOnClose | ExitOnClose => self.choose_close(id, cx),
             #[cfg(windows)]
@@ -708,6 +774,8 @@ impl Desktop {
             (true, ",") => Settings,
             (true, "1") => Home,
             (true, "2") => Privacy,
+            (true, "3") => AccountPage,
+            (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
             (true, "t") => ToggleTheme,
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
                 CancelImport
@@ -743,6 +811,9 @@ impl Desktop {
                 | Apply
                 | Continue
                 | Verify
+                | SubmitAccount
+                | ConfirmAccount
+                | EnterServer
                 | SubmitRegistration
                 | LoginExisting
                 | RetryPair
@@ -813,9 +884,10 @@ impl Desktop {
             .on_click(cx.listener(move |s, event, w, cx| {
                 if matches!(
                     id,
-                    PreviewSettings | ChooseSource | CancelImport | CommitImport
-                ) {
-                    s.transfer.protect(event);
+                    PreviewSettings | ChooseSource | CancelImport | CommitImport | AccountPage
+                ) || s.page == Page::Account
+                {
+                    s.clicks.protect(event);
                 }
                 if let Some(grant_id) = bound_grant {
                     if id == RetryNow {
@@ -900,6 +972,7 @@ impl Desktop {
         for (id, page, glyph, name) in [
             (Home, Page::Overview, Icon::Home, "概览"),
             (Privacy, Page::Privacy, Icon::Shield, "隐私"),
+            (AccountPage, Page::Account, Icon::Account, "账号"),
             (Settings, Page::Settings, Icon::Settings, "设置"),
         ] {
             let on = self.page == page;
@@ -949,6 +1022,7 @@ impl Desktop {
         let now = self.now();
         let current = self.history.current(now);
         let title = match self.page {
+            Page::Account => "账号",
             Page::Privacy => "上报与隐私",
             Page::Notices => "本机提醒",
             _ => "设置",
@@ -986,6 +1060,7 @@ impl Desktop {
             .px(px(if narrow { 14. } else { 24. }))
             .py(px(12.));
         match self.page {
+            Page::Account => return self.account_body(body, box_area, narrow, w, cx),
             Page::Settings => {
                 if self.ask_close {
                     return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
@@ -1038,7 +1113,7 @@ impl Render for Desktop {
         let height = viewport.height.as_f32();
         let side = self.layout == Layout::Sidebar && width >= 950. && height >= 540.;
         let p = self.ink;
-        let small = width < 580.;
+        let small = width < 700.;
         let nav = self.navigation(side, small, w, cx);
         let area = width - if side { 184. } else { 0. };
         let tall = height
@@ -1068,7 +1143,7 @@ impl Render for Desktop {
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
             .capture_any_mouse_down(cx.listener(|s, e, w, cx| {
-                if s.transfer.repeated(e) {
+                if s.clicks.repeated(e) {
                     w.prevent_default();
                     cx.stop_propagation();
                 }
@@ -1124,7 +1199,7 @@ impl Render for Desktop {
                             .when(self.page != Page::Overview, |e| {
                                 e.p(px(if small {
                                     14.
-                                } else if matches!(self.page, Page::Privacy | Page::Settings) {
+                                } else if matches!(self.page, Page::Privacy | Page::Settings | Page::Account) {
                                     24.
                                 } else {
                                     36.
@@ -1137,9 +1212,9 @@ impl Render for Desktop {
                                 self.page as usize
                                     // Reopen at the live controls on start, or the
                                     // stopped state even when reading older reports.
-                                    + 16 * (self.connect.scroll_step() + self.transfer.scroll_step())
-                                    + 8 * usize::from(self.page == Page::Privacy && report.active)
-                                    + 4 * usize::from(
+                                    + 32 * (self.connect.scroll_step() + self.transfer.scroll_step() + self.user.scroll_step())
+                                    + 16 * usize::from(self.page == Page::Privacy && report.active)
+                                    + 8 * usize::from(
                                         self.transfer.busy() || self.connect.editing(),
                                     ),
                             )),

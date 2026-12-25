@@ -14,14 +14,17 @@
 | --- | --- | --- | --- |
 | `GET /api/health/ready` | 无 | 无 | 只读检查服务和数据库，不确认身份 |
 | `POST /api/auth/register` | 新账号、密码在请求体 | `username`、`password`、`clientInstanceId`、`clientVersion` | 用户确认后创建账号，不申请设备 |
-| `POST /api/auth/login` | 账号、密码在请求体 | `username`、`password`、`clientInstanceId`、`clientVersion` | 仅账号配对时申请临时桌面会话 |
+| `POST /api/auth/login` | 账号、密码在请求体 | `username`、`password`、`clientInstanceId`、`clientVersion` | 独立账号登录，或为设备配对临时登录 |
+| `GET /api/auth/me` | Bearer 访问令牌 | 无正文 | 刷新个人信息 |
+| `POST /api/auth/refresh` | 刷新令牌 | `refreshToken`、`clientInstanceId`、`clientVersion` | 一次性续期 |
+| `PUT /api/auth/profile` | Bearer 访问令牌 | `currentPassword`、`newPassword`、`clientInstanceId`、`clientVersion` | 修改密码并轮换会话 |
 | `POST /api/auth/device-key` | Bearer 访问令牌 | `deviceName`、`platform`、`deviceFingerprint` | 取回或新建当前用户名下的状态设备密钥 |
 | `POST /api/auth/logout` | 请求体中的刷新令牌 | `refreshToken` | 尽力撤销刷新会话 |
 | `GET /api/device/validate?fingerprint=…` | Bearer 设备密钥 | URL 编码的完整指纹 | 手填密钥配对时验证一次，每次上报采集前再验证 |
 | `POST /api/v2/status/report` | Bearer 设备密钥，`data` 内也带密钥 | 字符串字段 `data`，可选文件 `screenshot` | 发送当次状态与可选保护图 |
 | `POST /api/v2/status/lifecycle` | Bearer 设备密钥 | 本次退出事件 | 分享中由用户明确退出客户端时调用一次 |
 
-注册不采集设备指纹。用户名与原服务规则一致，新密码至少 6 个 UTF-16 单位，至多 72 个 UTF-8 字节，避免服务端 bcrypt 静默截断。限制不追溯旧账号。只认 200 成功、有效会话和回显的用户名。明确的原服务重名 409 可换名，其余不确定结果先尝试登录，不自动重发。注册成功与临时会话注销确认分开。注册、配对、测试连接的等待期按源站和操作分别保留。先看 Retry-After，登录和注册 429 无此头时，仅解析 S lib/rate-limit.ts 的精确 1–900 秒否定回复。各操作限时独立，不因关窗或改址清零。持续登录与刷新另验。
+注册不采集设备指纹。用户名与原服务规则一致，新密码至少 6 个 UTF-16 单位，至多 72 个 UTF-8 字节，避免服务端 bcrypt 静默截断。限制不追溯旧账号。只认 200 成功、有效会话和回显的用户名。明确的原服务重名 409 可换名，其余不确定结果先尝试登录，不自动重发。注册成功与临时会话注销确认分开。注册、配对、测试连接的等待期按源站和操作分别保留。先看 Retry-After，登录和注册 429 无此头时，仅解析 S lib/rate-limit.ts 的精确 1–900 秒否定回复。各操作限时独立，不因关窗或改址清零。独立账号的续期见下。
 
 ## 请求的边界
 
@@ -32,7 +35,7 @@
 
 ## 设备身份与配对
 
-同一次运行只生成一个随机 UUID，登录时写 `clientInstanceId`，报告和退出时写 `runtimeSessionId`。它与稳定设备指纹、单次退出事件 ID 分开。指纹取五个字段，用 ASCII 连字符按顺序拼接，按 UTF-8 做 SHA-256，输出小写十六进制。字段是主机名、Node 平台名、Node 架构名、逻辑 CPU 数、总内存字节数。保留主机名大小写，两个数字写成十进制，不带单位或末尾换行。
+设备路径同一次运行只生成一个随机 UUID，临时登录时写 `clientInstanceId`，报告和退出时写 `runtimeSessionId`。它与稳定设备指纹、单次退出事件 ID 分开。指纹取五个字段，用 ASCII 连字符按顺序拼接，按 UTF-8 做 SHA-256，输出小写十六进制。字段是主机名、Node 平台名、Node 架构名、逻辑 CPU 数、总内存字节数。保留主机名大小写，两个数字写成十进制，不带单位或末尾换行。
 
 | 合成对照 | 值 |
 | --- | --- |
@@ -54,6 +57,12 @@
 | HTTP 403，`{"success":false,"valid":true,"errorCode":"KEY_REVOKED"}` | 已绑定另一设备，立即停发。正文内的 `valid` 不能覆盖 HTTP 拒绝 |
 | 有警告、要求接管或指纹不符且已有绑定 | 拒绝当前绑定，跳过采集 |
 | 缺少足以确认的字段 | 未获确认，不采集，不创建发送记录 |
+
+### 独立账号
+
+[账号会话](../desktop/src/account/session.rs)与设备密钥无所有权推断。每次账号登录新建随机 UUID，记住登录时与刷新令牌一起写入单独的 [Windows 凭据](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)，不上云同步。访问令牌仅在进程内。重启后读取本地身份，不自动联网。账号离页、失焦和锁屏中断请求，过期回执不能恢复资料。授权与设备暂停独立。
+
+`GET /api/auth/me` 用访问令牌刷新同一 UID 的资料。用户主动续期时，先串行取出并移除旧记录，确认移除后才以原登录 UUID、当前版本和刷新令牌请求 `POST /api/auth/refresh`，丢回执不可重放。改密用访问令牌向 `PUT /api/auth/profile` 提交当前和新密码、登录 UUID 及版本。成功后须核对同一 UID 和新刷新令牌。S 的 `lib/desktop-auth.ts` 会撤销此前的续期会话。退出登录仅请求撤销对应的刷新会话族，不能保证已发访问令牌立即失效。仅在本机退出不发请求。
 
 ### 账号换钥
 
