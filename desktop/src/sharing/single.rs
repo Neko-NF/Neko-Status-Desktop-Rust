@@ -165,9 +165,7 @@ impl Feedback {
             Err(Error::Limited(_)) => {
                 Self::warning("服务器暂时限制上报，未自动重试。已发出的图片仍可能送达。")
             }
-            Err(Error::Rejected) => {
-                Self::warning("服务器拒绝了上报。请核对设备配对，未自动重试。")
-            }
+            Err(Error::Rejected) => Self::warning("服务器拒绝了上报。请核对设备配对，未自动重试。"),
             _ => Self::warning("未收到完整确认。图片可能已发出，未自动重试。"),
         }
     }
