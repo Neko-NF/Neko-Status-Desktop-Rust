@@ -73,7 +73,8 @@ impl Fixture {
     }
 
     fn run(&self, scope: Scope<'_>) -> Collection {
-        collect_from(scope, self, || true).unwrap_or_else(|_| panic!("unexpected cancellation"))
+        collect_from(scope, self, || true, || true)
+            .unwrap_or_else(|_| panic!("unexpected cancellation"))
     }
 }
 
@@ -159,6 +160,18 @@ fn both<'a>() -> Scope<'a> {
         screen: true,
         retry: false,
         rules: &[],
+    }
+}
+
+#[test]
+fn revoked_permission_between_sensitive_reads_stops_before_the_next_one() {
+    for (previous, prohibited) in [(Open, Path), (Length, Text), (Prepare, Copy)] {
+        let fixture = Fixture::default();
+        let current = || !fixture.events.borrow().contains(&previous);
+        assert!(collect_from(both(), &fixture, || true, current).is_err());
+        let events = fixture.events.borrow();
+        assert!(events.contains(&previous));
+        assert!(!events.contains(&prohibited));
     }
 }
 
@@ -400,7 +413,7 @@ fn background_access_is_bounded_to_once_per_pid_and_stops_on_revocation() {
     assert_eq!((full.seen(Path), full.seen(Inspect)), (3, 3));
     for cut in 0..=full.events.borrow().len() {
         let s = setup();
-        assert!(collect_from(scope(), &s, || s.events.borrow().len() < cut).is_err());
+        assert!(collect_from(scope(), &s, || s.events.borrow().len() < cut, || true).is_err());
         assert_eq!(s.events.borrow().len(), cut);
     }
 }
@@ -408,7 +421,7 @@ fn background_access_is_bounded_to_once_per_pid_and_stops_on_revocation() {
 #[test]
 fn no_foreground_without_authorization_or_reliable_desktop() {
     let fixture = Fixture::default();
-    assert!(collect_from(both(), &fixture, || false).is_err());
+    assert!(collect_from(both(), &fixture, || false, || true).is_err());
     blocked(
         fixture.run(Scope {
             app: AppMode::Off,
@@ -644,7 +657,7 @@ fn revocation_after_any_single_observation_prevents_the_next() {
     let count = full.events.borrow().len();
     for cut in 0..=count {
         let s = Fixture::default();
-        assert!(collect_from(both(), &s, || s.events.borrow().len() < cut).is_err());
+        assert!(collect_from(both(), &s, || s.events.borrow().len() < cut, || true).is_err());
         assert_eq!(s.events.borrow().len(), cut);
     }
 }
@@ -708,7 +721,7 @@ fn name_only_rechecks_process_and_never_queries_caption_length_or_text() {
         let count = fixture.events.borrow().len();
         for cut in 0..=count {
             let s = Fixture::default();
-            assert!(collect_from(scope(), &s, || s.events.borrow().len() < cut).is_err());
+            assert!(collect_from(scope(), &s, || s.events.borrow().len() < cut, || true).is_err());
             assert_eq!(s.events.borrow().len(), cut);
         }
     }

@@ -81,6 +81,28 @@ fn startup_is_cancellable_until_first_dispatch_and_never_collects_on_that_round(
 }
 
 #[test]
+fn revocation_during_the_profile_read_prevents_another_dispatch() {
+    let mut grant = automatic();
+    grant.dispatched.store(true, Ordering::Release);
+    let vault = grant.vault.clone();
+    Arc::get_mut(&mut grant).unwrap().read_profile = Arc::new(move || {
+        drop(vault.lock().unwrap().invalidate_startup().unwrap());
+        Some(Profile::default())
+    });
+    let state = Mutex::new(Ledger::default());
+    assert!(lock(&state).begin(grant.clone()));
+    assert!(!allowed(
+        &state,
+        &grant,
+        Some((Inclusion::default(), Instant::now()))
+    ));
+    assert!(grant.stop.load(Ordering::Acquire));
+    let snapshot = lock(&state).snapshot();
+    assert!(!snapshot.active);
+    assert!(snapshot.history.is_empty());
+}
+
+#[test]
 fn quitting_before_first_dispatch_never_sends_a_lifecycle_event() {
     for grant in [Arc::new(synthetic()), automatic()] {
         for tray in [false, true] {
@@ -646,7 +668,7 @@ fn retry_survives_pause_and_image_failure_does_not_retry_a_confirmed_status() {
         ..synthetic()
     })));
     assert!(state.retrying());
-    let (_, sent) = privacy::collect(both, state.retrying(), &[], || true).unwrap();
+    let (_, sent) = privacy::collect(both, state.retrying(), &[], || true, || true).unwrap();
     assert!(sent.app == AppMode::Off && !sent.screen);
     state.dispatch(sent);
     state.finish(Ok(ImageStatus::None));

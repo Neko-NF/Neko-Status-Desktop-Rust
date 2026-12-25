@@ -490,16 +490,18 @@ impl Device {
         self.sharing.retry(id)
     }
 
-    pub fn revoke(&mut self, id: uuid::Uuid, remove: crate::privacy::Withdrawal) {
+    pub fn revoke(&mut self, id: uuid::Uuid, remove: crate::privacy::Withdrawal) -> bool {
         if let Some(sim) = &mut self.rehearsal {
-            if sim.id == id && !sim.paused {
-                sim.scope = sim.scope.without(remove);
+            if sim.id != id || sim.paused {
+                return false;
             }
-        } else {
-            self.sharing.revoke(id, remove);
-            #[cfg(all(windows, not(test)))]
-            crate::resident::refresh();
+            sim.scope = sim.scope.without(remove);
+            return true;
         }
+        let narrowed = self.sharing.revoke(id, remove);
+        #[cfg(all(windows, not(test)))]
+        crate::resident::refresh();
+        narrowed
     }
 
     pub fn cancel_unstarted(&mut self) {

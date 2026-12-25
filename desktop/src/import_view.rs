@@ -428,6 +428,7 @@ impl Desktop {
                     return;
                 };
                 self.transfer.dismiss();
+                self.keys[Back as usize].focus(w, cx);
                 let window = guard::Foreground::read(w);
                 let valid = || review.live() && window.valid();
                 let _edit = if matches!(review.source, Source::File(_) | Source::Revert) {
@@ -485,7 +486,6 @@ impl Desktop {
                     }
                     Err(message) => message,
                 });
-                self.keys[Back as usize].focus(w, cx);
             }
             _ => return,
         }

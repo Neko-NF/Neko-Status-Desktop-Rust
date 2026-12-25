@@ -36,6 +36,12 @@ impl Resume {
 }
 
 impl Grant {
+    pub(super) fn remembered_current(&self) -> bool {
+        self.startup
+            .as_ref()
+            .is_none_or(|resume| self.vault.lock().is_ok_and(|vault| resume.current(&vault)))
+    }
+
     pub(super) fn first_automatic(&self) -> bool {
         self.startup.is_some() && !self.dispatched.load(Ordering::Acquire)
     }

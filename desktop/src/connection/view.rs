@@ -243,8 +243,8 @@ impl Desktop {
                     };
                 }
                 panel
-                    .when(*startup, |e| e.child(bold("单独选择下次启动时的上报内容。本次不会开始上报。", 14., p.text))
-                        .child(note("每次启动后都有 15 秒可取消。只有倒计时结束后才会检查设备并尝试上报。")))
+                    .when(*startup, |e| e.child(bold("选择每次启动时允许上报的内容。", 14., p.text))
+                        .child(note("现在只核对设备指纹，不上报状态。下次启动时有 15 秒可以取消。")))
                     .child(text(notice, 13., p.quiet))
                     .when(self.interval >= 300, |e| {
                         e.child(text(
@@ -327,7 +327,7 @@ impl Desktop {
                         "凭据不可读或已更换。请用原 Windows 账户重开核对，或移除本机配对。"
                     }
                     State::RemovalFailed => {
-                        "已停用内存密钥。Windows 可能仍有凭据，请重试移除或重开核对。"
+                        "本次已停发。启动上报仍可能开启，请清除启动授权并重试移除配对。"
                     }
                     State::Paired { remembered: true } => "当前 Windows 账户已记住这台设备。",
                     _ => "仅本次运行有效。退出后需要重新配对。",
@@ -504,7 +504,7 @@ impl Desktop {
                 )),
             Step::Removing(since) => panel
                 .child(note(
-                    "停止上报，删除本机密钥和上报记录。服务器上的设备、密钥和已上传内容仍会保留。",
+                    "停止上报，关闭启动上报，并删除本机密钥和上报记录。服务器上的设备、密钥和已上传内容仍会保留。",
                 ))
                 .child(
                     actions()

@@ -176,6 +176,11 @@ impl Grant {
             return Err(Stage::Profile);
         }
         (self.desktop)()?;
+        // Another sign-in session can revoke this installation's choice
+        // during slow settings, desktop or legacy-process checks.
+        if !self.remembered_current() {
+            return Err(Stage::Storage);
+        }
         if !self.live(stop)
             || !self.startup_visible()
             || self

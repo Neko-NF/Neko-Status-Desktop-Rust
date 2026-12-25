@@ -76,6 +76,7 @@ impl Scope<'_> {
 pub(super) fn collect(
     scope: Scope<'_>,
     current: impl Fn() -> bool,
+    recheck: impl Fn() -> bool,
 ) -> Result<Collection, Cancelled> {
     if std::env::var_os("NEKO_NEXT_HOME").is_some()
         || std::env::args_os().any(|arg| arg == "--demo" || arg == "--pair-lab")
@@ -83,9 +84,12 @@ pub(super) fn collect(
         return Err(Cancelled);
     }
     let epoch = crate::desktop_guard::generation();
-    collect_from(scope, &windows::Desktop, || {
-        current() && crate::desktop_guard::generation() == epoch
-    })
+    collect_from(
+        scope,
+        &windows::Desktop,
+        || current() && crate::desktop_guard::generation() == epoch,
+        recheck,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,6 +129,7 @@ fn collect_from(
     scope: Scope<'_>,
     source: &impl screen_guard::Inspect,
     current: impl Fn() -> bool,
+    recheck: impl Fn() -> bool,
 ) -> Result<Collection, Cancelled> {
     if !current() {
         return Err(Cancelled);
@@ -138,9 +143,20 @@ fn collect_from(
     if !valid_rules(scope.rules) {
         return Ok(scope.omit(Omitted::Unavailable));
     }
-    let result = observe(&scope, source, &current, Purpose::Protected, |check| {
-        source.image(|| check().map(|_| ()))
-    });
+    let result = observe(
+        &scope,
+        source,
+        &current,
+        &recheck,
+        Purpose::Protected,
+        |check| {
+            source.image(|| {
+                recheck().then_some(()).ok_or(Failure::Cancelled)?;
+                // Keep the fast focus, exclusion and layout checks last.
+                check().map(drop)
+            })
+        },
+    );
     if !current() {
         return Err(Cancelled);
     }
@@ -177,7 +193,7 @@ fn manual_from(
         retry: false,
         rules,
     };
-    let result = observe(&scope, source, &current, Purpose::Manual, image);
+    let result = observe(&scope, source, &current, &|| true, Purpose::Manual, image);
     if !current() {
         return Err("已取消截图");
     }
@@ -196,6 +212,7 @@ fn observe<T>(
     scope: &Scope<'_>,
     source: &impl screen_guard::Inspect,
     current: impl Fn() -> bool,
+    recheck: &dyn Fn() -> bool,
     purpose: Purpose,
     image: impl FnOnce(&dyn Fn() -> Attempt<[i32; 2]>) -> Attempt<Option<T>>,
 ) -> Attempt<Collection<T>> {
@@ -235,10 +252,16 @@ fn observe<T>(
         Purpose::Manual => Failure::Omit(Omitted::UnknownOwner),
         Purpose::Protected => UNAVAILABLE,
     };
+    // The durable check can block. Run it at data boundaries, then
+    // recheck focus before touching the window. Never do IPC for each
+    // candidate HWND while enumerating the desktop.
+    let authorized = || recheck().then_some(()).ok_or(Failure::Cancelled);
     let identify = || {
+        authorized()?;
         stable()?;
         let process = source.open(focus.pid).ok_or_else(unknown)?;
         let mut path = Zeroizing::new(vec![u16::MAX; 2048]);
+        authorized()?;
         stable()?;
         let units = source.path(&process, &mut path).ok_or_else(unknown)?;
         let name = executable(&path, units).ok_or_else(unknown)?;
@@ -259,8 +282,10 @@ fn observe<T>(
         return Err(Failure::Omit(Omitted::UnknownOwner));
     }
     let read = || {
+        authorized()?;
         stable()?;
         let units = source.length(focus).ok_or(UNAVAILABLE)?;
+        authorized()?;
         stable()?;
         if !(1..=191).contains(&units) {
             return Ok(Text::Skipped(units));

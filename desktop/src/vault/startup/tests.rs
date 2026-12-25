@@ -356,6 +356,36 @@ impl Pair {
 }
 
 #[test]
+fn removal_revokes_the_approval_even_if_the_device_slot_cannot_be_deleted() {
+    for block_proposal in [false, true] {
+        let slots = Pair::default();
+        let mut v = slots.pair();
+        let ticket = v.create_startup(choice(&v), || true).unwrap();
+        assert!(slots.open().startup_current(&ticket));
+        slots.device.0.lock().unwrap().refuse_delete = true;
+        slots.startup.0.lock().unwrap().refuse_delete = block_proposal;
+        assert!(v.forget().is_err());
+        assert!(slots.device.read().unwrap().is_some());
+        assert!(slots.approval.read().unwrap().is_none());
+        assert!(slots.open().startup().unwrap().is_none());
+        slots.device.0.lock().unwrap().refuse_delete = false;
+        v.forget().unwrap();
+        assert!(slots.device.read().unwrap().is_none());
+    }
+}
+
+#[test]
+fn a_late_forget_cannot_cancel_a_new_pairings_choice() {
+    let slots = Pair::default();
+    let mut stale = slots.pair();
+    slots.open().forget().unwrap();
+    let mut fresh = slots.pair();
+    let ticket = fresh.create_startup(choice(&fresh), || true).unwrap();
+    assert!(stale.forget().is_err());
+    assert!(slots.open().startup_current(&ticket));
+}
+
+#[test]
 fn a_proposal_alone_never_enables_automatic_sharing() {
     let slots = Pair::default();
     let mut v = slots.pair();

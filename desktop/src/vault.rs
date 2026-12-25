@@ -249,9 +249,17 @@ impl Vault {
             if !expected.matches(&blob, written) {
                 return Err(());
             }
-            self.slot.delete()?;
-            if self.slot.read()?.is_some() {
-                return Err(());
+            // Revoking the approval can still succeed when the device slot
+            // is read-only. Never clear a different pairing's startup choice.
+            let _ = self.erase_startup(None);
+            if let Some((current, timestamp)) = self.slot.versioned()? {
+                if timestamp != written || current != blob {
+                    return Err(());
+                }
+                let _ = self.slot.delete();
+                if self.slot.read()?.is_some() {
+                    return Err(());
+                }
             }
         }
         self.state = State::Empty;

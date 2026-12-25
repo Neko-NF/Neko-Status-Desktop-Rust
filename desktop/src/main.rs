@@ -1025,7 +1025,7 @@ impl Desktop {
                             s.retry_motion = Some(Instant::now());
                         }
                     } else {
-                        s.host.borrow_mut().revoke(
+                        let narrowed = s.host.borrow_mut().revoke(
                             grant_id,
                             match id {
                                 WithdrawApp => privacy::Withdrawal::App,
@@ -1034,7 +1034,7 @@ impl Desktop {
                                 _ => return,
                             },
                         );
-                        s.refresh_automatic();
+                        s.after_withdrawal(narrowed);
                     }
                     let next = if s.host.borrow().snapshot().active {
                         Pause

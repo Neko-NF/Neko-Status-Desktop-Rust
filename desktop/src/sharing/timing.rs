@@ -65,7 +65,11 @@ impl Grant {
                 )
             });
         }
-        let collect = |scope| privacy::collect(scope, retry, &self.rules, &current);
+        let collect = |scope| {
+            privacy::collect(scope, retry, &self.rules, &current, || {
+                self.remembered_current() && current()
+            })
+        };
         // The first report after connection trouble has no optional data
         // and does not postpone or consume the next timed attempt.
         let Some(timer) = self

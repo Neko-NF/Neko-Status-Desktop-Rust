@@ -82,6 +82,14 @@ impl Desktop {
         };
     }
 
+    pub(super) fn after_withdrawal(&mut self, narrowed: bool) {
+        self.refresh_automatic();
+        if !narrowed && self.automatic.configured() {
+            self.automatic
+                .end("未确认下次启动的上报范围。请核对选择或关闭启动上报。", true);
+        }
+    }
+
     pub(super) fn can_choose_startup(&self) -> bool {
         self.persist
             && !self.rehearse

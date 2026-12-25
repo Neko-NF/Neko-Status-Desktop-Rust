@@ -367,7 +367,7 @@ impl Vault {
     // Disable the independent commit first. If that store is read-only,
     // verified deletion of the proposal is also sufficient. Both can fail,
     // in which case callers must not claim automatic sharing is disabled.
-    fn erase_startup(&mut self, expected: Option<&Ticket>) -> Result<(), Error> {
+    pub(super) fn erase_startup(&mut self, expected: Option<&Ticket>) -> Result<(), Error> {
         let disabled = erase(&mut *self.approval, |bytes, _| {
             expected.is_none_or(|t| t.approved_by(bytes))
         })?;

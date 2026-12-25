@@ -399,6 +399,7 @@ impl Desktop {
                 if startup && optional.any() && self.interval >= minutes.saturating_mul(60) {
                     return;
                 }
+                self.keys[Privacy as usize].focus(w, cx);
                 if startup && self.connect.draft_rules() {
                     self.connect
                         .fail("请先在隐私规则中保存名单，再设置启动上报。");
