@@ -172,6 +172,62 @@ def texts(package, checksum):
             return result, revision
 
 
+def supplement(package, checksum, revision, records, entries):
+    """Return true only when the missing notice has been verified for this release."""
+    key = package["name"], package["version"]
+    records.extend(package["authors"])
+    if key == ("mac", "0.1.1"):
+        # No .cargo_vcs_info in this release. All 12 archived files matched
+        # the complete release tree, including the license declaration.
+        if (checksum != "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
+                or revision is not None or package["license"] != "MIT/Apache-2.0"):
+            raise ValueError("Recheck mac 0.1.1 license declaration")
+        upstream = "https://github.com/reem/rust-mac/blob/66afc663b68a65633ea165c742b5a9c6734581c2"
+        apache = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        records.extend([
+            "本包选用 Apache-2.0。以下为 0.1.1 发行提交的许可声明与 ASF 原文来源。",
+            f"{upstream}/Cargo.toml",
+            f"{upstream}/README.md#license",
+            "MIT/Apache-2.0, like rust itself",
+            f"https://www.apache.org/licenses/LICENSE-2.0.txt    SHA-256 {apache}",
+        ])
+        entries["Apache License 2.0 (ASF)"] = local_notice("Apache-2.0.txt", apache)
+        return True
+
+    records.append("No notice file in crate. Review upstream attribution before distribution.")
+    if key == ("seahash", "4.1.0"):
+        if (checksum != "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+                or revision != "94b632aeac099031c373599313d5b5f0acbbaec0" or package["license"] != "MIT"):
+            raise ValueError("Recheck seahash 4.1.0 license declaration")
+        # All nine files under tfs/seahash matched the initial import. The
+        # locked release descends from that import. Its 14 Git blobs match
+        # the crate after excluding Cargo-generated files and using Cargo.toml.orig.
+        tfs = "9b23b7f1f719ae7596df07215f082bd78c2da3ae"
+        first = "88cb7851dcfde2926ba0b0354ac11633ddff5eae"
+        merged = "74c02182146d1edd7c91a9e6eddefc7390682a70"
+        mirror = "https://github.com/redox-unofficial-mirrors/seahash"
+        original = "6252f0c8d4a0df9b2dc0c6464cb2489dbe8859b0eb727e19c14e6af1ee432394"
+        added = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        records.extend([
+            "4.1.0 发布清单声明 MIT，以上作者取自清单。",
+            "https://docs.rs/crate/seahash/4.1.0/source/Cargo.toml.orig",
+            f"https://gitlab.redox-os.org/redox-os/seahash/-/tree/{revision}",
+            "原项目 TFS 的署名适用于迁入代码。以下为原始声明、首次导入及版本沿革。",
+            f"https://github.com/redox-os/tfs/blob/{tfs}/LICENSE    SHA-256 {original}",
+            f"https://github.com/redox-os/tfs/tree/{tfs}/seahash",
+            f"{mirror}/compare/{first}...{revision}",
+            "后续合并 !8 仅补入 MIT 正文。两份镜像一致，未列版权人。仍需向上游核对 4.1.0 署名。",
+            "https://gitlab.redox-os.org/redox-os/seahash/-/merge_requests/8",
+            f"{mirror}/blob/{merged}/LICENSE    SHA-256 {added}",
+            f"https://github.com/aleksa2808/seahash/blob/{merged}/LICENSE",
+        ])
+        entries["TFS LICENSE (original SeaHash sources)"] = local_notice("SeaHash-TFS-LICENSE.txt", original)
+        entries["SeaHash LICENSE (post-release, via mirrors)"] = local_notice("SeaHash-LICENSE.txt", added)
+    elif "MIT" in (package["license"] or ""):
+        entries["MIT terms (copyright notice not verified)"] = MIT
+    return False
+
+
 def main(destination):
     with open("desktop/Cargo.lock", "rb") as file:
         checksums = {(p["name"], p["version"]): p["checksum"]
@@ -204,32 +260,8 @@ def main(destination):
             ):
                 entries["LICENSE-APACHE (workspace)"] = apache
                 records.append(f"{package['repository']}/tree/{revision}")
-        if not entries:
+        if not entries and not supplement(package, checksum, revision, records, entries):
             unresolved.append(f"{name} {version}")
-            records.append("No notice file in crate. Review upstream attribution before distribution.")
-            records.extend(package["authors"])
-            # mac predates Cargo's VCS metadata. Its entire published tree matches
-            # the release commit, including the README declaring Rust's dual terms.
-            if name == "mac" and checksum == "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4":
-                records.extend([
-                    "本开发包选择 Apache-2.0。清单与 README 声明双许可，归档未附单独版权文本。",
-                    "https://github.com/reem/rust-mac/blob/66afc663b68a65633ea165c742b5a9c6734581c2/README.md#license",
-                    "https://www.apache.org/licenses/LICENSE-2.0.txt",
-                ])
-                entries["Apache License 2.0 (ASF)"] = local_notice(
-                    "Apache-2.0.txt", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-                )
-            elif "MIT" in (package["license"] or ""):
-                if name == "seahash" and revision == "94b632aeac099031c373599313d5b5f0acbbaec0":
-                    records.extend([
-                        "发布清单声明 MIT。上游后续合并 !8 仅增补许可文本，未列版权人。",
-                        "合并记录经镜像核对，仍待直接核实上游。以上作者取自清单。",
-                        "https://docs.rs/crate/seahash/4.1.0/source/Cargo.toml.orig",
-                        "https://gitlab.redox-os.org/redox-os/seahash/-/merge_requests/8",
-                        "https://gitlab.redox-os.org/redox-os/seahash/-/blob/74c02182146d1edd7c91a9e6eddefc7390682a70/LICENSE",
-                        "https://opensource.org/license/mit",
-                    ])
-                entries["MIT terms (copyright notice not verified)"] = MIT
         embedded_notices(name, revision, records, entries)
         for filename, content in sorted(entries.items()):
             number = documents.setdefault(content, len(documents) + 1)

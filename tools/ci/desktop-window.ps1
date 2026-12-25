@@ -1,6 +1,6 @@
 #requires -Version 7.0
 # Run only in a clean Windows session. Never fall back to capturing the desktop.
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$OutDir)
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$OutDir, [switch]$IncludePages)
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'This probe requires Windows.' }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
@@ -34,13 +34,13 @@ function Assert-Demo($App, $Handle) {
 
 # Poll for both lines and the asynchronously decoded SVG. This only rejects
 # missing content and wrong themes. A person must still review the six images.
-function Test-Frame($Bitmap, $Mode, $Accent) {
+function Test-Frame($Bitmap, $Mode, $Accent, $Page) {
     $w = $Bitmap.Width
     $h = $Bitmap.Height
     $header = $Bitmap.GetPixel(4,4)
     $colors = [Collections.Generic.HashSet[int]]::new()
     $scene = [Collections.Generic.HashSet[int]]::new()
-    $blue = $warm = 0
+    $blue = $warm = $left = $right = 0
     # Check image pixels using the quantized accent, not the uncorrected input seed.
     $primary = if ($Mode -eq 'light') {
         @(0x4767c4,0x6658cf,0x475569,0x7e5aae,0xac511b,0xb0456e,0x1e6eb0)[$Accent]
@@ -54,6 +54,10 @@ function Test-Frame($Bitmap, $Mode, $Accent) {
             # GDI leaves the alpha byte undefined. Count distinct RGB values only.
             $rgb = $pixel.ToArgb() -band 0xffffff
             [void]$colors.Add($rgb)
+            if ($Page -and $y -gt 0.25*$h -and $y -lt 0.72*$h -and
+                [Math]::Abs($header.GetBrightness() - $pixel.GetBrightness()) -gt 0.25) {
+                if ($x -lt 0.5*$w) { $left++ } else { $right++ }
+            }
             if ($x -gt 0.72*$w -and $y -gt 0.78*$h) { [void]$scene.Add($rgb) }
             if ($x -gt 0.14*$w -and $x -lt 0.60*$w -and $y -gt 0.45*$h -and $y -lt 0.80*$h) {
                 if ($pixel.B -gt $pixel.R+48) { $blue++ }
@@ -63,6 +67,10 @@ function Test-Frame($Bitmap, $Mode, $Accent) {
     }
     if ($colors.Count -lt 2) { return 'blank' }
     if (($Mode -eq 'light') -ne ($header.GetBrightness() -gt 0.5)) { return 'wrong theme' }
+    if ($Page) {
+        if ($colors.Count -lt 40 -or $left -lt 15 -or $right -lt 15) { return 'missing panel contents' }
+        return 'ready'
+    }
     if ($Accent -gt 0) {
         if (!$colors.Contains($primary) -or $scene.Count -lt 40) { return 'wrong accent or missing illustration' }
         return 'ready'
@@ -71,7 +79,7 @@ function Test-Frame($Bitmap, $Mode, $Accent) {
     return 'ready'
 }
 
-function Save-Demo($App, $Handle, $Mode, $Width, $Height, $Accent) {
+function Save-Demo($App, $Handle, $Mode, $Width, $Height, $Accent, $Page) {
     Assert-Demo $App $Handle
     $outer = New-Object NekoDesktopProbe+Rect
     $inner = New-Object NekoDesktopProbe+Rect
@@ -88,6 +96,7 @@ function Save-Demo($App, $Handle, $Mode, $Width, $Height, $Accent) {
     }
     $name = "${Width}x${Height}-$Mode"
     if ($Accent -gt 0) { $name += "-accent-$Accent" }
+    if ($Page) { $name += "-$Page" }
     Write-Host "$name client $w x $h at $dpi DPI"
     if (![NekoDesktopProbe]::GetClientRect($Handle,[ref]$inner)) { throw 'Cannot read resized client.' }
     if ($inner.right -ne $w -or $inner.bottom -ne $h) {
@@ -126,7 +135,7 @@ function Save-Demo($App, $Handle, $Mode, $Width, $Height, $Accent) {
             } finally { $graphics.Dispose() }
             Assert-Demo $App $Handle
             if (!$ok) { continue }
-            $result = Test-Frame $bitmap $Mode $Accent
+            $result = Test-Frame $bitmap $Mode $Accent $Page
             if ($result -eq 'ready') {
                 $bitmap.Save((Join-Path $OutDir "$name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
                 return $true
@@ -138,9 +147,10 @@ function Save-Demo($App, $Handle, $Mode, $Width, $Height, $Accent) {
     } finally { $bitmap.Dispose() }
 }
 
-function Invoke-Demo($Mode, $Accent = 0) {
+function Invoke-Demo($Mode, $Accent = 0, $Page = '') {
     $arguments = @('--demo','--ci-probe',"--$Mode")
     if ($Accent -gt 0) { $arguments += "--accent=$Accent" }
+    if ($Page) { $arguments += "--demo-$Page" }
     $app = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -158,7 +168,7 @@ function Invoke-Demo($Mode, $Accent = 0) {
         $status = 'captured'
         foreach ($size in @(@(960,640),@(1120,720),@(1280,800))) {
             if ($Accent -gt 0 -and $size[0] -ne 1120) { continue }
-            if (!(Save-Demo $app $handle $Mode $size[0] $size[1] $Accent)) {
+            if (!(Save-Demo $app $handle $Mode $size[0] $size[1] $Accent $Page)) {
                 if ($size[0] -ne 960) { throw "GPUI capture became blank after resizing ($Mode)." }
                 $status = 'capture-unavailable'
                 break
@@ -194,6 +204,14 @@ try {
                     throw "Missing $mode accent $index."
                 }
             }
+        }
+        if ($IncludePages) {
+            foreach ($pageName in 'privacy','settings') {
+                foreach ($mode in 'light','dark') {
+                    if ((Invoke-Demo $mode 0 $pageName) -ne 'captured') { throw "Missing $mode $pageName." }
+                }
+            }
+            Write-Host 'Additional privacy and settings views captured in both themes.'
         }
         Write-Host 'Six base views plus twelve palette views captured. Visual and interactive review still required.'
     } else {

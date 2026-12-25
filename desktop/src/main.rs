@@ -280,7 +280,13 @@ impl Desktop {
             save_failed: false,
             scheme,
             layout,
-            page: Page::Overview,
+            page: if demo && flag("--demo") && flag("--demo-privacy") {
+                Page::Privacy
+            } else if demo && flag("--demo") && flag("--demo-settings") {
+                Page::Settings
+            } else {
+                Page::Overview
+            },
             history,
             tray,
             fixed,
