@@ -6,12 +6,38 @@ mod results;
 mod view;
 
 use super::*;
+use gpui::FutureExt;
 use preferences::{FileStatus, SettingsSource};
 use results::Line;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::SystemTime,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(8);
+static READING: AtomicBool = AtomicBool::new(false);
+
+struct Reader;
+
+impl Reader {
+    fn acquire() -> Option<Self> {
+        READING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        READING.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Panel {
     local: Option<Inspection>,
+    delayed: Option<&'static str>,
     task: Option<Task<()>>,
     copied: Option<Result<(), &'static str>>,
 }
@@ -69,9 +95,17 @@ impl Desktop {
         if !self.local_available() {
             return;
         }
+        let Some(reader) = Reader::acquire() else {
+            self.health.delayed = Some("上次检测还没结束，请稍后重新检测。");
+            return;
+        };
+        let started = Instant::now();
+        let wall = SystemTime::now();
         let source = self.profile.settings_source();
         let epoch = desktop_guard::generation();
         let work = cx.background_executor().spawn(async move {
+            // A timeout releases the UI, not a system call already in progress.
+            let _reader = reader;
             Inspection {
                 file: source.inspect(),
                 legacy: conflict::check(),
@@ -80,6 +114,7 @@ impl Desktop {
                 startup: startup::status(),
             }
         });
+        let work = work.with_timeout(TIMEOUT, cx.background_executor());
         self.health.task = Some(cx.spawn_in(w, async move |weak, cx| {
             let result = work.await;
             let _ = weak.update_in(cx, |s, w, cx| {
@@ -92,6 +127,13 @@ impl Desktop {
                     && !s.ask_close
                     && epoch == desktop_guard::generation()
                 {
+                    let Some(result) = result.ok().filter(|_| {
+                        started.elapsed() < TIMEOUT && wall.elapsed().is_ok_and(|age| age < TIMEOUT)
+                    }) else {
+                        s.health.delayed = Some("检测超时，请稍后重新检测。");
+                        cx.notify();
+                        return;
+                    };
                     // A local appearance edit may already have replaced this
                     // revision. Never invalidate a live grant on a stale read.
                     if result.source.matches(&s.profile)
@@ -105,5 +147,18 @@ impl Desktop {
                 cx.notify();
             });
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reader;
+
+    #[test]
+    fn a_slow_local_check_does_not_queue_more_reads_after_reopening() {
+        let held = Reader::acquire().unwrap();
+        assert!(Reader::acquire().is_none());
+        drop(held);
+        assert!(Reader::acquire().is_some());
     }
 }

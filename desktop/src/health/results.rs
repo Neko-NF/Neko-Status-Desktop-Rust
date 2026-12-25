@@ -139,7 +139,10 @@ impl Desktop {
         let panel = &self.health;
         match &panel.local {
             None if panel.task.is_some() => row("检测中…", Quiet),
-            None => row("未检测", Quiet),
+            None => match panel.delayed {
+                Some(reason) => row("未能完成", Warn).note(reason),
+                None => row("未检测", Quiet),
+            },
             Some(check) if !check.source.matches(&self.profile) => row("请重新检测", Quiet),
             Some(check) => match check.file {
                 FileStatus::Changed => {
