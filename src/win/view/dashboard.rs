@@ -325,6 +325,22 @@ impl Snapshot {
         if bottom - top < 12 {
             return;
         }
+        let lines = self.history.series(now, metric);
+        if lines.is_empty() {
+            c.text(
+                (left, top, right - left, bottom - top),
+                if current.is_none() {
+                    "等待重新采样"
+                } else {
+                    "等待有效读数"
+                },
+                12,
+                false,
+                p.muted,
+                DT_CENTER,
+            );
+            return;
+        }
         for level in 0..=2 {
             let row = top + level * (bottom - top) / 2;
             c.path(&[(left, row), (right, row)], p.rule, 1);
@@ -345,17 +361,6 @@ impl Snapshot {
                 false,
                 p.muted,
                 DT_RIGHT,
-            );
-        }
-        let lines = self.history.series(now, metric);
-        if lines.is_empty() {
-            c.text(
-                (left, top, right - left, bottom - top),
-                "等待有效读数",
-                12,
-                false,
-                p.muted,
-                DT_CENTER,
             );
         }
         let count = lines.len();

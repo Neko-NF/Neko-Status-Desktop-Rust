@@ -2,15 +2,17 @@
 
 ## 可体验内容
 
-首轮 A，Windows x64 离线托盘原型。按 [README](../README.md) 在干净目录启动。无需服务地址或账户。图表只在当前进程内保存，尚无配对、分享、迁移和开机启动。开发版本禁止公开发布。
+[A 原型 PR #1](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/1) 提供 Windows x64 离线托盘、CPU、内存、电源和五分钟趋势。按 [README](../README.md) 启动，Ctrl+W 收起，再次启动唤回，Ctrl+Q 退出。未实现配对、分享、迁移和自启。版本 v0.1.0-dev.1，未签名，禁止公开发布。
 
-## 当前判断
+## 决策和证据
 
-- 唯一开发分支为 `codex/offline-tray`，基于 `handoff`。先核对远端分支、最新 PR、运行、标签、发布和聊天调度。若已有写入者，跳过本轮。没有开发 PR 时从当前默认分支开始。
-- 已确认 Git 推送、交接清单[运行](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51789251073)。Actions 管理及变量 API 返回 403。不要推断变量为空或启用备用驱动。聊天调度写能力以首次定时运行的真实操作为准。
-- 首版采用 windows-sys 0.61.2 和系统控件，选择依据、可替换条件见 README。Linux 上以 Wine 10 运行 Win32 合成窗口。Windows 桌面实操、读屏和 Explorer 恢复仍需补验。检查、截图、独立审查与确切提交关联放在 PR。
-- 旧库仅供阅读。已核对服务端 server-import 引用 1d1303e，未接触生产。请勿运行真实账号联调。
+- [原生选型](NATIVE.md) 采用 windows-sys 0.61.2。单个隐藏宿主接收系统事件，前台窗口可释放。Linux 单测与 Windows MSVC 检查、[Windows Server 合成验窗与打包](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/runs/51791395753) 已运行。复核发现演示实例混用、菜单内漏采、同刻清历史、窗口超出工作区和控件描边问题，已修复并同场景复看。最终提交、独立复核和产物关联见 PR。
+- 隔离 Wine 10 桌面验证了开关窗、键盘、模拟托盘回调和菜单停留期间采样，复看了 150% 和 200% 的小窗。Windows CI 使用合成数据和无托盘模式。仍需真实 Windows Explorer、跨屏 DPI、Narrator、高对比与休眠验证。没有正式验收结论。
+- 开发包只含主 EXE、使用与回退说明和第三方声明。项目许可未声明。正式版前补齐独立证据验收适配器、核对默认分支和精确标签、草稿与附件回读。现有工作流缺验收时会停止。不能放宽版本检查来发布开发包。
+- 已核对只读服务端 `server-import` HEAD 为 [1d1303e](https://git.koirin.com:39520/NF/nekostatus/src/commit/1d1303e3d6e12f9e059f58ad296c8f060de29916/)。开发联调仅限合成身份和本地隔离服务。
 
-## 下一步
+## 协作和下一步
 
-先处理当前原型 PR 的审查和检查。再按 [任务](MISSION.md) 推进 B 动态 Bell 独立样例和 C 回环配对，核对上游图形许可。继续 D 基础分享、E 隐私试算、F 平台与可逆迁移、G 桌面验收、H 驻留测量、I 至 K 产物复核与发布回读。所有公开渠道都须经 [自动化约定](AUTOMATION.md) 的真实证据验收。核验首个正式版后停止。
+先核对默认分支、未合并 PR、CI、标签和发布。若 #1 仍在途，续接 `codex/offline-tray`。已合并则从新基线开始，不复用旧分支。若另一轮正在写入，跳过本轮。唯一聊天计划已建立，首次定时运行须确认工作区与实际写入。Actions 管理与变量 API 返回 403，不推断变量为空，不开通或调用备用付费路线。
+
+按 [任务](MISSION.md) 先做 B 的 GPUI Kit 独立 Bell 样例和 C 的隔离配对，核对逐节点运动与图形许可。继续 D 基础分享、E 隐私试算、F 平台和迁移、G 桌面验收、H 驻留测量、I 至 K 产物复核与发布。核验首个正式版后停止。

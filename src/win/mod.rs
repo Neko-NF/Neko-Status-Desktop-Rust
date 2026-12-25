@@ -185,14 +185,7 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || wp != 0 => enqueue(QUIT, 0, 0),
         _ if msg != 0 && msg == SHELL_RESTART.get() => enqueue(RESTORE, 0, 0),
         SHOW | CLOSE | THEME | QUIT | HIDE => enqueue(msg, wp, lp),
-        tray::NOTIFY
-            if matches!(
-                lp as u32 & 0xffff,
-                WM_CONTEXTMENU | WM_LBUTTONDBLCLK | 1024 | 1025
-            ) =>
-        {
-            enqueue(msg, wp, lp)
-        }
+        tray::NOTIFY if tray::is_action(lp) => enqueue(msg, wp, lp),
         // SAFETY: forward untouched window-procedure arguments.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }

@@ -7,6 +7,13 @@ const OPEN: usize = 10;
 const EXIT: usize = 11;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 
+pub fn is_action(lp: LPARAM) -> bool {
+    matches!(
+        lp as u32 & 0xffff,
+        WM_CONTEXTMENU | WM_LBUTTONDBLCLK | NIN_SELECT | KEY_SELECT
+    )
+}
+
 pub struct Tray {
     data: NOTIFYICONDATAW,
     menu: HMENU,

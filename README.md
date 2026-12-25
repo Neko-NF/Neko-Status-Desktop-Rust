@@ -6,7 +6,7 @@
 
 ## 试用
 
-从 [Windows CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-windows.yml) 的成功运行下载对应 `neko-preview-<SHA>`，完整解压到空目录，双击 `neko-status.exe`。这是开发工件。正式版和预发布均未上线。详见[使用限制和回退](docs/NOTES.md)。
+在本仓库 [Windows CI](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/actions/workflows/neko-windows.yml?query=branch%3Ahandoff+event%3Apush) 选择默认分支 `handoff` 合并后的成功 push 运行。核对完整提交号，下载 `neko-candidate-<完整 SHA>`，解压后把其中的 `Neko-Status-Desktop-Rust-windows-x64.zip` 再解压到空目录，保留说明和第三方声明，双击 `neko-status.exe`。PR 预览仅供开发核对。正式版和预发布均未上线。详见[使用限制和回退](docs/NOTES.md)。
 
 | 操作 | 效果 |
 | --- | --- |
@@ -22,7 +22,8 @@
 Windows 10/11 x64，安装 Visual Studio 2022 Build Tools 的 C++ 桌面工作负载及 Windows SDK，以及 rustup 的 stable MSVC 工具链。首次构建需取得依赖，程序启动后无需网络。
 
 ```powershell
-rustup default stable-x86_64-pc-windows-msvc
+rustup toolchain install stable-x86_64-pc-windows-msvc
+rustup override set stable-x86_64-pc-windows-msvc
 rustup component add rustfmt clippy
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
