@@ -91,6 +91,16 @@ fn active(stop: &AtomicBool) -> Result<(), Error> {
     }
 }
 
+/// Explicit, anonymous readiness check. A positive reply confirms neither
+/// the identity of the user nor a device binding or a successful report.
+pub fn health(origin: &str, stop: &AtomicBool) -> Result<(), Error> {
+    let reply = Request::Health.dispatch(origin, stop, || true)?;
+    if !reply.positive() || !reply["error"].is_null() || conflict(&reply) || !reply.ready {
+        return Err(Error::Unconfirmed);
+    }
+    active(stop)
+}
+
 fn conflict(reply: &Reply) -> bool {
     ["warning", "takeoverRequired"].iter().any(|field| {
         let value = &reply[field];

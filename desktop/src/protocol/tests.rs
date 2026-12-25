@@ -137,6 +137,15 @@ impl Fixture {
         let mut boundary = None;
         for line in lines.take_while(|line| !line.is_empty()) {
             let (name, value) = line.split_once(": ").unwrap();
+            if path == "GET /api/health/ready" {
+                match name.to_ascii_lowercase().as_str() {
+                    "host" => assert_eq!(value, self.0.local_addr().unwrap().to_string()),
+                    "accept" => assert_eq!(value, "application/json"),
+                    "cache-control" => assert_eq!(value, "no-store"),
+                    "content-length" => assert_eq!(value, "0"),
+                    _ => panic!("unexpected header on anonymous readiness check"),
+                }
+            }
             match name.to_ascii_lowercase().as_str() {
                 "content-length" => length = value.parse().unwrap(),
                 "authorization" => bearer = Some(value.to_owned()),
@@ -199,6 +208,96 @@ fn account() -> Credentials {
         username: "Fixture".into(),
         password: "synthetic".into(),
     }
+}
+
+#[test]
+fn readiness_is_one_anonymous_get_and_never_accepts_an_ambiguous_reply() {
+    let ready = r#"{"success":true,"data":{"status":"ready","dependencies":{"database":"ready"},"features":{"activity":"disabled"}}}"#;
+    let unknown = Err(Error::Unconfirmed);
+    for (status, fields, body, expected) in [
+        (200, "", ready, Ok(())),
+        (202, "", ready, unknown),
+        (307, "Location: /elsewhere\r\n", ready, unknown),
+        (404, "", ready, unknown),
+        (429, "Retry-After: 17\r\n", "", Err(Error::Limited(17))),
+        (503, "Retry-After: 5\r\n", "", Err(Error::Unavailable(5))),
+        (200, "Content-Length: 98305\r\n", ready, unknown),
+        (200, "", "<html>ok</html>", unknown),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"alive"}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"ready"}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"ok":false,"data":{"status":"ready","dependencies":{"database":"ready"}}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"busy","status":"ready","dependencies":{"database":"ready"}}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"ready","dependencies":{"database":"down","datab\u0061se":"ready"}}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":{"status":"ready","dependencies":["ready"]}}"#,
+            unknown,
+        ),
+        (
+            200,
+            "",
+            r#"{"success":true,"data":["ready",{"database":"ready"}]}"#,
+            unknown,
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let worker = thread::spawn(move || health(&target, &AtomicBool::new(false)));
+        let (stream, sent) = fixture.receive("GET /api/health/ready", None);
+        assert_eq!(sent, Value::Null);
+        answer(stream, status, fields, body);
+        assert_eq!(worker.join().unwrap(), expected);
+        assert!(fixture.0.accept().is_err());
+    }
+}
+
+#[test]
+fn readiness_cancels_without_fallback_or_new_requests() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let stop = AtomicBool::new(false);
+    assert_eq!(
+        health(&format!("{target}/extra"), &stop),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        health(&target, &AtomicBool::new(true)),
+        Err(Error::Cancelled)
+    );
+    assert!(fixture.0.accept().is_err());
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| health(&target, &stop));
+        let (_pending, _) = fixture.receive("GET /api/health/ready", None);
+        stop.store(true, Ordering::Release);
+        assert_eq!(worker.join().unwrap(), Err(Error::Cancelled));
+        assert!(fixture.0.accept().is_err());
+    });
 }
 
 #[test]
@@ -549,6 +648,7 @@ fn isolated_server_import_round_trip() {
     let stop = AtomicBool::new(false);
     let password = std::env::var("NEKO_COMPAT_FIXTURE").expect("missing isolated fixture");
     assert!(password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit()));
+    health(target, &stop).expect("service and database ready");
     let key = zeroize::Zeroizing::new(
         pair(
             target,
