@@ -282,10 +282,10 @@ impl Desktop {
                 ))
                 .child(info(
                     "我的修改",
-                    if draft.is_empty() {
-                        "清除电子邮箱"
-                    } else {
-                        &draft
+                    match (index, draft.is_empty()) {
+                        (0, true) => "未填写用户名",
+                        (_, true) => "清除电子邮箱",
+                        _ => &draft,
                     },
                 ))
                 .child(text(
@@ -307,7 +307,14 @@ impl Desktop {
                                 "使用最新邮箱"
                             },
                         ))
-                        .child(button(KeepDraftValue, "保留我的修改"))
+                        .child(button(
+                            KeepDraftValue,
+                            if index == 0 && draft.is_empty() {
+                                "重新填写用户名"
+                            } else {
+                                "保留我的修改"
+                            },
+                        ))
                         .child(button(CancelAccount, "放弃编辑")),
                 );
         }

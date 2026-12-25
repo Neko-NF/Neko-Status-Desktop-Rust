@@ -159,6 +159,7 @@ impl Desktop {
         edit: &EditSession,
         who: account::Identity<'_>,
         narrow: bool,
+        short: bool,
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
@@ -208,7 +209,13 @@ impl Desktop {
         let panel = panel.when(matches!(edit.phase, Phase::Choose), |panel| {
             panel.capture_key_down(cx.listener(Self::paste_avatar))
         });
-        let heading = |title| panel.child(bold(title, 19., p.text));
+        let heading = |title| {
+            if short {
+                panel.py(px(10.)).gap(px(6.))
+            } else {
+                panel.child(bold(title, 19., p.text))
+            }
+        };
         let identity = || {
             let name = who.profile.map_or("", |p| p.username.as_str());
             col()
@@ -278,7 +285,23 @@ impl Desktop {
                         .child(primary(ConfirmAccount, "确认移除")),
                 ),
             Phase::Crop(draft) => {
-                let mut controls = col().min_w(px(0.)).flex_1().gap(px(15.));
+                let title = if draft.applied {
+                    "保存头像？"
+                } else {
+                    "调整头像"
+                };
+                let heading_row = || {
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .child(bold(title, 18., p.text))
+                        .child(button(CancelAccount, "取消"))
+                };
+                let mut controls = col()
+                    .min_w(px(0.))
+                    .flex_1()
+                    .gap(px(if short { 7. } else { 15. }))
+                    .when(short && !narrow, |e| e.child(heading_row()));
                 if draft.applied {
                     controls = controls
                         .child(identity())
@@ -319,20 +342,22 @@ impl Desktop {
                 let content = if narrow {
                     col().items_center().gap(px(12.))
                 } else {
-                    row().gap(px(28.))
+                    row()
+                        .gap(px(if short { 20. } else { 28. }))
+                        .when(short, |e| e.items_start())
                 };
-                heading(if draft.applied {
-                    "保存头像？"
-                } else {
-                    "调整头像"
-                })
-                .child(
-                    content
-                        .w_full()
-                        .child(self.frame_area(draft, if narrow { 176. } else { 256. }, cx))
-                        .child(controls),
-                )
-                .child(actions().child(button(CancelAccount, "取消")))
+                let side = if short || narrow { 176. } else { 256. };
+                heading(title)
+                    .when(short && narrow, |e| e.child(heading_row()))
+                    .child(
+                        content
+                            .w_full()
+                            .child(self.frame_area(draft, side, cx))
+                            .child(controls),
+                    )
+                    .when(!short, |e| {
+                        e.child(actions().child(button(CancelAccount, "取消")))
+                    })
             }
         }
     }

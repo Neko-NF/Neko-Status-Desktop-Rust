@@ -36,6 +36,7 @@ impl Desktop {
         mut body: Div,
         panel: Div,
         narrow: bool,
+        tall: f32,
         w: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -60,6 +61,14 @@ impl Desktop {
                     .child(title("账号信息已隐藏"))
                     .child(row().child(button(ResumeAccount, "继续查看"))),
             );
+        }
+        let short_crop = self
+            .user
+            .avatar
+            .as_ref()
+            .is_some_and(|edit| edit.short_crop(tall));
+        if short_crop {
+            body = col().gap(px(8.)).w_full();
         }
         if let Some(message) = self
             .user
@@ -87,7 +96,7 @@ impl Desktop {
         {
             return body
                 .max_w(px(720.))
-                .child(self.avatar_view(panel, photo, who, narrow, cx));
+                .child(self.avatar_view(panel, photo, who, narrow, short_crop, cx));
         }
         if let Some(editor) = &self.user.editor
             && matches!(self.user.confirm, None | Some((SubmitAccount, _)))

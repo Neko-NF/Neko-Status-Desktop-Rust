@@ -1170,7 +1170,7 @@ impl Desktop {
             )
     }
 
-    fn secondary(&self, area: f32, w: &mut Window, cx: &Context<Self>) -> Div {
+    fn secondary(&self, area: f32, tall: f32, w: &mut Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let narrow = area < 580.;
         let now = self.now();
@@ -1214,7 +1214,7 @@ impl Desktop {
             .px(px(if narrow { 14. } else { 24. }))
             .py(px(12.));
         match self.page {
-            Page::Account => return self.account_body(body, box_area, narrow, w, cx),
+            Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
             Page::Settings => {
                 if self.ask_close {
                     return self.close_dialog(w.viewport_size().width.as_f32() < 380., cx);
@@ -1287,7 +1287,7 @@ impl Render for Desktop {
         let body = if self.page == Page::Overview {
             self.overview(area, tall, w, cx)
         } else {
-            self.secondary(area, w, cx)
+            self.secondary(area, tall, w, cx)
         };
         div()
             .flex()

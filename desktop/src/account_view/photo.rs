@@ -61,6 +61,10 @@ pub(super) struct EditSession {
 }
 
 impl EditSession {
+    pub(super) fn short_crop(&self, available: f32) -> bool {
+        available < 404. && matches!(self.phase, Phase::Crop(_))
+    }
+
     pub(super) fn step(&self) -> usize {
         match &self.phase {
             Phase::Choose | Phase::DropTarget => 8,
