@@ -37,7 +37,8 @@ pub enum State {
 pub struct Device {
     vault: Option<Arc<Mutex<Vault>>>,
     sharing: crate::sharing::Sharing,
-    rehearsal: Option<(Instant, u32)>,
+    rehearsal: Option<(Instant, u32, bool)>,
+    limited_demo: bool,
     identity: Option<Identity>,
     state: State,
 }
@@ -138,6 +139,7 @@ impl Device {
             state,
             sharing: Default::default(),
             rehearsal: None,
+            limited_demo: crate::flag("--demo") && crate::flag("--demo-limited"),
         }
     }
 
@@ -240,19 +242,32 @@ impl Device {
         if let Some(vault) = &mut self.vault
             && op.remember
         {
-            let saved = {
-                let mut v = vault.lock().map_err(|_| Failure::Changed)?;
-                if !valid() {
-                    return Err(Failure::Interrupted);
+            use crate::vault::SaveError;
+            let saved =
+                vault
+                    .lock()
+                    .map_err(|_| Failure::Changed)?
+                    .save(&op.origin, &candidate.key, valid);
+            match saved {
+                Err(SaveError::Interrupted) => return Err(Failure::Interrupted),
+                Err(SaveError::Storage) => {
+                    return Err(if self.recheck() {
+                        Failure::Storage
+                    } else {
+                        Failure::Changed
+                    });
                 }
-                v.save(&op.origin, &candidate.key)
-            };
-            if saved.is_err() {
-                return Err(if self.recheck() {
-                    Failure::Storage
-                } else {
-                    Failure::Changed
-                });
+                Err(SaveError::Unverified) => {
+                    self.forget();
+                    return Err(if self.state == State::RemovalFailed {
+                        Failure::Changed
+                    } else if valid() {
+                        Failure::Storage
+                    } else {
+                        Failure::Interrupted
+                    });
+                }
+                Ok(()) => (),
             }
             // A sleep or lock can interrupt WinCred's synchronous write. Revoke
             // this exact slot only. Never roll back over a replacement.
@@ -304,31 +319,42 @@ impl Device {
             crate::resident::refresh();
             started
         } else {
-            self.rehearsal = Some((Instant::now(), minutes));
+            self.rehearsal = Some((Instant::now(), minutes, false));
             true
         }
     }
 
     pub fn snapshot(&self) -> crate::sharing::Snapshot {
-        if let Some((start, minutes)) = self.rehearsal {
-            let active =
-                minutes == 0 || start.elapsed() < Duration::from_secs(u64::from(minutes) * 60);
+        if let Some((start, minutes, paused)) = self.rehearsal {
+            let active = !paused
+                && (minutes == 0 || start.elapsed() < Duration::from_secs(u64::from(minutes) * 60));
             return crate::sharing::Snapshot {
                 active,
-                status: if active {
+                status: if paused {
+                    "模拟已暂停"
+                } else if active && self.limited_demo {
+                    "模拟限流"
+                } else if active {
                     "模拟分享中"
                 } else {
                     "演示已结束"
                 },
                 detail: "离线示例 · 无网络请求".into(),
-                receipt: "未发送".into(),
+                receipt: if self.limited_demo {
+                    "示例 #3 结果未知 · 上次确认已过期"
+                } else {
+                    "未发送"
+                }
+                .into(),
             };
         }
         self.sharing.snapshot()
     }
 
     pub fn pause(&mut self) {
-        self.rehearsal = None;
+        if let Some((_, _, paused)) = &mut self.rehearsal {
+            *paused = true;
+        }
         self.sharing.pause();
         #[cfg(windows)]
         if !self.preview() {
@@ -343,6 +369,7 @@ impl Device {
     pub fn forget(&mut self) {
         self.pause();
         self.sharing.clear();
+        self.rehearsal = None;
         // Never depend on a working credential manager to stop using the key.
         self.identity = None;
         self.state = if let Some(vault) = &mut self.vault
@@ -405,6 +432,27 @@ mod tests {
                 host.vault.unwrap().lock().unwrap().reopen_for_test().1,
                 Load::Empty
             ));
+        }
+    }
+
+    #[test]
+    fn interrupted_failed_readback_removes_only_our_write_or_exposes_removal_failure() {
+        for denied in [false, true] {
+            let mut host = Device::new(Some(Vault::readback_failure(denied)), Load::Empty);
+            let calls = std::cell::Cell::new(0);
+            let result = host.accept(checked(true), || calls.replace(calls.get() + 1) < 2);
+            assert!(result.is_err());
+            assert_eq!(host.origin(), None);
+            assert_eq!(
+                host.state(),
+                if denied {
+                    State::RemovalFailed
+                } else {
+                    State::Local
+                }
+            );
+            let status = host.vault.unwrap().lock().unwrap().reopen_for_test().1;
+            assert_eq!(matches!(status, Load::Empty), !denied);
         }
     }
 

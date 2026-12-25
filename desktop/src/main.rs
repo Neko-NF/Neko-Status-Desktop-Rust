@@ -357,10 +357,11 @@ impl Desktop {
             Pause => {
                 self.host.borrow_mut().pause();
                 self.connect = Default::default();
-                focus = if self.page == Page::Overview {
-                    Details
-                } else {
+                focus = if self.page == Page::Privacy {
                     Privacy
+                } else {
+                    self.page = Page::Overview;
+                    Details
                 };
             }
             ReviewShare | AllowBase | StartShare | Timed15 | Timed30 | Timed60 | UntilStop
@@ -743,6 +744,14 @@ impl Render for Desktop {
             .font_family(UI_FONT)
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
+            // Repeats can reach the next field or a newly focused submit
+            // button before the first Enter is released. Stop them in capture.
+            .capture_key_down(|event: &KeyDownEvent, w, cx| {
+                if event.is_held && event.keystroke.key == "enter" {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
             .on_key_down(cx.listener(Self::key))
             .child(nav)
             .child(

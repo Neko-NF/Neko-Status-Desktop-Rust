@@ -65,6 +65,13 @@ enum State {
     Locked(Option<Stamp>),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveError {
+    Interrupted,
+    Storage,
+    Unverified,
+}
+
 pub struct Vault {
     slot: Box<dyn Slot>,
     state: State,
@@ -118,18 +125,27 @@ impl Vault {
 
     /// Pairing never overwrites an existing identity. WinCred has no atomic
     /// compare-and-swap. Serialize in the resident and recheck around mutations.
-    pub fn save(&mut self, origin: &str, key: &str) -> Result<(), ()> {
-        let mut blob = encode(origin, key)?;
-        if !matches!(self.state, State::Empty) || !self.unchanged() {
-            return Err(());
-        }
+    pub fn save(
+        &mut self,
+        origin: &str,
+        key: &str,
+        valid: impl Fn() -> bool,
+    ) -> Result<(), SaveError> {
+        let mut blob = encode(origin, key).map_err(|_| SaveError::Storage)?;
         let expected = Sha256::digest(&*blob).into();
-        self.slot.write(&mut blob)?;
-        // An ambiguous write may have persisted. Keep only enough information
-        // to remove our own record on an explicit request.
+        if !matches!(self.state, State::Empty) || !self.unchanged() {
+            return Err(SaveError::Storage);
+        }
+        // The preceding CredReadW can outlive the confirmation window.
+        if !valid() {
+            return Err(SaveError::Interrupted);
+        }
+        self.slot.write(&mut blob).map_err(|_| SaveError::Storage)?;
         self.state = State::Locked(Some(expected));
-        if self.slot.read()?.as_deref() != Some(&*blob) {
-            return Err(());
+        if !matches!(self.slot.read(), Ok(Some(found)) if found == blob) {
+            // Caller must attempt to roll back our exact stamp even when a
+            // lock or timeout coincided with failed readback.
+            return Err(SaveError::Unverified);
         }
         self.state = State::Ready(expected);
         Ok(())
@@ -190,6 +206,42 @@ impl Slot for Option<Blob> {
 
 #[cfg(test)]
 impl Vault {
+    pub fn readback_failure(deny_delete: bool) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct InterruptedSlot {
+            record: Option<Blob>,
+            fail: AtomicBool,
+            deny_delete: bool,
+        }
+        impl Slot for InterruptedSlot {
+            fn read(&self) -> Result<Option<Blob>, ()> {
+                if self.fail.swap(false, Ordering::AcqRel) {
+                    Err(())
+                } else {
+                    self.record.read()
+                }
+            }
+            fn write(&mut self, blob: &mut [u8]) -> Result<(), ()> {
+                self.record.write(blob)?;
+                self.fail.store(true, Ordering::Release);
+                Ok(())
+            }
+            fn delete(&mut self) -> Result<(), ()> {
+                if self.deny_delete {
+                    Err(())
+                } else {
+                    self.record.delete()
+                }
+            }
+        }
+        Self::load(InterruptedSlot {
+            record: None,
+            fail: AtomicBool::new(false),
+            deny_delete,
+        })
+        .0
+    }
+
     pub fn fixture() -> Self {
         Self::load(None).0
     }
@@ -206,15 +258,29 @@ mod tests {
     const SITE: &str = "https://fixture.example";
 
     #[test]
+    fn lost_focus_during_last_read_must_prevent_the_write() {
+        let mut vault = Vault::fixture();
+        assert_eq!(
+            vault.save(SITE, "fixture-key", || false),
+            Err(SaveError::Interrupted)
+        );
+        assert!(matches!(vault.reopen_for_test().1, Load::Empty));
+    }
+
+    #[test]
     fn restore_exact_pair_and_never_overwrite_it() {
         let mut vault = Vault::fixture();
         let key = "\\\"".repeat(1024);
-        assert!(vault.save("https://fixture.example/", &key).is_err());
-        assert!(vault.save(SITE, "invalid key").is_err());
+        assert!(
+            vault
+                .save("https://fixture.example/", &key, || true)
+                .is_err()
+        );
+        assert!(vault.save(SITE, "invalid key", || true).is_err());
         assert!(vault.unchanged());
-        vault.save(SITE, &key).unwrap();
+        vault.save(SITE, &key, || true).unwrap();
         assert!(vault.unchanged());
-        assert!(vault.save(SITE, "replacement").is_err());
+        assert!(vault.save(SITE, "replacement", || true).is_err());
         let (mut vault, load) = vault.reopen_for_test();
         assert!(
             matches!(load, Load::Remembered {origin, key: saved} if origin==SITE && saved==key)
@@ -230,9 +296,9 @@ mod tests {
         let (mut vault, status) = Vault::load(Some(bytes));
         assert!(matches!(status, Load::Locked));
         assert!(!vault.unchanged());
-        assert!(vault.save(SITE, "new-fixture").is_err());
+        assert!(vault.save(SITE, "new-fixture", || true).is_err());
         vault.forget().unwrap();
-        vault.save(SITE, "fixture-key").unwrap();
+        vault.save(SITE, "fixture-key", || true).unwrap();
         let mut other = encode(SITE, "other-fixture").unwrap();
         vault.slot.write(&mut other).unwrap();
         assert!(!vault.unchanged());
@@ -278,7 +344,10 @@ mod tests {
         }
 
         let (mut vault, _) = Vault::load(Unreliable::default());
-        assert!(vault.save(SITE, "fixture-key").is_err());
+        assert_eq!(
+            vault.save(SITE, "fixture-key", || true),
+            Err(SaveError::Unverified)
+        );
         assert!(!vault.unchanged());
         assert!(vault.forget().is_err());
         assert!(!vault.unchanged());
@@ -293,7 +362,10 @@ mod tests {
     fn missing_platform_does_not_silently_persist_or_claim_deletion() {
         let (mut vault, status) = Vault::open();
         assert!(matches!(status, Load::Locked));
-        assert!(vault.save(SITE, "fixture-key").is_err());
+        assert_eq!(
+            vault.save(SITE, "fixture-key", || true),
+            Err(SaveError::Storage)
+        );
         assert!(!vault.unchanged());
         assert!(vault.forget().is_err());
     }

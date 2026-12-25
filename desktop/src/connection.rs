@@ -175,11 +175,6 @@ impl Desktop {
             match &s.connect.stage {
                 Step::Site { address, .. } if address == field => (),
                 Step::Account { user, .. } if user == field => (),
-                Step::Secret { input, .. } if input == field => {
-                    s.keys[Verify as usize].focus(w, cx);
-                    cx.notify();
-                    return;
-                }
                 _ => return,
             }
             s.connection_action(id, w, cx);
@@ -342,7 +337,8 @@ impl Desktop {
                     w,
                     cx,
                 );
-                self.next_on_enter(&input, Verify, w, cx);
+                // Enter auto-repeat must never cross from a secret field
+                // into a network dispatch. Verification needs explicit focus.
                 input.update(cx, |v, cx| v.focus(w, cx));
                 self.connect.stage = Step::Secret {
                     site,
@@ -624,7 +620,7 @@ impl Desktop {
                             if let Step::Secret{remember,..}=&mut s.connect.stage {*remember = *v; cx.notify();}
                          })))))
                     .child(note(if user.is_some(){"会向服务发送账号、密码、电脑名和设备指纹。换钥可能创建设备，密码与登录令牌不保存。"}else{"仅发送设备密钥和本机指纹以核对绑定。不会接管其他设备。"}))
-                    .child(note(if preview {"模拟来源"}else{"验证信息将发送至"}))
+                    .child(note("核对下方地址后，点击验证或按 Tab 选择验证按钮。"))
                     .child(destination(site,p))
                     .child(actions().child(button(Verify,if preview {"模拟验证"}else{"验证设备"})).child(button(EditSite,"重填")).child(button(CancelDevice,"取消")))
             }

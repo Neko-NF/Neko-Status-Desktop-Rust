@@ -120,7 +120,7 @@ fn round_trip_isolated_wincred_slot() {
     let _cleanup = Cleanup(Target::new(&name));
     let site = "https://fixture.example";
     let synthetic = "x".repeat(2048);
-    vault.save(site, &synthetic).unwrap();
+    vault.save(site, &synthetic, || true).unwrap();
     assert!(vault.unchanged());
     drop(vault);
     let (mut vault, status) = Vault::load(Target::new(&name));

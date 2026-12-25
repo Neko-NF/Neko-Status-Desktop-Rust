@@ -75,7 +75,7 @@ impl Desktop {
                             .child(details),
                     )
                     .when(
-                        height > 460. + width * 0.45 && self.scheme != Scheme::Contrast,
+                        height > 420. + (width - 44.) * 0.45 && self.scheme != Scheme::Contrast,
                         |e| {
                             e.child(div().flex_1()).child(
                                     img(self.art[2 + usize::from(self.scheme == Scheme::Night)]
@@ -86,13 +86,18 @@ impl Desktop {
                         },
                     );
             } else {
+                let heading = if report.active {
+                    report.status
+                } else {
+                    heading
+                };
                 let label = col()
                     .min_w_0()
                     .flex_1()
                     .gap(px(4.))
                     .child(bold(
                         format!("{heading} · {scope}"),
-                        if compact { 15. } else { 18. },
+                        if compact { 14. } else { 18. },
                         p.text,
                     ))
                     .child(address);
