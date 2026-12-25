@@ -865,10 +865,6 @@ impl Desktop {
         if key.modifiers != gpui::Modifiers::control() && key.modifiers.modified() {
             return;
         }
-        if !self.ask_close && !key.modifiers.control && self.avatar_key(&key.key, w, cx) {
-            cx.stop_propagation();
-            return;
-        }
         let action = match (key.modifiers.control, key.key.as_str()) {
             (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
             (true, ".") if self.picture.open() => CancelPicture,
@@ -882,6 +878,11 @@ impl Desktop {
             }
             (false, "escape") if self.ask_close => CancelClose,
             _ if self.ask_close => return,
+            (false, key) if self.page == Page::Account && self.avatar_key(key, w, cx) => {
+                w.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             (true, "w") => {
                 cx.stop_propagation();
                 if !self.tray && self.prefs.close == preferences::CloseAction::Tray {

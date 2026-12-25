@@ -297,7 +297,16 @@ impl Desktop {
                     row()
                         .gap(px(8.))
                         .flex_wrap()
-                        .child(button(UseServerValue, if index == 0 { "使用最新用户名" } else if latest.is_empty() { "保持未设置" } else { "使用最新邮箱" }))
+                        .child(button(
+                            UseServerValue,
+                            if index == 0 {
+                                "使用最新用户名"
+                            } else if latest.is_empty() {
+                                "保持未设置"
+                            } else {
+                                "使用最新邮箱"
+                            },
+                        ))
                         .child(button(KeepDraftValue, "保留我的修改"))
                         .child(button(CancelAccount, "放弃编辑")),
                 );
