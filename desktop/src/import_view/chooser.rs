@@ -59,7 +59,7 @@ pub(super) struct Choices {
     items: Vec<Item>,
     epoch: u64,
     opened: Instant,
-    error: Option<&'static str>,
+    error: Option<String>,
 }
 
 impl Choices {
@@ -199,9 +199,12 @@ impl Desktop {
             self.expire_import("请在桌面解锁后重新预览。", w, cx);
             return;
         }
-        if !matches!(request, Request::Read(_)) {
+        let selected = if let Request::Read(choice) = &request {
+            Some(choice.label())
+        } else {
             self.transfer.dismiss();
-        }
+            None
+        };
         self.transfer.review = None;
         self.transfer.notice = None;
         self.transfer.reading = true;
@@ -257,7 +260,10 @@ impl Desktop {
                         if let Some(choices) =
                             s.transfer.choices.as_mut().filter(|list| list.live())
                         {
-                            choices.error = Some(error);
+                            choices.error = Some(match selected {
+                                Some(label) => format!("「{label}」{error}"),
+                                None => error.to_string(),
+                            });
                         } else {
                             s.expire_import(error, w, cx);
                             return false;
@@ -318,8 +324,8 @@ impl Desktop {
             .when(choices.items.iter().any(|item| item.choice.backup()), |e| {
                 e.child(text("备份可能缺少最近添加的排除项。", 13., p.warning))
             })
-            .when_some(choices.error, |e, problem| {
-                e.child(text(problem, 14., p.danger))
+            .when_some(choices.error.as_ref(), |e, problem| {
+                e.child(text(problem.clone(), 14., p.danger))
             });
         for (i, item) in choices.items.iter().enumerate() {
             let label = item.choice.label();
