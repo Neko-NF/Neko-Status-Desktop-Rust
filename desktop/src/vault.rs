@@ -1,10 +1,11 @@
-//! The resident owns one credential slot. Only the digest of the observed bytes stays
-//! here, never a reusable key or a grant. Callers must clear the active identity,
+//! The resident owns distinct slots for device pairing and account renewal.
+//! Neither vault caches a reusable secret. Callers must clear the active identity,
 //! cancel requests and drop their receipts *before* asking to forget a pairing.
 use crate::protocol::{origin, valid_key};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+pub(crate) mod account;
 #[cfg(windows)]
 mod win;
 
@@ -81,6 +82,11 @@ trait Slot: Send + Sync {
     fn read(&self) -> Result<Option<Blob>, ()>;
     fn write(&mut self, blob: &mut [u8]) -> Result<(), ()>;
     fn delete(&mut self) -> Result<(), ()>;
+    // Claiming a one-use renewal requires an actual deletion, unlike
+    // forgetting a device for which an already empty slot is acceptable.
+    fn delete_existing(&mut self) -> Result<(), ()> {
+        self.delete()
+    }
 }
 
 impl Vault {

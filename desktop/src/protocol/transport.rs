@@ -1,6 +1,9 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
-use super::{Attachment, Basic, Error, Identity, ImageStatus, active, identity::instance, origin};
+use super::{
+    Attachment, Basic, Error, Identity, ImageStatus, account::Operation, active,
+    identity::instance, origin,
+};
 use bytes::Bytes;
 use reqwest::{
     Client, RequestBuilder, Url,
@@ -56,6 +59,22 @@ pub(super) enum Request<'a> {
         username: &'a str,
         password: &'a str,
     },
+    SignIn {
+        username: &'a str,
+        password: &'a str,
+        client_id: &'a str,
+    },
+    Me(&'a str),
+    ChangePassword {
+        access: &'a str,
+        current: &'a str,
+        new: &'a str,
+        client_id: &'a str,
+    },
+    Refresh {
+        refresh: &'a str,
+        client_id: &'a str,
+    },
     DeviceKey {
         access: &'a str,
         identity: &'a Identity,
@@ -84,6 +103,7 @@ enum ResponseKind {
     Login,
     Register,
     Logout,
+    Account(Operation),
 }
 
 fn post<const N: usize>(
@@ -152,25 +172,71 @@ fn report_form(key: &str, basic: Basic, extra: Attachment) -> Result<Form, Error
 }
 
 impl Request<'_> {
+    fn operation(&self) -> Option<Operation> {
+        match self {
+            Self::SignIn { .. } => Some(Operation::Login),
+            Self::Me(_) => Some(Operation::Me),
+            Self::ChangePassword { .. } => Some(Operation::Password),
+            Self::Refresh { .. } => Some(Operation::Refresh),
+            Self::Logout(_) => Some(Operation::Logout),
+            _ => None,
+        }
+    }
+
     fn build(self, client: &Client, target: &str) -> Result<RequestBuilder, Error> {
         let request = match self {
             Self::Health => client.get(format!("{target}/api/health/ready")),
-            Self::Login { username, password } | Self::Register { username, password } => {
+            Self::Login { username, password }
+            | Self::SignIn {
+                username, password, ..
+            }
+            | Self::Register { username, password } => {
                 let action = if matches!(self, Self::Register { .. }) {
                     "register"
                 } else {
                     "login"
+                };
+                let id = match self {
+                    Self::SignIn { client_id, .. } => client_id,
+                    _ => instance(),
                 };
                 post(
                     client.post(format!("{target}/api/auth/{action}")),
                     [
                         ("username", username),
                         ("password", password),
-                        ("clientInstanceId", instance()),
+                        ("clientInstanceId", id),
                         ("clientVersion", env!("CARGO_PKG_VERSION")),
                     ],
                 )?
             }
+            Self::Me(access) => client
+                .get(format!("{target}/api/auth/me"))
+                .bearer_auth(access),
+            Self::ChangePassword {
+                access,
+                current,
+                new,
+                client_id,
+            } => post(
+                client
+                    .put(format!("{target}/api/auth/profile"))
+                    .bearer_auth(access),
+                [
+                    ("currentPassword", current),
+                    ("newPassword", new),
+                    ("clientInstanceId", client_id),
+                    ("clientVersion", env!("CARGO_PKG_VERSION")),
+                ],
+            )?,
+            Self::Refresh { refresh, client_id } => post(
+                client.post(format!("{target}/api/auth/refresh")),
+                [
+                    ("refreshToken", refresh),
+                    ("clientInstanceId", client_id),
+                    ("clientVersion", env!("CARGO_PKG_VERSION")),
+                ],
+            )?,
             Self::DeviceKey { access, identity } => post(
                 client
                     .post(format!("{target}/api/auth/device-key"))
@@ -233,13 +299,17 @@ impl Request<'_> {
             .enable_all()
             .build()
             .map_err(|_| Error::Network)?;
-        // If cancellation interrupts a slow 429 body, retain the wait
-        // already known from headers. Never keep the account or request.
+        // Retain a known delay before any later step can mask it, including
+        // cancellation of the temporary logout after a refused key exchange.
+        let operation = self.operation();
         let cooldown = match self {
             Self::Login { .. } | Self::DeviceKey { .. } => Some(super::pairing_delay(true)),
             Self::Register { .. } => Some(&super::REGISTRATION),
-            _ => None,
+            _ => operation.map(Operation::cooldown),
         };
+        if let Some(reason) = cooldown.and_then(|c| c.limited(target)) {
+            return Err(reason);
+        }
         let mut observed = None;
         let result = runtime.block_on(async {
             let wait = if matches!(self, Self::Logout(_) | Self::Exit { .. }) {
@@ -266,7 +336,7 @@ impl Request<'_> {
                 Self::Login { .. } => ResponseKind::Login,
                 Self::Register { .. } => ResponseKind::Register,
                 Self::Logout(_) => ResponseKind::Logout,
-                _ => ResponseKind::Standard,
+                _ => operation.map_or(ResponseKind::Standard, ResponseKind::Account),
             };
             let request = self
                 .build(&client, target)?
@@ -292,8 +362,7 @@ impl Request<'_> {
                 }
             }
         });
-        if matches!(result, Err(Error::Cancelled))
-            && let Some(delay) = observed
+        if let Some(delay) = observed
             && let Some(cooldown) = cooldown
         {
             cooldown.update(target, Some(delay), std::time::Instant::now());
@@ -389,6 +458,13 @@ async fn read(
     if response.url() != url || (300..400).contains(&status) {
         return Err(Error::Unconfirmed);
     }
+    if status == 401
+        && let ResponseKind::Account(operation) = kind
+    {
+        let mut reply = read_json(response, 4096).await?;
+        reply.refusal = Some(operation.refusal(&reply).ok_or(Error::Unconfirmed)?);
+        return Ok(reply);
+    }
     if matches!(status, 401 | 403) {
         return Err(Error::Rejected);
     }
@@ -406,7 +482,12 @@ async fn read(
         let mut reason = Error::Limited(wait.unwrap_or(60));
         *observed = Some(reason);
         if wait.is_none()
-            && matches!(kind, ResponseKind::Login | ResponseKind::Register)
+            && matches!(
+                kind,
+                ResponseKind::Login
+                    | ResponseKind::Register
+                    | ResponseKind::Account(Operation::Login)
+            )
             && let Ok(reply) = read_json(response, 4096).await
             && let Some(seconds) = auth_delay(&reply)
         {
@@ -419,7 +500,11 @@ async fn read(
     if kind != ResponseKind::Standard && status != 200 && !duplicate {
         return Err(Error::Unconfirmed);
     }
-    let limit = if matches!(kind, ResponseKind::Login | ResponseKind::Register) && status == 200 {
+    let limit = if matches!(
+        kind,
+        ResponseKind::Login | ResponseKind::Register | ResponseKind::Account(_)
+    ) && status == 200
+    {
         MAX_SESSION_REPLY
     } else {
         MAX_REPLY
@@ -443,22 +528,26 @@ async fn read(
     Ok(reply)
 }
 
-// Skip the avatar, email and role without constructing a Value tree.
+// Ignore avatar and preferences without constructing a Value tree.
 // Typed fields reject repeated id/username keys, including escaped aliases.
 #[derive(Deserialize)]
 pub(super) struct User {
-    id: i32,
+    pub(super) id: i32,
     pub(super) username: Option<String>,
+    pub(super) email: Option<String>,
+    pub(super) role: Option<String>,
 }
 
 impl Drop for User {
     fn drop(&mut self) {
         self.username.zeroize();
+        self.email.zeroize();
     }
 }
 
 pub(super) struct Reply {
     pub(super) user: Option<User>,
+    pub(super) refusal: Option<super::account::Refusal>,
     fields: Value,
     pub(super) image: ImageStatus,
     pub(super) ready: bool,
@@ -570,6 +659,7 @@ impl<'de> Deserialize<'de> for Reply {
                     image: ImageStatus::Unknown,
                     ready: false,
                     user: None,
+                    refusal: None,
                 };
                 let fields = reply.fields.as_object_mut().expect("initialized as object");
                 while let Some(key) = map.next_key::<String>()? {

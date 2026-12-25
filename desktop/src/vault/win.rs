@@ -86,12 +86,21 @@ impl Slot for Target {
     }
 
     fn delete(&mut self) -> Result<(), ()> {
+        self.erase().map(drop)
+    }
+
+    fn delete_existing(&mut self) -> Result<(), ()> {
+        self.erase()?.then_some(()).ok_or(())
+    }
+}
+
+impl Target {
+    fn erase(&mut self) -> Result<bool, ()> {
         // SAFETY: terminated, owned name is valid throughout the call.
-        if unsafe { CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0
-            // SAFETY: only inspect this thread's error immediately after failure.
-            || unsafe { GetLastError() } == ERROR_NOT_FOUND
-        {
-            Ok(())
+        if unsafe { CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
+            Ok(true)
+        } else if unsafe { GetLastError() } == ERROR_NOT_FOUND {
+            Ok(false)
         } else {
             Err(())
         }
