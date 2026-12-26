@@ -108,11 +108,10 @@ impl Desktop {
     }
 
     pub(super) fn after_withdrawal(&mut self, narrowed: bool, cx: &mut Context<Self>) {
-        if self.host.borrow().sync_startup_menu()
-            && !matches!(self.automatic.stored, Stored::Narrowing)
-        {
-            // A narrow operation outlives the view. Do not wait for the
-            // five-second sample or keep polling after the batch settles.
+        if self.host.borrow().sync_startup_menu() && narrowed {
+            // A new batch may start before this view hears that the previous
+            // one finished. Only accepted reductions (at most three per
+            // grant) can start a watcher, which outlives the window.
             let resident = Rc::downgrade(&self.host);
             cx.spawn(async move |_, cx| {
                 loop {
