@@ -717,12 +717,7 @@ impl Desktop {
             theme.ring = rgb(p.focus).into();
         });
     }
-    fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.updates.checking() {
-            self.updates.cancel();
-            cx.notify();
-        }
-        self.host.borrow_mut().cancel_unstarted();
+    fn restore_form_focus(&self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Health && self.keys[TestServer as usize].is_focused(w) {
             self.keys[HealthPrivacy as usize].focus(w, cx);
         }
@@ -734,8 +729,17 @@ impl Desktop {
             self.keys[Privacy as usize].focus(w, cx);
         }
         self.restore_account_focus(w, cx);
-        self.picture_blur(w, cx);
         self.restore_import_focus(w, cx);
+    }
+
+    fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.updates.checking() {
+            self.updates.cancel();
+            cx.notify();
+        }
+        self.host.borrow_mut().cancel_unstarted();
+        self.restore_form_focus(w, cx);
+        self.picture_blur(w, cx);
         if !w.is_visible() || !self.hide_avatar_source(cx) {
             self.leave_forms(self.program_dialog(w), cx);
         }
@@ -1130,6 +1134,12 @@ impl Desktop {
             (true, "w") => {
                 cx.stop_propagation();
                 if !self.tray && self.prefs.close == preferences::CloseAction::Tray {
+                    // Minimize keeps this window. Move focus before cancelling
+                    // the form, since a later blur will see it already closed.
+                    self.restore_form_focus(w, cx);
+                    if self.picture.open() {
+                        self.keys[Privacy as usize].focus(w, cx);
+                    }
                     self.updates.cancel();
                     self.clear_picture(w);
                     self.leave_lab(cx);
