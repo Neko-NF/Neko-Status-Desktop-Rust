@@ -352,6 +352,13 @@ impl Desktop {
         } else {
             edit(&mut editor.names, name.to_owned(), false).err()
         };
+        if !restore
+            && editor.warning.is_none()
+            && !editor.initial.iter().any(|original| original == name)
+            && editor.handles.iter().any(|key| key.is_focused(w))
+        {
+            self.keys[AddRule as usize].focus(w, cx);
+        }
         editor.retain_originals();
         editor.page = editor.page.min(editor.last_page());
         if editor.input.read(cx).value().to_lowercase() == name.to_lowercase()
