@@ -52,7 +52,7 @@
 | `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。默认登录后留在托盘。本人单独启用 37 后显示窗口，前台 15 秒可取消。旧延时不带入，绝不隐藏倒计时。 |
 | 37 启动后上报 | 没有可继承的许可 | 仅在本用户本机主动选择。15、30、60 分钟。Windows 凭据中的启动选择及 HKCU 中的独立确认值均须与设备配对、程序副本和设置一致。账号会话不能授权设备。删除、导入、还原和缩小范围先撤销，失败要重新核对。 |
 | `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。仅布尔 true 恢复，page-device-status 对应网络与系统信息，mainDashboardArea 对应概览，其他回到概览。false 关闭，单独 lastPage 不开启。旧卡片坐标和折叠标志不适配。 |
-| `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | v1 仅接布尔值。导入或还原会开启系统通知或解除已启用通知的勿扰时，须在预览单独选择。缺项保留现值，错误类型提示跳过。不改系统专注设置。实测 Windows 策略、点击、去重、跨会话、Explorer 重启和失败退路。 |
+| `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | v1 仅接布尔值。导入或还原会开启系统通知或解除已启用通知的勿扰时，须在预览单独选择。缺项保留现值，错误类型提示跳过。不改系统专注设置。确认变更通知选择前暂停投递，保存冲突或导入、还原变更失败时本次运行保持静音，重新打开窗口不会恢复旧开关。实测 Windows 策略、点击、去重、跨会话、Explorer 重启和失败退路。 |
 | `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |
 | `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | 仅手动检查与下载 Rust 稳定版。保留关停意愿，旧设置不自动启用联网。后台更新、下载偏好或新渠道需另行选择并复核来源。 |
 | `githubOwner`、`githubRepo`、`githubToken`、`updateSourceType` github、`updateSourceMode` selected/smart、`activeUpdateSourceId` github-default、`updateSources[]`、`personalUpdateBaseUrl`、`personalUpdateRepo`、`personalUpdateOwner`、`personalUpdateRepoName`、`personalUpdateToken` | 固定产品目录 | 不信任旧仓、URL 或令牌。数组成员也可能含 token。按 Rust 产品身份验证新来源，不能将 Electron 包作为更新。 |
