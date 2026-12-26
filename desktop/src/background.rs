@@ -70,7 +70,7 @@ impl Desktop {
                     Page::Notices => Notices,
                     Page::Health => Back,
                     Page::Account => AccountPage,
-                    Page::System | Page::Updates => Back,
+                    Page::System | Page::Updates | Page::Shortcuts => Back,
                 };
                 self.keys[focus as usize].focus(w, cx);
                 cx.notify();
