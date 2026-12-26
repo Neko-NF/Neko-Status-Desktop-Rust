@@ -1,4 +1,6 @@
 use super::*;
+mod licenses;
+mod links;
 use crate::{
     desktop_guard as guard,
     update::{self, Failure, Offer, Outcome, Progress, Version},
@@ -26,6 +28,8 @@ impl Drop for Request {
 
 #[derive(Default)]
 pub(super) struct Panel {
+    reader: Option<licenses::Reader>,
+    browser: links::Browser,
     pending: Option<Request>,
     result: Option<Outcome>,
     checked: Option<String>,
@@ -197,7 +201,9 @@ fn checked_at() -> String {
 
 impl Desktop {
     pub(super) fn update_title(&self) -> &'static str {
-        if self.updates_enabled() {
+        if let Some(reader) = &self.updates.reader {
+            reader.title()
+        } else if self.updates_enabled() {
             "更新中心"
         } else {
             "关于"
@@ -217,11 +223,18 @@ impl Desktop {
         {
             return;
         }
+        if matches!(id, ThirdParty | IconLicense | FindLicense) {
+            return self.license_action(id, w, cx);
+        }
+        if self.updates.reading() {
+            return;
+        }
         match id {
             CheckUpdate | DownloadUpdate => self
                 .updates
                 .start(id == DownloadUpdate, guard::Foreground::read(w)),
             StopUpdate => self.updates.cancel(),
+            ProjectHome | ReleaseNotes => return self.open_project(id, w, cx),
             _ => return,
         }
         let focus = if self.updates.has_action() {
@@ -284,6 +297,9 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
+        if let Some(reader) = &self.updates.reader {
+            return body.child(self.reader_view(reader, card, narrow, cx));
+        }
         let track = match env!("CARGO_PKG_VERSION_PRE") {
             "" => "稳定版",
             pre if pre.starts_with("dev.") => "开发版",
@@ -340,7 +356,48 @@ impl Desktop {
         };
         let card = card
             .child(div().w_full().h(dp(1.)).bg(rgb(p.line)))
-            .child(controls);
+            .child(controls)
+            .when(!panel.checking(), |e| {
+                e.child(
+                    row()
+                        .gap(dp(8.))
+                        .flex_wrap()
+                        .child(
+                            self.button(ProjectHome, "在浏览器打开 GitHub 项目主页", false, cx)
+                                .child("GitHub 项目主页")
+                                .a11y_disabled(false),
+                        )
+                        .child(
+                            self.button(ReleaseNotes, "在浏览器打开发行说明", false, cx)
+                                .child("发行说明")
+                                .a11y_disabled(false),
+                        )
+                        .child(
+                            self.button(ThirdParty, "第三方声明", false, cx)
+                                .child("第三方声明")
+                                .a11y_disabled(false),
+                        )
+                        .child(
+                            self.button(IconLicense, "PulsoIcon 开源协议", false, cx)
+                                .child("PulsoIcon 开源协议")
+                                .a11y_disabled(false),
+                        ),
+                )
+                .when_some(panel.browser.message(), |e, message| {
+                    e.child(
+                        LiveRegion::new("browser-status", message)
+                            .text_size(dp(14.))
+                            .line_height(dp(20.))
+                            .text_color(rgb(
+                                if matches!(panel.browser, links::Browser::Pending { .. }) {
+                                    p.quiet
+                                } else {
+                                    p.warning
+                                },
+                            )),
+                    )
+                })
+            });
         let (message, color) = match &panel.result {
             None if panel.checking() => ("正在检查更新…".into(), p.accent),
             None if panel.seconds != 0 => ("GitHub 暂时无法检查更新。".into(), p.warning),

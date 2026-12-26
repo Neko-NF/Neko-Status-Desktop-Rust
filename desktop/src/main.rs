@@ -14,6 +14,7 @@ mod device;
 mod health;
 mod import_view;
 mod lab_view;
+mod local_file;
 mod migration;
 #[path = "../../src/monitor.rs"]
 mod monitor;
@@ -99,6 +100,11 @@ enum Intent {
     RecoverSettings,
     SystemInfo,
     UpdateCenter,
+    ThirdParty,
+    IconLicense,
+    ProjectHome,
+    ReleaseNotes,
+    FindLicense,
     CheckUpdate,
     DownloadUpdate,
     StopUpdate,
@@ -806,6 +812,9 @@ impl Desktop {
         if id == UpdateCenter && (self.page != Page::Settings || self.transfer.busy()) {
             return;
         }
+        if id == Back && self.page == Page::Updates && !self.ask_close && self.updates.reading() {
+            return self.leave_reader(w, cx);
+        }
         if self.page == Page::Updates
             && !self.ask_close
             && matches!(
@@ -935,7 +944,10 @@ impl Desktop {
                 self.page = Page::Updates;
                 focus = Back;
             }
-            CheckUpdate | DownloadUpdate | StopUpdate => return self.update_action(id, w, cx),
+            CheckUpdate | DownloadUpdate | StopUpdate | ProjectHome | ReleaseNotes | ThirdParty
+            | IconLicense | FindLicense => {
+                return self.update_action(id, w, cx);
+            }
             SystemInfo => {
                 if self.page != Page::Overview {
                     return;
@@ -1335,6 +1347,11 @@ impl Desktop {
                         | TestServer
                         | StopTest
                         | UpdateCenter
+                        | ThirdParty
+                        | IconLicense
+                        | ProjectHome
+                        | ReleaseNotes
+                        | FindLicense
                         | CheckUpdate
                         | DownloadUpdate
                         | StopUpdate
@@ -1524,7 +1541,9 @@ impl Desktop {
                 .child(text(name, 14., p.text))
                 .child(bold(value, 14., p.text))
         };
-        let back_label = if self.page == Page::Updates {
+        let back_label = if self.page == Page::Updates && self.updates.reading() {
+            "返回更新中心"
+        } else if self.page == Page::Updates {
             "返回设置"
         } else if self.page == Page::Health {
             "返回本机提醒"

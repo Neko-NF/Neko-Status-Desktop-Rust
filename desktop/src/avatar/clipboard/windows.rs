@@ -102,7 +102,7 @@ impl Paste {
             if len == 0 {
                 return Err(UNSUPPORTED);
             }
-            if len as u64 > MAX_FILE {
+            if len > MAX_FILE {
                 return Err(Error::TooLarge.message());
             }
             let ptr = GlobalLock(data);

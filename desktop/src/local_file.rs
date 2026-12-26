@@ -1,4 +1,3 @@
-use super::Error;
 use std::{
     fs::{self, Metadata, OpenOptions},
     io::Read,
@@ -6,7 +5,11 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-pub(super) const MAX_FILE: u64 = 16 * 1024 * 1024;
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Error {
+    File,
+    TooLarge,
+}
 
 #[cfg(windows)]
 fn drive(path: &Path) -> Option<u8> {
@@ -69,7 +72,7 @@ fn redirected(meta: &Metadata) -> bool {
     meta.is_symlink()
 }
 
-// Only inspect the spelling of a dropped path before foreground approval.
+// The initial check never opens a dropped file.
 pub(crate) fn selectable(path: &Path) -> bool {
     #[cfg(windows)]
     if drive(path).is_none() {
@@ -83,7 +86,7 @@ pub(crate) fn selectable(path: &Path) -> bool {
         && !path.components().any(|part| part == Component::ParentDir)
 }
 
-pub(super) fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
+pub(crate) fn read(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
     if !selectable(path) {
         return Err(Error::File);
     }
@@ -123,7 +126,7 @@ pub(super) fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
     if redirected(&meta) || !meta.is_file() {
         return Err(Error::File);
     }
-    if meta.len() > MAX_FILE {
+    if meta.len() > limit as u64 {
         return Err(Error::TooLarge);
     }
     let mut bytes = Zeroizing::new(vec![0u8; meta.len() as usize]);
