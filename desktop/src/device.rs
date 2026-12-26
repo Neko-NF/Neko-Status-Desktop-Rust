@@ -60,6 +60,7 @@ pub struct Device {
     pub registration_pending: bool,
     pub cold_start: Option<Result<automatic::ColdStart, &'static str>>,
     opening: Option<restore::Opening>,
+    closing_startup: Option<automatic::Closing>,
     pub account: crate::account::Account,
     vault: Option<Arc<Mutex<Vault>>>,
     sharing: crate::sharing::Sharing,
@@ -165,6 +166,7 @@ impl Device {
         let (identity, state) = Self::identity_from(load);
         Self {
             opening: None,
+            closing_startup: None,
             cold_start: None,
             vault: vault.map(|v| Arc::new(Mutex::new(v))),
             identity,
@@ -573,6 +575,7 @@ impl Device {
         self.sharing.clear();
         self.rehearsal = None;
         self.cold_start = None;
+        self.closing_startup = None;
         self.identity = None;
     }
 

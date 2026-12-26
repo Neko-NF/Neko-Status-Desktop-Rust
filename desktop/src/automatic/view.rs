@@ -6,8 +6,10 @@ impl Panel {
     pub(crate) fn compact_countdown(&self, window: &Window) -> bool {
         let size = window.viewport_size();
         let factor = ui_factor(window);
-        matches!(self.phase, Phase::Countdown(_))
-            && (size.width.as_f32() / factor < 580. || size.height.as_f32() / factor < 560.)
+        matches!(
+            self.phase,
+            Phase::Countdown(_) | Phase::Confirm(..) | Phase::Saving(_)
+        ) && (size.width.as_f32() / factor < 580. || size.height.as_f32() / factor < 560.)
     }
 }
 
@@ -26,6 +28,7 @@ impl Desktop {
             || host.preview()
             || host.awaiting_pairing()
             || (!self.automatic.configured()
+                && self.automatic.note.is_none()
                 && host.state() != (State::Paired { remembered: true }))
         {
             return left;
@@ -39,9 +42,13 @@ impl Desktop {
             .child(bold("启动后上报", 17., p.text));
         panel = panel.child(title);
         match &self.automatic.stored {
+            Stored::Closing => {
+                panel = panel.child(text("上报已停止，正在关闭启动上报…", 13., p.quiet));
+            }
             Stored::Removing | Stored::Reading(_) => {
                 panel = panel.child(text("正在核对启动上报状态…", 13., p.quiet));
             }
+            Stored::Off if host.state() != (State::Paired { remembered: true }) => (),
             Stored::Off => {
                 let note = if active {
                     "暂停后，可单独设置下次启动时的上报内容。"
@@ -166,34 +173,35 @@ impl Desktop {
                 .child(bold(name, 18., p.text))
         };
         let controls = || row().w_full().gap(dp(8.)).flex_wrap();
+        let visibility = |flag: Rc<Cell<Option<guard::PaintedArea>>>| {
+            flag.set(None);
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, w, _| {
+                    let area = bounds.intersect(&w.content_mask().bounds);
+                    let full = area.size.height > px(80.)
+                        && area.size.width > px(170.)
+                        && area.size.width + px(0.5) >= bounds.size.width
+                        && area.size.height + px(0.5) >= bounds.size.height;
+                    flag.set(
+                        (full && w.is_window_active() && w.is_visible())
+                            .then(|| guard::PaintedArea::read(bounds, w)),
+                    );
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        };
         let content = match &self.automatic.phase {
             Phase::Countdown(pending) => {
-                let flag = pending.visible.clone();
-                flag.set(None);
                 let left = pending.left;
                 let label = if pending.preflight.is_some() {
                     "正在核对启动上报授权".to_owned()
                 } else {
                     format!("{left} 秒后开始上报")
                 };
-                let visible = canvas(
-                    |_, _, _| (),
-                    move |bounds, _, w, _| {
-                        let area = bounds.intersect(&w.content_mask().bounds);
-                        let full = area.size.height > px(80.)
-                            && area.size.width > px(170.)
-                            && area.size.width + px(0.5) >= bounds.size.width
-                            && area.size.height + px(0.5) >= bounds.size.height;
-                        flag.set(
-                            (full && w.is_window_active() && w.is_visible())
-                                .then(|| guard::PaintedArea::read(bounds, w)),
-                        );
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full();
                 let progress = div()
                     .w_full()
                     .h(dp(5.))
@@ -218,7 +226,7 @@ impl Desktop {
                             .child(self.auto_button(ForgetStartup, "关闭启动上报", cx)),
                     )
                     .child(text("按 Esc 或切换窗口可取消本次上报。", 13., p.quiet))
-                    .child(visible)
+                    .child(visibility(pending.visible.clone()))
             }
             Phase::Checking(_, _, _) => panel
                 .child(title("正在核对设备".to_owned()))
@@ -229,16 +237,32 @@ impl Desktop {
                     p.quiet,
                 ))
                 .child(controls().child(cancel("取消"))),
+            Phase::Saving(save) => {
+                let panel = panel
+                    .relative()
+                    .child(title("正在记住启动上报".to_owned()))
+                    .child(target());
+                self.scope_details(panel, save.plan.scope, save.plan.minutes)
+                    .child(text(
+                        "保持窗口在前台，切换窗口将取消本次操作。",
+                        14.,
+                        p.quiet,
+                    ))
+                    .child(controls().child(cancel("取消")))
+                    .child(visibility(self.automatic.visible.clone()))
+            }
             Phase::Confirm(_, plan, since) => {
                 let panel = panel
+                    .relative()
                     .child(title("记住启动上报".to_owned()))
                     .child(target());
                 self.scope_details(panel,plan.scope,plan.minutes)
                     .child(text("仅在当前 Windows 账户中记住。下次启动时会先显示 15 秒倒计时。更新或移动 Neko、重新配对、更改上报间隔、截图间隔或排除名单后需重新确认。",14.,p.quiet))
                     .child(controls().child(cancel("取消")).when_else(
-                        since.elapsed()>=Duration::from_millis(800),
+                        since.is_some_and(|at| at.elapsed() >= Duration::from_millis(800)),
                         |e|e.child(self.auto_button(SaveStartup,"确认记住",cx)),
                         |e|e.child(text("确认记住",14.,p.quiet).a11y_disabled(true))))
+                    .child(visibility(self.automatic.visible.clone()))
             }
             Phase::Idle => panel,
         };

@@ -39,7 +39,7 @@ impl Desktop {
             self.keys[focus as usize].focus(w, cx);
         }
         let ready = matches!(&self.automatic.phase,
-            Phase::Confirm(_, _, at) if at.elapsed() >= Duration::from_millis(800));
+            Phase::Confirm(_, _, Some(at)) if at.elapsed() >= Duration::from_millis(800));
         if changed || previous != phase || ready != *enabled {
             *enabled = ready;
             cx.notify();
@@ -62,6 +62,7 @@ impl Desktop {
             return true;
         }
         match &mut self.automatic.phase {
+            Phase::Idle => false,
             Phase::Countdown(pending) => {
                 if pending.cold.epoch != guard::generation() {
                     self.automatic.end("桌面已切换。本次未启动上报。", true);
@@ -175,6 +176,28 @@ impl Desktop {
                 self.cancel_automatic();
                 true
             }
+            Phase::Saving(save) => {
+                let Some(area) = self.automatic.visible.get() else {
+                    self.cancel_automatic();
+                    return true;
+                };
+                let Some(result) = save.poll(&self.host.borrow(), &self.profile, window, area)
+                else {
+                    return false;
+                };
+                match result {
+                    Ok(ticket) => {
+                        self.automatic.stored = Stored::On(ticket, save.plan);
+                        self.automatic
+                            .end("已记住。下次启动上报前有 15 秒可以取消。", false);
+                    }
+                    Err(reason) => {
+                        self.automatic.stored = Stored::Unknown(reason);
+                        self.automatic.end(reason, true);
+                    }
+                }
+                true
+            }
             Phase::Checking(check, scope, minutes) => {
                 let Some(result) = check.poll() else {
                     return false;
@@ -194,14 +217,30 @@ impl Desktop {
                 let Phase::Checking(check, _, _) = std::mem::take(&mut self.automatic.phase) else {
                     return false;
                 };
-                self.automatic.phase = Phase::Confirm(check, plan, Instant::now());
+                self.automatic.visible.set(None);
+                self.automatic.phase = Phase::Confirm(check, plan, None);
                 true
             }
-            Phase::Confirm(check, ..) if !check.live() => {
-                self.automatic.end("确认已过期。未记住授权。", true);
+            Phase::Confirm(check, _, shown) => {
+                if !check.live() {
+                    self.automatic.end("确认已过期。未记住授权。", true);
+                    return true;
+                }
+                let complete = self
+                    .automatic
+                    .visible
+                    .get()
+                    .is_some_and(|area| guard::screen_on() && area.fits(window));
+                match (*shown, complete) {
+                    (None, true) => *shown = Some(Instant::now()),
+                    (Some(_), false) => {
+                        self.automatic
+                            .end("授权内容未完整显示。本次未记住授权。", true);
+                    }
+                    _ => return false,
+                }
                 true
             }
-            _ => false,
         }
     }
 }

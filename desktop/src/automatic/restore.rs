@@ -79,6 +79,15 @@ impl Desktop {
             };
             self.keys[fallback as usize].focus(w, cx);
         }
+        if self.host.borrow().closing_startup() {
+            self.pending_page = None;
+            if launch {
+                self.page = Page::Privacy;
+                self.keys[Privacy as usize].focus(w, cx);
+            }
+            self.read_automatic(cx);
+            return;
+        }
         let saved = self.host.borrow_mut().cold_start.take();
         let Some(cold) = saved else {
             if self.host.borrow().awaiting_pairing() {
