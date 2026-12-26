@@ -86,24 +86,59 @@ impl Desktop {
                     pending.counter = Some(Countdown::new());
                     return true;
                 }
-                let Some(left) = pending.counter.as_mut().and_then(|timer| timer.tick(shown))
-                else {
-                    self.automatic.end(
-                        if shown {
-                            "倒计时中断。本次未启动上报。"
-                        } else {
-                            "未能完整显示倒计时。本次未启动上报。"
-                        },
-                        true,
+                if pending.preflight.is_none() {
+                    let Some(left) = pending.counter.as_mut().and_then(|timer| timer.tick(shown))
+                    else {
+                        self.automatic.end(
+                            if shown {
+                                "倒计时中断。本次未启动上报。"
+                            } else {
+                                "未能完整显示倒计时。本次未启动上报。"
+                            },
+                            true,
+                        );
+                        return true;
+                    };
+                    if left != 0 {
+                        return std::mem::replace(&mut pending.left, left) != left;
+                    }
+                    let check = device::preflight::Preflight::begin_with_ticket(
+                        &self.host.borrow(),
+                        pending.cold.epoch,
+                        Some(&pending.cold.ticket),
                     );
+                    match check {
+                        Ok(check) => {
+                            pending.preflight = Some(check);
+                            pending.left = 0;
+                        }
+                        Err(reason) => self.automatic.end(reason, true),
+                    }
                     return true;
-                };
-                if left != 0 {
-                    return std::mem::replace(&mut pending.left, left) != left;
+                }
+                if !pending.cold.fresh() {
+                    self.read_automatic(cx);
+                    self.automatic
+                        .end("启动授权核对超时。本次未启动上报。", true);
+                    return true;
                 }
                 let Some(area) = area else {
-                    self.cancel_automatic();
+                    self.automatic
+                        .end("未能完整显示倒计时。本次未启动上报。", true);
                     return true;
+                };
+                let reply = pending
+                    .preflight
+                    .as_ref()
+                    .and_then(|check| check.poll(&mut self.host.borrow_mut()));
+                let verified = match reply {
+                    Some(Ok(permit)) => permit,
+                    Some(Err(reason)) => {
+                        self.read_automatic(cx);
+                        self.automatic.end(reason, true);
+                        return true;
+                    }
+                    None => return false,
                 };
                 let plan = pending.plan;
                 let consent = sharing::Consent {
@@ -119,12 +154,16 @@ impl Desktop {
                         .interval()
                         .filter(|_| plan.scope.screen),
                 };
-                if self.host.borrow_mut().start(consent, &self.profile) {
+                if self
+                    .host
+                    .borrow_mut()
+                    .start(consent, &self.profile, Some(verified))
+                {
                     self.automatic.phase = Phase::Idle;
                     self.automatic.note = None;
                     self.retry_motion = None;
                     self.history_open = false;
-                    Self::observe_reports(cx);
+                    Self::observe_reports(w, cx);
                 } else {
                     self.read_automatic(cx);
                     self.automatic

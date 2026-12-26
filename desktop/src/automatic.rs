@@ -18,6 +18,7 @@ mod view;
 enum Stored {
     #[default]
     Off,
+    Removing,
     Reading(Status),
     On(Ticket, Plan),
     Unknown(&'static str),
@@ -38,6 +39,7 @@ struct Pending {
     plan: Plan,
     visible: Rc<Cell<Option<guard::PaintedArea>>>,
     counter: Option<Countdown>,
+    preflight: Option<device::preflight::Preflight>,
     left: u32,
 }
 
@@ -71,7 +73,7 @@ impl Panel {
         }
     }
     pub(super) fn reading_status(&self) -> bool {
-        matches!(self.stored, Stored::Reading(_))
+        matches!(self.stored, Stored::Reading(_) | Stored::Removing)
     }
     pub fn configured(&self) -> bool {
         !matches!(self.stored, Stored::Off)
@@ -102,27 +104,45 @@ impl Desktop {
         self.read_status(!narrowed, cx);
     }
 
+    fn startup_status(&self) -> Stored {
+        let host = self.host.borrow();
+        if host.state() == State::Removing {
+            return Stored::Removing;
+        }
+        match Status::read(&host) {
+            Ok(status) => Stored::Reading(status),
+            Err(reason) => Stored::Unknown(reason),
+        }
+    }
+
     fn read_status(&mut self, warn_scope: bool, cx: &mut Context<Self>) {
         self.automatic.note = None;
         if !self.persist || self.rehearse || self.host.borrow().preview() {
             self.automatic.stored = Stored::Off;
             return;
         }
-        self.automatic.stored = match Status::read(&self.host.borrow()) {
-            Ok(status) => Stored::Reading(status),
-            Err(reason) => Stored::Unknown(reason),
-        };
+        self.automatic.stored = self.startup_status();
         if warn_scope {
             self.automatic.note =
                 Some(("未确认下次启动的上报范围。请核对选择或关闭启动上报。", true));
         }
-        if matches!(self.automatic.stored, Stored::Reading(_)) {
+        if self.automatic.reading_status() {
             self.automatic.task = Some(cx.spawn(async move |weak, cx| {
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(75))
                         .await;
                     let keep = weak.update(cx, |s, cx| {
+                        // A new tray window can outlive the one that confirmed
+                        // removal. Follow the resident's result in either window.
+                        if matches!(s.automatic.stored, Stored::Removing) {
+                            if s.host.borrow().state() == State::Removing {
+                                return true;
+                            }
+                            s.automatic.stored = s.startup_status();
+                            cx.notify();
+                            return s.automatic.reading_status();
+                        }
                         let Stored::Reading(read) = &s.automatic.stored else {
                             return false;
                         };
@@ -206,6 +226,7 @@ impl Desktop {
             plan: *plan,
             visible: Default::default(),
             counter: None,
+            preflight: None,
             left: 15,
         });
         self.keys[CancelStartup as usize].focus(w, cx);

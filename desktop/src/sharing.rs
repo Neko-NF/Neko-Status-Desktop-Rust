@@ -263,13 +263,12 @@ impl Sharing {
             let Some(plan) = ticket.plan(profile) else {
                 return false;
             };
-            if plan.minutes != minutes
-                || plan.scope != scope
-                || !vault.try_lock().is_ok_and(|v| v.startup_current(&ticket))
-                || lock(&self.state).cooldown(origin)
+            if plan.minutes != minutes || plan.scope != scope || lock(&self.state).cooldown(origin)
             {
                 return false;
             }
+            // Device::start consumes the preflight for this exact ticket.
+            // schedule() checks both records again before validation and dispatch.
             Some(Resume::new(ticket, plan.device_id, window, area))
         } else {
             None

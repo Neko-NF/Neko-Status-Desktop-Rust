@@ -1,5 +1,6 @@
 //! A new input entity per step prevents undo or autofill from carrying a
 //! password across destinations. The destination is frozen before secret entry.
+mod preflight;
 mod probe;
 pub(super) use probe::Check as Readiness;
 mod registration;
@@ -20,6 +21,7 @@ pub(super) struct Form {
     paired: Option<probe::Paired>,
     editor: Option<rules::Editor>,
     reviewed: Option<Vec<String>>,
+    discarded_review: bool,
     epoch: u64,
     task: Option<Task<()>>,
     error: Option<&'static str>,
@@ -54,6 +56,7 @@ enum Step {
         remaining: u64,
     },
     Servers(Box<servers::Manager>),
+    Preflight(device::preflight::Preflight, Intent, Box<Step>),
     Checking(Attempt, Option<Instant>, Method),
     Failed {
         site: String,
@@ -85,6 +88,7 @@ impl Form {
         }
         match self.stage {
             Step::Closed => 0,
+            Step::Preflight(..) => 16,
             Step::Site { .. } => 1,
             Step::Account { .. } => 2,
             Step::Secret { .. } => 3,
@@ -222,7 +226,7 @@ impl Form {
 
     fn fail(&mut self, message: &'static str) {
         self.editor = None;
-        self.reviewed = None;
+        self.discarded_review = self.reviewed.take().is_some();
         self.stage = Step::Closed;
         self.error = Some(message);
     }
@@ -268,11 +272,42 @@ pub(super) fn destination(site: &str, p: Ink) -> Div {
     bold(visible, 14., p.text).w_full()
 }
 
+fn validate_secret(account: bool, secret: &str) -> Result<(), &'static str> {
+    if account && secret.is_empty() {
+        Err("请输入密码。")
+    } else if !account && !protocol::valid_key(secret) {
+        Err("请输入完整的设备密钥，不能带空格。")
+    } else {
+        Ok(())
+    }
+}
+
 const WAIT_SESSION: &str = "正在等待 Windows 会话服务。恢复后即可连接和上报。";
 pub(super) const INVALID_SERVER: &str =
     "请输入完整的服务器地址，例如 https://status.example.com，不含页面路径。";
 
 impl Desktop {
+    fn remove_pairing(&mut self, cx: &mut Context<Self>) {
+        let removal = self.host.borrow_mut().remove();
+        let Some(removal) = removal else {
+            self.read_automatic(cx);
+            return;
+        };
+        self.automatic = Default::default();
+        self.read_automatic(cx);
+        let host = self.host.clone();
+        cx.spawn(async move |_, cx| {
+            while !removal.done(&mut host.borrow_mut()) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+            // The task outlives the window that requested removal.
+            cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+
     fn test_fallback(&self) -> Intent {
         if self.page == Page::Health {
             HealthPrivacy
@@ -316,6 +351,10 @@ impl Desktop {
                     .await;
                 if !weak
                     .update_in(cx, |s, w, cx| {
+                        if s.connect.checking_device() {
+                            s.poll_device(w, cx);
+                            return s.connect.busy();
+                        }
                         if s.connect.paired.is_some() {
                             return s.poll_test(w, cx);
                         }
@@ -417,7 +456,13 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn connection_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+    fn checked_action(
+        &mut self,
+        id: Intent,
+        verified: Option<device::preflight::Verified>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.page == Page::Account && (id == ServerList || self.connect.servers_open()) {
             self.server_action(id, w, cx);
             return;
@@ -439,6 +484,7 @@ impl Desktop {
         let window = guard::Foreground::read(w);
         let epoch = guard::generation();
         self.connect.error = None;
+        self.connect.discarded_review = false;
         if self.connect.busy() && epoch != self.connect.epoch {
             self.connect.abandon();
             cx.notify();
@@ -452,7 +498,7 @@ impl Desktop {
         if matches!(id, StartShare | SubmitRegistration | Verify | AcceptDevice)
             && self.host.borrow().credentials_busy()
         {
-            self.connect.error = Some("正在核对本机凭据，请稍后重试。");
+            self.connect.error = Some(device::preflight::BUSY);
             cx.notify();
             return;
         }
@@ -574,10 +620,11 @@ impl Desktop {
                         startup: None,
                     },
                     &self.profile,
+                    verified,
                 ) {
                     self.history_open = false;
                     self.retry_motion = None;
-                    Self::observe_reports(cx);
+                    Self::observe_reports(w, cx);
                     focus = Pause;
                 } else {
                     self.connect
@@ -650,8 +697,8 @@ impl Desktop {
                 if draft.remaining > 0 || protocol::REGISTRATION.seconds(&draft.site) > 0 {
                     return;
                 }
-                if !self.host.borrow_mut().recheck() {
-                    self.connect.storage_error(Failure::Changed);
+                if !verified.is_some_and(|v| v.consume(&self.host.borrow(), epoch)) {
+                    self.connect.storage_error(Failure::Interrupted);
                     cx.notify();
                     return;
                 }
@@ -834,27 +881,27 @@ impl Desktop {
                     Method::Key
                 };
                 let secret = input.read(cx).value();
+                if let Err(reason) = validate_secret(user.is_some(), &secret) {
+                    self.connect.error = Some(reason);
+                    input.update(cx, |v, cx| v.focus(w, cx));
+                    cx.notify();
+                    return;
+                }
                 let credentials = match user {
-                    Some(username) if !secret.is_empty() => Credentials::Account {
+                    Some(username) => Credentials::Account {
                         username: username.clone(),
                         password: secret.to_string(),
                     },
-                    None if protocol::valid_key(&secret) => Credentials::Key(secret.to_string()),
-                    _ => {
-                        self.connect.error = Some(if user.is_some() {
-                            "请输入密码。"
-                        } else {
-                            "请输入完整的设备密钥，不能带空格。"
-                        });
-                        cx.notify();
-                        return;
-                    }
+                    None => Credentials::Key(secret.to_string()),
                 };
-                match self
-                    .host
-                    .borrow_mut()
-                    .begin(site, credentials, *remember, epoch, window)
-                {
+                match self.host.borrow_mut().begin_checked(
+                    site,
+                    credentials,
+                    *remember,
+                    epoch,
+                    window,
+                    verified,
+                ) {
                     Ok(op) => {
                         self.connect.stage = Step::Checking(op, None, method);
                         focus = CancelDevice;
@@ -869,25 +916,27 @@ impl Desktop {
                 };
                 let valid =
                     || w.is_visible() && w.is_window_active() && (preview || window.valid());
-                match self.host.borrow_mut().accept(op, valid) {
+                match self.host.borrow_mut().accept_checked(op, valid, verified) {
                     Ok(()) => self.connect.animated = Some(Instant::now()),
                     Err(e) => self.connect.storage_error(e),
                 }
             }
-            ForgetDevice if !self.connect.busy() && state != State::Local => {
+            ForgetDevice
+                if !self.connect.busy() && !matches!(state, State::Local | State::Removing) =>
+            {
                 self.connect.stage = Step::Removing(Some(Instant::now()));
                 self.connect.epoch = epoch;
                 self.watch_form(w, cx);
                 focus = CancelDevice;
             }
             RemoveDevice if matches!(self.connect.stage, Step::Removing(None)) => {
-                self.host.borrow_mut().forget();
                 self.connect = Default::default();
+                self.remove_pairing(cx);
             }
             CancelDevice => self.connect.abandon(),
             _ => return,
         }
-        if matches!(id, AcceptDevice | RemoveDevice) {
+        if id == AcceptDevice {
             self.read_automatic(cx);
         }
         self.keys[focus as usize].focus(w, cx);

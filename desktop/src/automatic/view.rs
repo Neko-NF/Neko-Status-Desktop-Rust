@@ -38,7 +38,7 @@ impl Desktop {
             .child(bold("启动后上报", 17., p.text));
         panel = panel.child(title);
         match &self.automatic.stored {
-            Stored::Reading(_) => {
+            Stored::Removing | Stored::Reading(_) => {
                 panel = panel.child(text("正在核对启动上报状态…", 13., p.quiet));
             }
             Stored::Off => {
@@ -170,7 +170,11 @@ impl Desktop {
                 let flag = pending.visible.clone();
                 flag.set(None);
                 let left = pending.left;
-                let label = format!("{left} 秒后开始上报");
+                let label = if pending.preflight.is_some() {
+                    "正在核对启动上报授权".to_owned()
+                } else {
+                    format!("{left} 秒后开始上报")
+                };
                 let visible = canvas(
                     |_, _, _| (),
                     move |bounds, _, w, _| {

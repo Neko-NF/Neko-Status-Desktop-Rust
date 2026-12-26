@@ -123,6 +123,7 @@ enum Step {
         result: Captured,
     },
     Review(Preview),
+    Checking(device::preflight::Preflight, Box<single::Request>, Start),
     Sending(single::Transfer, Start),
     Done(single::Feedback),
 }
@@ -140,7 +141,7 @@ impl Panel {
         !matches!(self.step, Step::Closed)
     }
     pub(super) fn sending(&self) -> bool {
-        matches!(self.step, Step::Sending(..))
+        matches!(self.step, Step::Checking(..) | Step::Sending(..))
     }
 
     pub(super) fn review_scroll(&self) -> Option<&gpui::ScrollHandle> {
@@ -156,7 +157,7 @@ impl Panel {
             Step::Choose => 1,
             Step::Capture(_) | Step::Restoring { .. } => 2,
             Step::Review(_) => 3,
-            Step::Sending(..) => 4,
+            Step::Checking(..) | Step::Sending(..) => 4,
             Step::Done(_) => 5,
         }
     }
@@ -185,7 +186,7 @@ impl Desktop {
     pub(super) fn picture_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(
             self.picture.step,
-            Step::Choose | Step::Review(_) | Step::Sending(..)
+            Step::Choose | Step::Review(_) | Step::Checking(..) | Step::Sending(..)
         ) {
             self.clear_picture(w);
             self.keys[Privacy as usize].focus(w, cx);
@@ -289,11 +290,10 @@ impl Desktop {
             at: start.at,
             wall: start.wall,
         };
-        let transfer = self
-            .host
-            .borrow_mut()
-            .send_screenshot(request, &self.profile)?;
-        self.picture.step = Step::Sending(transfer, start);
+        // Keep the approved image in the window until the OS has replied.
+        // Leaving the view can still drop it immediately during a stalled read.
+        let check = device::preflight::Preflight::begin(&self.host.borrow(), request.epoch)?;
+        self.picture.step = Step::Checking(check, Box::new(request), start);
         Ok(())
     }
 
@@ -304,6 +304,9 @@ impl Desktop {
         }
         let mut focus = CancelPicture;
         match id {
+            CancelPicture if matches!(self.picture.step, Step::Checking(..)) => {
+                self.picture.fail("发送已取消。截图未发出。", w);
+            }
             CancelPicture if matches!(self.picture.step, Step::Sending(..)) => {
                 self.picture
                     .fail("已停止发送。若截图已发出，服务器仍可能保留。", w);

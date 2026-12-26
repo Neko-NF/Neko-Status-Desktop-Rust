@@ -11,7 +11,7 @@ impl Desktop {
                 if !weak
                     .update_in(cx, |s, w, cx| {
                         let before = s.picture.scroll_step();
-                        let change = s.poll_picture(w);
+                        let change = s.poll_picture(w, cx);
                         let step = s.picture.scroll_step();
                         if before != step || change {
                             if before != step && w.is_visible() && w.is_window_active() {
@@ -27,7 +27,10 @@ impl Desktop {
                             cx.notify()
                         }
                         let clock = match &s.picture.step {
-                            Step::Capture(_) | Step::Restoring { .. } | Step::Sending(..) => None,
+                            Step::Capture(_)
+                            | Step::Restoring { .. }
+                            | Step::Checking(..)
+                            | Step::Sending(..) => None,
                             Step::Review(p) => Some((p.start.remaining(SECONDS), p.can_send())),
                             _ => return false,
                         };
@@ -45,7 +48,7 @@ impl Desktop {
         }));
     }
 
-    fn poll_picture(&mut self, w: &mut Window) -> bool {
+    fn poll_picture(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let window = guard::Foreground::read(w);
         let epoch = self.picture.epoch;
         let hwnd = self.picture.hwnd;
@@ -135,6 +138,35 @@ impl Desktop {
                 };
                 preview.visibility.set(next);
                 state != next && !matches!(next, Visibility::Timing { .. })
+            }
+            Step::Checking(check, ..) => {
+                if !foreground() || !guard::screen_on() {
+                    self.picture.fail(DISCARD, w);
+                    return true;
+                }
+                let Some(result) = check.poll(&mut self.host.borrow_mut()) else {
+                    return false;
+                };
+                let Step::Checking(_, request, start) = self.picture.take(w) else {
+                    return false;
+                };
+                match result.and_then(|verified| {
+                    if !self.ready_for_picture() || self.target() != self.picture.recipient {
+                        return Err(DISCARD);
+                    }
+                    self.host
+                        .borrow_mut()
+                        .send_screenshot(*request, &self.profile, verified)
+                }) {
+                    Ok(transfer) => self.picture.step = Step::Sending(transfer, start),
+                    Err(reason) => {
+                        if self.host.borrow().state() == device::State::Locked {
+                            self.read_automatic(cx);
+                        }
+                        self.picture.fail(reason, w);
+                    }
+                }
+                true
             }
             Step::Sending(transfer, start) => {
                 if let Some(feedback) = transfer.poll() {

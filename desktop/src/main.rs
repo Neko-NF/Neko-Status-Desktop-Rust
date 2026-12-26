@@ -611,23 +611,34 @@ impl Desktop {
         app.prepare_automatic(window, cx);
         app.restore_page(window, cx);
         if app.host.borrow().snapshot().active {
-            Self::observe_reports(cx);
+            Self::observe_reports(window, cx);
         }
         app
     }
 
     // Refresh only a visible, authorized view. Scheduling does not depend on this task.
-    fn observe_reports(cx: &mut Context<Self>) {
-        cx.spawn(async move |weak, cx| {
+    fn observe_reports(w: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |weak, cx| {
             let mut previous = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(350))
                     .await;
                 if !weak
-                    .update(cx, |s, cx| {
+                    .update_in(cx, |s, w, cx| {
                         let snapshot = s.host.borrow().snapshot();
                         let active = snapshot.active;
+                        // A rejected grant can remove Pause before the first poll.
+                        // Preserve keyboard access without taking focus from a form.
+                        if !active && s.keys[Pause as usize].is_focused(w) {
+                            let target = match s.page {
+                                _ if s.ask_close => CancelClose,
+                                Page::Overview => Home,
+                                Page::Privacy => Privacy,
+                                _ => Back,
+                            };
+                            s.keys[target as usize].focus(w, cx);
+                        }
                         if previous.as_ref() != Some(&snapshot) {
                             previous = Some(snapshot);
                             cx.notify();
@@ -1044,6 +1055,7 @@ impl Desktop {
         let action = match (key.modifiers.control, key.key.as_str()) {
             (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
             (true, ".") if self.picture.open() => CancelPicture,
+            (true, ".") if self.connect.checking_device() => CancelDevice,
             (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
                 self.updates.cancel();

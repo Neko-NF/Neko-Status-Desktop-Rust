@@ -281,6 +281,7 @@ impl Desktop {
         let report = host.snapshot();
         let title = match self.connect.stage {
             Step::Servers(ref list) => return self.server_panel(panel, list, cx),
+            Step::Preflight(..) => "正在核对本机凭据",
             Step::Consent { startup: true, .. } => "启动后上报",
             Step::Consent { .. } => "设置上报内容",
             Step::Removing(_) => "移除本机配对",
@@ -291,7 +292,8 @@ impl Desktop {
             Step::Checking(ref op, _, _) if op.ready() => "确认本机配对",
             Step::Checking(..) => "正在验证",
             _ if state == State::Locked => "凭据待核对",
-            _ if state == State::RemovalFailed => "凭据未完全移除",
+            _ if state == State::Removing => "正在移除本机配对",
+            _ if state == State::RemovalFailed => "未能确认配对已移除",
             _ if state != State::Local => {
                 if preview {
                     "已模拟配对"
@@ -326,6 +328,9 @@ impl Desktop {
         }
         if let Some(error) = self.connect.error {
             panel = panel.child(text(error, 14., p.danger));
+            if self.connect.discarded_review {
+                panel = panel.child(text("排除名单草稿未保存，请重新核对。", 13., p.warning));
+            }
         } else if matches!(self.connect.stage, Step::Closed) && host.registration_pending {
             panel = panel.child(text(registration::UNKNOWN, 14., p.warning));
         }
@@ -336,6 +341,14 @@ impl Desktop {
         }
         match &self.connect.stage {
             Step::Servers(_) => panel,
+            Step::Preflight(_, action, _) => panel
+                .child(note(match action {
+                    StartShare => "尚未开始上报。",
+                    SubmitRegistration => "尚未提交注册。",
+                    AcceptDevice => "尚未完成配对。",
+                    _ => "尚未提交配对信息。",
+                }))
+                .child(actions().child(button(CancelDevice, "取消"))),
             Step::Consent {
                 startup,
                 base,
@@ -415,6 +428,9 @@ impl Desktop {
                     .child(label("上报时长"))
                     .child(choices)
             }
+            Step::Closed if state == State::Removing => panel.child(note(
+                "已停止上报。正在删除本机密钥，请等待移除结果后再退出。"
+            )),
             Step::Closed if state == State::Local && self.storage_unavailable() => {
                 panel.child(note("本机设置不可读。请恢复设置后再配对。"))
             }
@@ -432,7 +448,7 @@ impl Desktop {
                     State::RemovalFailed if self.automatic.configured() => {
                         "本次已停发。启动上报仍可能开启，请先关闭启动上报，再重试移除配对。"
                     }
-                    State::RemovalFailed => "本次已停发。请重试移除本机配对。",
+                    State::RemovalFailed => "本次已停发。本机密钥可能仍在，请重试移除配对。",
                     State::Paired { remembered: true } => "当前 Windows 账户已记住这台设备。",
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };
