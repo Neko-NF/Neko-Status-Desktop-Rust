@@ -74,11 +74,15 @@ impl Desktop {
                     .filter(|a| visible && guard::screen_on() && a.fits(window));
                 let shown = area.is_some();
                 if pending.counter.is_none() {
-                    if !pending.cold.fresh()
-                        || pending.cold.created.elapsed() >= Duration::from_secs(5)
-                    {
-                        self.automatic
-                            .end("未能完整显示倒计时。本次未启动上报。", true);
+                    if !pending.cold.fresh() {
+                        self.automatic.end(
+                            if shown {
+                                "启动等待超时。本次未启动上报。"
+                            } else {
+                                "未能完整显示倒计时。本次未启动上报。"
+                            },
+                            true,
+                        );
                         return true;
                     }
                     if !shown {
@@ -117,10 +121,9 @@ impl Desktop {
                     }
                     return true;
                 }
-                if !pending.cold.fresh() {
+                if !pending.counter.as_mut().is_some_and(Countdown::confirming) {
                     self.read_automatic(cx);
-                    self.automatic
-                        .end("启动授权核对超时。本次未启动上报。", true);
+                    self.automatic.end("授权核对中断。本次未启动上报。", true);
                     return true;
                 }
                 let Some(area) = area else {

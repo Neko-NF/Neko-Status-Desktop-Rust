@@ -28,9 +28,7 @@ pub(crate) struct ColdStart {
 
 impl ColdStart {
     pub fn fresh(&self) -> bool {
-        self.epoch == guard::generation()
-            && self.created.elapsed() < LIMIT
-            && self.wall.elapsed().is_ok_and(|d| d < LIMIT)
+        super::restore::timely(self.epoch, self.created, self.wall)
     }
 }
 
