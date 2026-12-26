@@ -93,6 +93,8 @@ fn sample(history: &History, now: u64) -> Line {
 fn pairing(state: State) -> Line {
     let row = |value, tone| Line::new("设备配对", value, tone);
     match state {
+        State::Reading => row("正在读取", Quiet),
+        State::ReadFailed(_) => row("读取未完成", Warn).note("请在上报与隐私中重新读取设备配对。"),
         State::Local => row("未配对", Quiet),
         State::Paired { remembered: true } => row("已记住", Quiet),
         State::Paired { remembered: false } => row("仅本次运行", Quiet),

@@ -12,7 +12,7 @@ const WAIT: Duration = Duration::from_secs(8);
 
 impl Device {
     pub(crate) fn remove(&mut self) -> Option<Removal> {
-        if matches!(self.state, State::Removing | State::Local) {
+        if self.awaiting_pairing() || matches!(self.state, State::Removing | State::Local) {
             return None;
         }
         self.clear_identity();

@@ -172,6 +172,8 @@ enum Intent {
     Verify,
     AcceptDevice,
     CancelDevice,
+    CancelRestore,
+    RetryRestore,
     ForgetDevice,
     RemoveDevice,
     EditSite,
@@ -515,6 +517,7 @@ impl Desktop {
         }
         if persist {
             cx.on_release(|s, _| {
+                s.host.borrow_mut().skip_launch();
                 if !s.flush_page() {
                     s.profile.mark_missed_page();
                 }
@@ -608,8 +611,11 @@ impl Desktop {
         };
         app.sync_font(window, cx);
         app.apply(window, cx);
-        app.prepare_automatic(window, cx);
-        app.restore_page(window, cx);
+        if app.host.borrow().state() == device::State::Reading {
+            app.watch_restore(window, cx);
+        } else {
+            app.finish_restore(true, window, cx);
+        }
         if app.host.borrow().snapshot().active {
             Self::observe_reports(window, cx);
         }
@@ -726,6 +732,7 @@ impl Desktop {
     }
 
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        self.host.borrow_mut().skip_launch();
         if self.automatic.busy() && !matches!(id, CancelStartup | SaveStartup | ForgetStartup) {
             self.cancel_automatic();
             if matches!(id, Back | Pause) {
@@ -824,6 +831,7 @@ impl Desktop {
             ServiceHealth | RefreshHealth | CopyHealth | HealthSettings | HealthPrivacy => {
                 return self.health_action(id, w, cx);
             }
+            CancelRestore | RetryRestore => return self.restore_action(id, w, cx),
             CancelStartup | SaveStartup | ForgetStartup | ReloadAutomatic => {
                 return self.automatic_action(id, w, cx);
             }
@@ -914,11 +922,7 @@ impl Desktop {
             }
             Back => {
                 self.page = Page::Overview;
-                focus = if self.return_focus == Details && self.host.borrow().snapshot().active {
-                    Pause
-                } else {
-                    self.return_focus
-                };
+                focus = self.overview_focus();
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
                 if matches!(id, Settings | RecoverSettings) {
@@ -988,6 +992,7 @@ impl Desktop {
     // Intercept Ctrl+Enter before the focused button can treat it as Enter.
     // This shortcut may open a review, never select scope or commit anything.
     fn capture_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.host.borrow_mut().skip_launch();
         let key = &e.keystroke;
         if self.scale_shortcut(e, w, cx) {
             return;
@@ -1054,6 +1059,14 @@ impl Desktop {
         }
         let action = match (key.modifiers.control, key.key.as_str()) {
             (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
+            (true, ".") | (false, "escape")
+                if self.host.borrow().state() == device::State::Reading
+                    && matches!(self.page, Page::Overview | Page::Privacy)
+                    && !self.connect.busy()
+                    && !self.ask_close =>
+            {
+                CancelRestore
+            }
             (true, ".") if self.picture.open() => CancelPicture,
             (true, ".") if self.connect.checking_device() => CancelDevice,
             (true, ".") if self.host.borrow().snapshot().active => Pause,
@@ -1263,6 +1276,8 @@ impl Desktop {
                         | ConfirmServerRemoval
                         | SaveServer
                         | CancelDevice
+                        | CancelRestore
+                        | RetryRestore
                         | TestServer
                         | StopTest
                         | UpdateCenter
@@ -1637,6 +1652,7 @@ impl Render for Desktop {
             .bg(rgb(p.base))
             .text_color(rgb(p.text))
             .capture_any_mouse_down(cx.listener(|s, e, w, cx| {
+                s.host.borrow_mut().skip_launch();
                 if s.clicks.repeated(e) {
                     w.prevent_default();
                     cx.stop_propagation();

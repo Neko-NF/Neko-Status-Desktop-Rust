@@ -101,7 +101,35 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
         let mut history = History::default();
         let mut tray = false;
         let mut start_hidden = crate::startup::background();
-        while let Ok(event) = events.recv().await {
+        let mut awaiting_pairing = false;
+        loop {
+            // A background login has no window to poll the cold opening.
+            // Keep the tray responsive until a visible view takes over.
+            let event = if awaiting_pairing {
+                match events.try_recv() {
+                    Ok(event) => event,
+                    Err(async_channel::TryRecvError::Closed) => break,
+                    Err(async_channel::TryRecvError::Empty) => {
+                        let ready = host.borrow_mut().poll_restore();
+                        let Some(launch) = ready else {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(50))
+                                .await;
+                            continue;
+                        };
+                        awaiting_pairing = false;
+                        if !launch || !matches!(host.borrow().cold_start, Some(Ok(_))) {
+                            continue;
+                        }
+                        Event::Open
+                    }
+                }
+            } else {
+                let Ok(event) = events.recv().await else {
+                    break;
+                };
+                event
+            };
             if crate::desktop_guard::closing()
                 && !matches!(&event, Event::TrayExit(_) | Event::Exit)
             {
@@ -111,6 +139,8 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                 weak.upgrade().is_none() || !cx.update(|cx| cx.windows().contains(handle))
             }) {
                 view = None;
+                host.borrow_mut().skip_launch();
+                awaiting_pairing = host.borrow().state() == crate::device::State::Reading;
             }
             let notice = match &event {
                 Event::Notice(click) if click.valid() => Some(*click),
@@ -129,6 +159,7 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     break;
                 }
                 Event::Paused => {
+                    host.borrow_mut().skip_launch();
                     // The shell already cancelled its generation. A late UI
                     // wakeup must not cancel a subsequent consent.
                     if let Some((_, weak)) = &view
@@ -140,6 +171,9 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                 }
                 Event::Open | Event::Notice(_) => {
                     start_hidden = false;
+                    if std::mem::take(&mut awaiting_pairing) || view.is_some() {
+                        host.borrow_mut().skip_launch();
+                    }
                     if let Some(current) = &view
                         && raise(current.0, cx)
                     {
@@ -160,11 +194,13 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     });
                     // Only the first successful registration may suppress the
                     // launch window. A missing tray always needs a visible exit.
-                    if std::mem::take(&mut start_hidden)
-                        && tray
-                        && host.borrow().cold_start.is_none()
-                    {
+                    if (std::mem::take(&mut start_hidden) || awaiting_pairing) && tray {
+                        awaiting_pairing = host.borrow().state() == crate::device::State::Reading;
                         continue;
+                    }
+                    if !tray {
+                        awaiting_pairing = false;
+                        host.borrow_mut().skip_launch();
                     }
                     if let Some((_, weak)) = &view
                         && let Some(v) = weak.upgrade()

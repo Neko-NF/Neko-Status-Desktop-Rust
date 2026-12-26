@@ -6,6 +6,8 @@ impl Desktop {
     pub(super) fn pairing_text(&self) -> &'static str {
         if !self.rehearse {
             return match self.host.borrow().state() {
+                device::State::Reading => "正在读取配对",
+                device::State::ReadFailed(_) => "配对待核对",
                 device::State::Local => "未配对",
                 device::State::Locked => "凭据待核对",
                 device::State::Removing => "移除中",

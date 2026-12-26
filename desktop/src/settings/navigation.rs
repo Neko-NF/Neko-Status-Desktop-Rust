@@ -29,7 +29,7 @@ impl Desktop {
             && host.cold_start.is_none()
             && matches!(
                 host.state(),
-                device::State::Local | device::State::Paired { .. }
+                device::State::Reading | device::State::Local | device::State::Paired { .. }
             )
             && !report.has_session
             && !report.active
@@ -67,7 +67,12 @@ impl Desktop {
     pub(crate) fn flush_page(&mut self) -> bool {
         // Only the candidate may change while the menu is reading WinCred.
         // A confirmed choice or an indeterminate result still blocks the write.
-        if self.automatic.reading_status() {
+        if self.automatic.reading_status()
+            || self
+                .host
+                .try_borrow()
+                .is_ok_and(|host| host.state() == device::State::Reading)
+        {
             return true;
         }
         let Some(target) = self.pending_page.take() else {

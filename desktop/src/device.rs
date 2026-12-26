@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 pub(crate) mod automatic;
 pub(crate) mod preflight;
 mod removal;
+mod restore;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -33,6 +34,8 @@ struct Identity {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
+    Reading,
+    ReadFailed(&'static str),
     Local,
     Locked,
     Removing,
@@ -55,7 +58,8 @@ pub struct Device {
     pub revisions: crate::preferences::Revisions,
     // Keep just a warning if the form is destroyed before the reply.
     pub registration_pending: bool,
-    pub cold_start: Option<automatic::ColdStart>,
+    pub cold_start: Option<Result<automatic::ColdStart, &'static str>>,
+    opening: Option<restore::Opening>,
     pub account: crate::account::Account,
     vault: Option<Arc<Mutex<Vault>>>,
     sharing: crate::sharing::Sharing,
@@ -135,17 +139,15 @@ pub enum Failure {
 
 impl Device {
     pub fn host(preview: bool) -> Host {
-        let device = if preview {
-            Self::new(None, Load::Empty)
-        } else {
-            let (vault, load) = Vault::open();
-            Self::new(Some(vault), load)
-        };
+        let mut device = Self::new(None, Load::Empty);
+        if !preview {
+            device.begin_restore(true);
+        }
         Rc::new(RefCell::new(device))
     }
 
-    fn new(vault: Option<Vault>, load: Load) -> Self {
-        let (identity, state) = match load {
+    fn identity_from(load: Load) -> (Option<Identity>, State) {
+        match load {
             Load::Empty => (None, State::Local),
             Load::Locked => (None, State::Locked),
             Load::Remembered { origin, key } => (
@@ -156,14 +158,14 @@ impl Device {
                 }),
                 State::Paired { remembered: true },
             ),
-        };
-        let cold_start = if state == (State::Paired { remembered: true }) {
-            vault.as_ref().and_then(automatic::ColdStart::load)
-        } else {
-            None
-        };
+        }
+    }
+
+    fn new(vault: Option<Vault>, load: Load) -> Self {
+        let (identity, state) = Self::identity_from(load);
         Self {
-            cold_start,
+            opening: None,
+            cold_start: None,
             vault: vault.map(|v| Arc::new(Mutex::new(v))),
             identity,
             state,
@@ -188,7 +190,7 @@ impl Device {
     }
 
     pub fn preview(&self) -> bool {
-        self.vault.is_none()
+        self.vault.is_none() && !self.awaiting_pairing()
     }
 
     pub(crate) fn recipient(&self) -> Option<(uuid::Uuid, &str)> {
@@ -545,10 +547,12 @@ impl Device {
     }
 
     pub fn cancel_unstarted(&mut self) {
+        self.skip_launch();
         self.sharing.cancel_unstarted();
     }
 
     pub fn pause(&mut self) {
+        self.skip_launch();
         if let Some(sim) = &mut self.rehearsal {
             sim.paused = true;
         }
@@ -560,6 +564,7 @@ impl Device {
     }
 
     pub fn exit(&mut self, tray: bool) {
+        self.cancel_restore();
         self.sharing.exit(tray);
     }
 

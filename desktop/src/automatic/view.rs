@@ -24,6 +24,7 @@ impl Desktop {
         let host = self.host.borrow();
         if !self.persist
             || host.preview()
+            || host.awaiting_pairing()
             || (!self.automatic.configured()
                 && host.state() != (State::Paired { remembered: true }))
         {

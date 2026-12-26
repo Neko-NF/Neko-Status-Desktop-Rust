@@ -12,6 +12,7 @@ use crate::{
 };
 use std::{cell::Cell, rc::Rc};
 mod monitor;
+mod restore;
 mod view;
 
 #[derive(Default)]
@@ -117,7 +118,11 @@ impl Desktop {
 
     fn read_status(&mut self, warn_scope: bool, cx: &mut Context<Self>) {
         self.automatic.note = None;
-        if !self.persist || self.rehearse || self.host.borrow().preview() {
+        if !self.persist
+            || self.rehearse
+            || self.host.borrow().preview()
+            || self.host.borrow().awaiting_pairing()
+        {
             self.automatic.stored = Stored::Off;
             return;
         }
@@ -189,6 +194,11 @@ impl Desktop {
         if !self.persist || self.host.borrow().preview() {
             return Ok(None);
         }
+        match self.host.borrow().state() {
+            State::Reading => return Err("正在核对设备配对，请稍后再试。"),
+            State::ReadFailed(_) => return Err("尚未读到配对信息。请在概览重新读取后再试。"),
+            _ => (),
+        }
         let edit = self.host.borrow().invalidate_automatic();
         match &edit {
             Ok(_) => {
@@ -204,33 +214,6 @@ impl Desktop {
             }
         }
         edit
-    }
-
-    pub(super) fn prepare_automatic(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(cold) = self.host.borrow_mut().cold_start.take() else {
-            return;
-        };
-        self.refresh_automatic();
-        self.page = Page::Privacy;
-        let Stored::On(ticket, plan) = &self.automatic.stored else {
-            self.automatic.end(CHANGED, true);
-            return;
-        };
-        if *ticket != cold.ticket || !cold.fresh() || !self.tray || !guard::monitor_ready() {
-            self.automatic
-                .end("本次未启动上报。请核对托盘和设备状态。", true);
-            return;
-        }
-        self.automatic.phase = Phase::Countdown(Pending {
-            cold,
-            plan: *plan,
-            visible: Default::default(),
-            counter: None,
-            preflight: None,
-            left: 15,
-        });
-        self.keys[CancelStartup as usize].focus(w, cx);
-        self.watch_automatic(w, cx);
     }
 
     pub(super) fn check_automatic(
