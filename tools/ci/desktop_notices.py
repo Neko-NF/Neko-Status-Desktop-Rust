@@ -47,6 +47,7 @@ SOURCE_CREDITS = {
     ("tiny-skia", "0.12.0"): 8,
     ("tiny-skia-path", "0.12.0"): 4,
     ("usvg", "0.49.0"): 7,
+    ("winreg", "0.56.0"): 3,
 }
 APACHE = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 
@@ -316,6 +317,7 @@ def runtime_notices(records, documents):
         "Copyright 2014 Alex Crichton (library/backtrace)",
         "Copyright 2019 The Crossbeam Project Developers (library/std/src/sync/mpmc)",
         "Copyright 2003-2019 University of Illinois at Urbana-Champaign (Apache-2.0 WITH LLVM-exception)",
+        "Copyright 1991-2024 Unicode, Inc (library/core/src/unicode)",
         "Unicode 数据包括标准库的字符表和 HarfRust 的 Emoji 数据。",
         "https://www.unicode.org/license.txt",
     ])
