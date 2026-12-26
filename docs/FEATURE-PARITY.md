@@ -13,7 +13,7 @@
 |02|P0 选择服务器和测试连接|P auth:858、config，M api-service.js:258 任何 HTTP 包括错误都称在线，回退 POST report|IMPLEMENTED|R connection/probe、connection/servers、vault/servers、account_view。登录前测所填地址、配对后独立复测。按目标共享冷却，常用地址读取可停止等待 · F、H、O、R|Windows 实机验证两会话存取和改址后清空草稿。地址、就绪、认证和配对独立，探测不写报告，复测不打断上报|
 |03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R account、account_view、protocol/account、vault/account。登录前测试、注册、独立登录、记住登录、资料、续期和两种退出。换钥另行授权 · B、H、K、R|同一 Windows 候选实测断网、锁屏、重启恢复、换服、同用户并发与撤销。原凭据不导入|
 |04|P1 编辑头像资料与修改密码|P auth:562–849 和 M ipc/auth.ipc.js:308，含头像裁剪、验证旧口令|IMPLEMENTED|R account_view、avatar、protocol/account/edit。编辑用户名与邮箱、头像裁剪与移除，改密验证旧密码并轮换会话。待 Windows 实机 · K、N|核对选图、拖放和主动粘贴、失焦和锁屏、跨账号、跨端并发、输入法、读屏与回执中断，确认清除后刷新和重新登录结果|
-|05|P0 设备密钥、换钥、绑定冲突|P auth:300、config，M api-service.js:495，V protocol:112，M 与 V 通过指纹检查，v1 不同入口的指纹不一致|PARTIAL|R protocol、device/preflight、device/removal、vault、conflict。后台核对凭据，可取消。二次确认移除后先停发，等删除结果。空绑定见 05b · B、V1|不自动接管。校验相符/明确未绑定，记住设备需另选，换机风险先告知，换服不复用|
+|05|P0 设备密钥、换钥、绑定冲突|P auth:300、config，M api-service.js:495，V protocol:112，M 与 V 通过指纹检查，v1 不同入口的指纹不一致|PARTIAL|R protocol、device/preflight、device/removal、vault、conflict。后台核对凭据，可取消。二次确认移除后先停发，等删除结果。冷启动可重试，空绑定见 05b · B、V1、V2|不自动接管。校验相符/明确未绑定，记住设备需另选，换机风险先告知，换服不复用|
 |05b|P0 手输空绑定密钥的首次远端绑定|S device/validate 与 v2/status/report:129–163，携带非空指纹可能触发重绑|MISSING|手输只完成本机配对。账号换钥走 auth/device-key|与另一设备竞争时不能覆盖历史或新绑定，成功后独立回读|
 |06|P2 扫码配对|M ipc/api.ipc.js:7 有 handshake，renderer 仅桥和 API 包装器，未见可操作扫码页|MISSING|不能按旧 IPC 宣称交付|先验证令牌来源、同源和服务支持。保留账号/密钥双路径|
 |07|P0 设备上报、授权、限时与回执|M status-service.js:245–536、api-service.js:120。V engine:273,515，V protocol:149。空闲 5 分钟 away，电源，版本，会话，报告与图像分离|PARTIAL|R sharing、power_status、protocol/transport，区分状态、图片和迟到回执。按会话读取电源和屏幕，未知省略。核对时可取消，隔离服务通过，硬件待验 · F、V1|配对不授权，逐轮验绑定，时间双检。验证无电池、接电未充、暗屏和恢复，取消后迟到不计成功|
@@ -51,7 +51,7 @@
 |35|P3 旧外观、实验室、数学曲线、辅助线和控制台|P ui-lab、renderer/js/components/{loading-curves,developer-mode,developer-console}、M app-shell|MISSING|无旧实验入口。R palette、motion 继续承担新版品质|旧预设和调试入口不进入普通模式。保持 GPUI 图标、主题、高对比和状态反馈。开发诊断另隔离|
 |36|P3 Chromium 缓存和本地测试账号|M main.js:207–248、ipc/auth.ipc.js:117、P settings。多处开关分别写同一配置|MISSING|R main 仅显式 --demo、--pair-lab 启用 Windows 演示。普通模式若继承旧版隔离变量则停止，手动启动有恢复提示。无假账号回退|普通模式无虚假登录和演示数据。开发模式不能写真实凭据或发送数据|
 |36b|P3 重复入口、重复设置|M app-shell.js 与 P dashboard、settings 共享多处开关|PARTIAL|R main、resident 复用部分动作，菜单与窗口状态仍需联验|修改后所有入口同步显示同一状态，旧入口无额外权限|
-|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，倒计时结束后再次核对本机授权，首条仅状态，后续可选应用名、标题、保护图。待 Windows 实机 · M2|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
+|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，倒计时结束后再次核对本机授权，首条仅状态，后续可选应用名、标题、保护图。等待读取期间可取消或退出。待 Windows 实机 · M2、V2|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
 
 ## 证据索引
 
@@ -82,3 +82,4 @@
 - U　[检查和下载](../desktop/src/update.rs)、[更新中心](../desktop/src/update_view.rs)。隔离 Linux GPUI 仅接合成回环服务和临时目录，11 条路径涵盖无稳定版、手动保存后字节一致、取消重试、离页、发布记录变化、已存在、清单错误、损坏包、重定向拒绝、限流和小窗口键盘操作。未证明真实 Windows 目录保护、线上制品来源、独立签名或升级回退。
 - N1　[提醒](../desktop/src/notice_view.rs)、[Windows 投递](../desktop/src/resident/notifications/shell.rs)、[接收与唤起](../desktop/src/session.rs)。隔离 GPUI 使用合成会话与内存提醒，Ctrl+5 开关、勿扰、重启、另一窗口更新、会话不可用和导入还原。Wine 单独运行 8 项 Windows 通知测试，另以替代系统调用区分静音、不可用、拒绝和提交。没有向个人桌面推送。Windows 实际策略、显示、点击和锁屏仍待验。
 - V1　[凭据核对](../desktop/src/device/preflight.rs)、[移除与复读](../desktop/src/device/removal.rs)。隔离 GPUI 和临时凭据复现慢读取。核对中取消、退出、凭据更换、锁屏信号均无迟到请求。确认移除后销毁窗口再用同一宿主重开，删除完成、超时或被另一配对替换后均重新核对启动授权。未接真实 WinCred 或 Windows 托盘。
+- V2　[配对读取](../desktop/src/device/restore.rs)、[恢复入口](../desktop/src/automatic/restore.rs)、[后台登录](../desktop/src/session.rs)。独立 GPUI 进程用临时凭据、合成桌面及回环响应。慢读可取消、退出和重试。取消、失焦、重开或再次唤起后，晚到的授权不跳转。正常恢复从可见倒计时到验证超过 15 秒，首条只有基础状态。未实测 Windows 开机、WinCred 和锁屏。
