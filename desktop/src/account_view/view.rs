@@ -139,7 +139,13 @@ impl Desktop {
                 panel
                     .child(title(label))
                     .when(
-                        !matches!(job, Job::Read | Job::Remote(Operation::Me | Operation::Follows | Operation::FollowLookup)),
+                        !matches!(
+                            job,
+                            Job::Read
+                                | Job::Remote(
+                                    Operation::Me | Operation::Follows | Operation::FollowLookup
+                                )
+                        ),
                         |e| e.child(note("停止等待不会撤回已经提交的操作。")),
                     )
                     .child(row().child(button(CancelAccount, "停止等待")))

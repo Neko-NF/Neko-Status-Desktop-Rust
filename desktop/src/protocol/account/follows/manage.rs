@@ -1,5 +1,8 @@
 //! Account-only follow and rule changes. Never enroll an activity agent.
-use super::{Access, Activity, AtomicBool, Error, Follow, Problem, Raw, Request, app_key, array, label, object, visible};
+use super::{
+    Access, Activity, AtomicBool, Error, Follow, Problem, Raw, Request, app_key, array, label,
+    object, visible,
+};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroizing;
@@ -11,7 +14,11 @@ pub struct Id(Zeroizing<String>);
 
 impl Id {
     pub(super) fn parse(value: &str) -> Result<Self, Problem> {
-        if !(1..=128).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        if !(1..=128).contains(&value.len())
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             return Err(Problem::Invalid);
         }
         Ok(Self(Zeroizing::new(value.to_owned())))
@@ -35,11 +42,17 @@ impl Target {
     }
 
     fn id(&self) -> Result<&str, Problem> {
-        self.relation.as_ref().map(|id| id.0.as_str()).ok_or(Problem::Changed)
+        self.relation
+            .as_ref()
+            .map(|id| id.0.as_str())
+            .ok_or(Problem::Changed)
     }
 
     fn current<'a>(&self, rows: &'a [Follow]) -> Result<&'a Follow, Problem> {
-        let row = rows.iter().find(|r| r.uid == self.uid).ok_or(Problem::Changed)?;
+        let row = rows
+            .iter()
+            .find(|r| r.uid == self.uid)
+            .ok_or(Problem::Changed)?;
         if self.relation.is_none() || self.relation != row.relation || self.name != row.name {
             return Err(Problem::Changed);
         }
@@ -74,7 +87,10 @@ impl Query {
     pub fn new(input: &str, by_id: bool, own: i32) -> Result<Self, &'static str> {
         let input = input.trim();
         if by_id {
-            let uid = input.parse::<i32>().ok().filter(|n| *n > 0 && input.bytes().all(|b| b.is_ascii_digit()))
+            let uid = input
+                .parse::<i32>()
+                .ok()
+                .filter(|n| *n > 0 && input.bytes().all(|b| b.is_ascii_digit()))
                 .ok_or("请输入有效的 UID。")?;
             if uid == own {
                 return Err("不能关注自己。");
@@ -156,7 +172,12 @@ struct Session<'a, F> {
 
 impl Access {
     pub fn manage(&self, task: Task, stop: &AtomicBool, current: impl Fn() -> bool) -> Delivery {
-        let mut session = Session { access: self, stop, current, sent: false };
+        let mut session = Session {
+            access: self,
+            stop,
+            current,
+            sent: false,
+        };
         match session.run(task) {
             Err(Problem::Expired) if session.sent => Err(Problem::UnconfirmedExpired),
             Err(_) if session.sent => Err(Problem::Unconfirmed),
@@ -184,11 +205,21 @@ impl<F: Fn() -> bool> Session<'_, F> {
                 true
             },
         );
-        if writes && matches!(response, Err(Problem::Transport(Error::Limited(_)) | Problem::Disabled)) {
+        if writes
+            && matches!(
+                response,
+                Err(Problem::Transport(Error::Limited(_)) | Problem::Disabled)
+            )
+        {
             self.sent = false;
         }
         let response = response?;
-        if writes && matches!(response.status, 400 | 401 | 403 | 404 | 405 | 409 | 410 | 429) {
+        if writes
+            && matches!(
+                response.status,
+                400 | 401 | 403 | 404 | 405 | 409 | 410 | 429
+            )
+        {
             self.sent = false;
         }
         Ok(response)
@@ -212,7 +243,11 @@ impl<F: Fn() -> bool> Session<'_, F> {
         let change = match task {
             Task::Lookup(query) => {
                 let response = self.request(Call::Search(&query))?;
-                return Ok(View::Matches(wire::search(response, &query, self.access.uid)?));
+                return Ok(View::Matches(wire::search(
+                    response,
+                    &query,
+                    self.access.uid,
+                )?));
             }
             Task::Applications(target) => {
                 if target.uid == self.access.uid {
@@ -237,7 +272,10 @@ impl<F: Fn() -> bool> Session<'_, F> {
                 let response = self.request(Call::Follow(target.uid))?;
                 let relation = wire::created(response, target)?;
                 let rows = self.follows()?;
-                let confirmed = Target { relation: Some(relation), ..target.clone() };
+                let confirmed = Target {
+                    relation: Some(relation),
+                    ..target.clone()
+                };
                 confirmed.current(&rows)?;
                 Ok(View::Updated(rows, "已关注。"))
             }
@@ -245,7 +283,10 @@ impl<F: Fn() -> bool> Session<'_, F> {
                 target.current(&self.follows()?)?;
                 wire::deleted(self.request(Call::Unfollow(target.id()?))?)?;
                 let rows = self.follows()?;
-                if rows.iter().any(|r| r.uid == target.uid || r.relation == target.relation) {
+                if rows
+                    .iter()
+                    .any(|r| r.uid == target.uid || r.relation == target.relation)
+                {
                     return Err(Problem::Changed);
                 }
                 Ok(View::Updated(rows, "已取消关注。"))
@@ -266,8 +307,18 @@ impl<F: Fn() -> bool> Session<'_, F> {
                             return Err(Problem::Changed);
                         }
                         wire::changed(self.request(Call::Toggle(&rule.id.0, enabled))?)?;
-                        let status = if enabled { "已恢复应用上线提醒。" } else { "已暂停应用上线提醒。" };
-                        (Some(Rule { id: rule.id.clone(), enabled }), status)
+                        let status = if enabled {
+                            "已恢复应用上线提醒。"
+                        } else {
+                            "已暂停应用上线提醒。"
+                        };
+                        (
+                            Some(Rule {
+                                id: rule.id.clone(),
+                                enabled,
+                            }),
+                            status,
+                        )
                     }
                     (RuleChange::Remove, Some(rule)) => {
                         wire::deleted(self.request(Call::Remove(&rule.id.0))?)?;
@@ -276,7 +327,11 @@ impl<F: Fn() -> bool> Session<'_, F> {
                     _ => return Err(Problem::Changed),
                 };
                 let catalog = self.catalog(target)?;
-                if !catalog.apps.iter().any(|a| a.key == app.key && a.rule == expected) {
+                if !catalog
+                    .apps
+                    .iter()
+                    .any(|a| a.key == app.key && a.rule == expected)
+                {
                     return Err(Problem::Changed);
                 }
                 Ok(View::Applications(catalog, Some(message)))

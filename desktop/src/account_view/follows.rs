@@ -1,10 +1,10 @@
 use super::*;
 mod management;
-use management::{Stage, SLOTS};
 use crate::protocol::{
     Error,
     account::follows::{Activity, Follow, Listing, Problem},
 };
+use management::{SLOTS, Stage};
 use std::{sync::mpsc, time::SystemTime};
 
 const PER_PAGE: usize = 5;
@@ -52,7 +52,9 @@ impl Feed {
 
     fn finish(&mut self) -> bool {
         if let Contents::Manage(Stage::Waiting(rx)) = &self.contents {
-            let Ok(result) = rx.try_recv() else { return false };
+            let Ok(result) = rx.try_recv() else {
+                return false;
+            };
             self.accept(result);
             return true;
         }
@@ -102,8 +104,9 @@ impl Desktop {
             if !feed.belongs(&who, &self.user.site) {
                 return;
             }
-            if id != RefreshFollows && (matches!(feed.contents, Contents::Manage(_))
-                || !matches!(id, PreviousFollows | NextFollows))
+            if id != RefreshFollows
+                && (matches!(feed.contents, Contents::Manage(_))
+                    || !matches!(id, PreviousFollows | NextFollows))
             {
                 let limited = Operation::Follows.seconds(who.site) > 0;
                 drop(host);
@@ -268,14 +271,26 @@ impl Desktop {
             );
         }
         for (index, user) in rows.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
-            let mut item = col().w_full().gap(dp(5.)).pt(dp(12.))
-                .border_t_1().border_color(rgb(p.line))
+            let mut item = col()
+                .w_full()
+                .gap(dp(5.))
+                .pt(dp(12.))
+                .border_t_1()
+                .border_color(rgb(p.line))
                 .child(connection::destination(&user.name, p))
-                .child(row().w_full().justify_between().flex_wrap().gap(dp(6.))
-                    .child(text(format!("UID {}", user.uid), 13., p.quiet))
-                    .when_else(user.relation.is_some(),
-                        |e| e.child(self.account_button(SLOTS[index], "管理", cx)),
-                        |e| e.child(text("缺少关注记录，请刷新。", 13., p.quiet))));
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(dp(6.))
+                        .child(text(format!("UID {}", user.uid), 13., p.quiet))
+                        .when_else(
+                            user.relation.is_some(),
+                            |e| e.child(self.account_button(SLOTS[index], "管理", cx)),
+                            |e| e.child(text("缺少关注记录，请刷新。", 13., p.quiet)),
+                        ),
+                );
             let label = match &user.activity {
                 Activity::Private => "对方未向你开放应用状态",
                 Activity::NoRules => "未设置应用上线提醒",

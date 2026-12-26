@@ -10,7 +10,9 @@ struct Success<'a> {
 
 fn data(response: &Response, expected: u16) -> Result<&Raw, Problem> {
     if response.status == 401 {
-        return Err(super::super::decode(401, &response.body).err().unwrap_or(Problem::Invalid));
+        return Err(super::super::decode(401, &response.body)
+            .err()
+            .unwrap_or(Problem::Invalid));
     }
     if response.status != expected {
         return Err(match response.status {
@@ -49,7 +51,10 @@ pub(super) fn search(response: Response, query: &Query, own: i32) -> Result<Vec<
     let mut results = Vec::new();
     for raw in array(search.users, 100)? {
         let user: User = object(raw)?;
-        if user.id <= 0 || !ids.insert(user.id) || matches!(query, Query::Uid(uid) if user.id != *uid) {
+        if user.id <= 0
+            || !ids.insert(user.id)
+            || matches!(query, Query::Uid(uid) if user.id != *uid)
+        {
             return Err(Problem::Invalid);
         }
         if user.id == own {
@@ -58,10 +63,15 @@ pub(super) fn search(response: Response, query: &Query, own: i32) -> Result<Vec<
         let relation = if user.follow_id.get() == "null" {
             None
         } else {
-            let id: &str = serde_json::from_str(user.follow_id.get()).map_err(|_| Problem::Invalid)?;
+            let id: &str =
+                serde_json::from_str(user.follow_id.get()).map_err(|_| Problem::Invalid)?;
             Some(Id::parse(id)?)
         };
-        results.push(Target { uid: user.id, name: label(user.username)?, relation });
+        results.push(Target {
+            uid: user.id,
+            name: label(user.username)?,
+            relation,
+        });
     }
     Ok(results)
 }
@@ -74,7 +84,11 @@ struct Entry<'a> {
     enabled: bool,
 }
 
-pub(super) fn catalog(target: &Target, catalog: Response, rules: Response) -> Result<Catalog, Problem> {
+pub(super) fn catalog(
+    target: &Target,
+    catalog: Response,
+    rules: Response,
+) -> Result<Catalog, Problem> {
     #[derive(Deserialize)]
     struct Apps<'a> {
         #[serde(borrow)]
@@ -99,8 +113,17 @@ pub(super) fn catalog(target: &Target, catalog: Response, rules: Response) -> Re
     let mut ids = HashSet::new();
     for raw in array(entries.rules, 20)? {
         let rule: Entry = object(raw)?;
-        if !ids.insert(rule.id) || !app_key(rule.app_key) ||
-            by_app.insert(rule.app_key, Rule { id: Id::parse(rule.id)?, enabled: rule.enabled }).is_some()
+        if !ids.insert(rule.id)
+            || !app_key(rule.app_key)
+            || by_app
+                .insert(
+                    rule.app_key,
+                    Rule {
+                        id: Id::parse(rule.id)?,
+                        enabled: rule.enabled,
+                    },
+                )
+                .is_some()
         {
             return Err(Problem::Invalid);
         }
@@ -121,7 +144,10 @@ pub(super) fn catalog(target: &Target, catalog: Response, rules: Response) -> Re
         }
     }
     apps.sort_by_key(|app| app.rule.is_none());
-    Ok(Catalog { owner: target.clone(), apps })
+    Ok(Catalog {
+        owner: target.clone(),
+        apps,
+    })
 }
 
 pub(super) fn created(response: Response, target: &Target) -> Result<Id, Problem> {
@@ -162,7 +188,10 @@ pub(super) fn added(response: Response, app: &Application) -> Result<Rule, Probl
     if !rule.enabled || rule.app_key != app.key.as_str() {
         return Err(Problem::Invalid);
     }
-    Ok(Rule { id: Id::parse(rule.id)?, enabled: true })
+    Ok(Rule {
+        id: Id::parse(rule.id)?,
+        enabled: true,
+    })
 }
 
 pub(super) fn deleted(response: Response) -> Result<(), Problem> {

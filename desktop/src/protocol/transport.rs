@@ -1,5 +1,6 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
+use super::account::follows::manage::{self, Call, Query};
 use super::{
     Attachment, Basic, Error, Identity, ImageStatus, ReportContent,
     account::{Operation, follows},
@@ -7,7 +8,6 @@ use super::{
     identity::instance,
     origin,
 };
-use super::account::follows::manage::{self, Call, Query};
 use bytes::Bytes;
 use reqwest::{
     Client, RequestBuilder, Url,
@@ -205,7 +205,11 @@ impl Request<'_> {
             Self::SignIn { .. } => Some(Operation::Login),
             Self::Me(_) => Some(Operation::Me),
             Self::Follows(_) => Some(Operation::Follows),
-            Self::Manage(_, call) => Some(if call.writes() { Operation::FollowChange } else { Operation::FollowLookup }),
+            Self::Manage(_, call) => Some(if call.writes() {
+                Operation::FollowChange
+            } else {
+                Operation::FollowLookup
+            }),
             Self::EditProfile { .. } | Self::EditAvatar { .. } => Some(Operation::Edit),
             Self::ChangePassword { .. } => Some(Operation::Password),
             Self::Refresh { .. } => Some(Operation::Refresh),
@@ -251,16 +255,29 @@ impl Request<'_> {
                             Query::Uid(uid) => search.query(&[("uid", uid)]),
                         }
                     }
-                    Call::Catalog(uid) => client.get(route("me/apps")).query(&[("targetUserId", uid)]),
+                    Call::Catalog(uid) => {
+                        client.get(route("me/apps")).query(&[("targetUserId", uid)])
+                    }
                     Call::Rules(id) => client.get(route("rules")).query(&[("followId", id)]),
-                    Call::Follow(uid) => client.post(route("follows"))
+                    Call::Follow(uid) => client
+                        .post(route("follows"))
                         .header(CONTENT_TYPE, "application/json")
-                        .body(Bytes::from_owner(Zeroizing::new(format!(r#"{{"targetUserId":{uid}}}"#).into_bytes()))),
+                        .body(Bytes::from_owner(Zeroizing::new(
+                            format!(r#"{{"targetUserId":{uid}}}"#).into_bytes(),
+                        ))),
                     Call::Unfollow(id) => client.delete(route(&format!("follows/{id}"))),
-                    Call::Add(id, key) => post(client.post(route("rules")), [("followId", *id), ("appKey", *key)])?,
-                    Call::Toggle(id, enable) => client.patch(route(&format!("rules/{id}")))
+                    Call::Add(id, key) => post(
+                        client.post(route("rules")),
+                        [("followId", *id), ("appKey", *key)],
+                    )?,
+                    Call::Toggle(id, enable) => client
+                        .patch(route(&format!("rules/{id}")))
                         .header(CONTENT_TYPE, "application/json")
-                        .body(if *enable { r#"{"enabled":true}"# } else { r#"{"enabled":false}"# }),
+                        .body(if *enable {
+                            r#"{"enabled":true}"#
+                        } else {
+                            r#"{"enabled":false}"#
+                        }),
                     Call::Remove(id) => client.delete(route(&format!("rules/{id}"))),
                 };
                 request.bearer_auth(access)
@@ -601,7 +618,10 @@ async fn read(
     if response.url() != url || (300..400).contains(&status) {
         return Err(Error::Unconfirmed);
     }
-    let management = matches!(kind, ResponseKind::Account(Operation::FollowLookup | Operation::FollowChange));
+    let management = matches!(
+        kind,
+        ResponseKind::Account(Operation::FollowLookup | Operation::FollowChange)
+    );
     if management && matches!(status, 200 | 201 | 400 | 401 | 403 | 404 | 405 | 409 | 410) {
         let limit = match (status, &kind) {
             (200, ResponseKind::Account(Operation::FollowLookup)) => follows::MAX_BYTES,
@@ -660,7 +680,8 @@ async fn read(
         if status != 429 {
             let reason = Error::Unavailable(wait.unwrap_or(0));
             *observed = Some(reason);
-            if (listing || management) && status == 503
+            if (listing || management)
+                && status == 503
                 && let Ok(body) = read_body(response, 4096, Error::Unconfirmed).await
                 && let Err(follows::Problem::Disabled) = follows::decode(status, &body)
             {

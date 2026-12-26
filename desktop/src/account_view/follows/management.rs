@@ -7,7 +7,11 @@ use gpui_kit::component::input::InputEvent;
 mod render;
 
 pub(super) const SLOTS: [Intent; PER_PAGE] = [
-    SelectPerson1, SelectPerson2, SelectPerson3, SelectPerson4, SelectPerson5,
+    SelectPerson1,
+    SelectPerson2,
+    SelectPerson3,
+    SelectPerson4,
+    SelectPerson5,
 ];
 
 const CONFIRM_DELAY: Duration = Duration::from_millis(600);
@@ -65,7 +69,10 @@ impl Stage {
 
 impl Panel {
     pub(crate) fn confirming_follow(&self) -> bool {
-        matches!(self.follows.as_ref().map(|f| &f.contents), Some(Contents::Manage(Stage::Confirm(..))))
+        matches!(
+            self.follows.as_ref().map(|f| &f.contents),
+            Some(Contents::Manage(Stage::Confirm(..)))
+        )
     }
 
     pub(crate) fn follow_ready(&self) -> bool {
@@ -76,8 +83,17 @@ impl Panel {
 
 impl Feed {
     pub(super) fn expires(&self) -> bool {
-        matches!(self.contents, Contents::Loaded(_) | Contents::Manage(
-            Stage::Results(_) | Stage::Apps(_) | Stage::Person(_) | Stage::Rule(..) | Stage::Confirm(..)))
+        matches!(
+            self.contents,
+            Contents::Loaded(_)
+                | Contents::Manage(
+                    Stage::Results(_)
+                        | Stage::Apps(_)
+                        | Stage::Person(_)
+                        | Stage::Rule(..)
+                        | Stage::Confirm(..)
+                )
+        )
     }
 
     fn stage(&mut self, stage: Stage) {
@@ -107,12 +123,21 @@ impl Feed {
     }
 
     fn find(&mut self, by_id: bool, w: &mut Window, cx: &mut Context<Desktop>) {
-        let hint = if by_id { "请输入 UID" } else { "请输入用户名" };
+        let hint = if by_id {
+            "请输入 UID"
+        } else {
+            "请输入用户名"
+        };
         let input = connection::field(hint, false, String::new(), w, cx);
         cx.subscribe_in(&input, w, |s, field, event: &InputEvent, w, cx| {
-            let Some(Contents::Manage(Stage::Find { field: active, error, .. })) =
-                s.user.follows.as_mut().map(|feed| &mut feed.contents)
-            else { return };
+            let Some(Contents::Manage(Stage::Find {
+                field: active,
+                error,
+                ..
+            })) = s.user.follows.as_mut().map(|feed| &mut feed.contents)
+            else {
+                return;
+            };
             if active != field || s.user.waiting {
                 return;
             }
@@ -124,9 +149,14 @@ impl Feed {
                 InputEvent::PressEnter { .. } => s.account_action(SubmitUserSearch, w, cx),
                 _ => {}
             }
-        }).detach();
+        })
+        .detach();
         input.update(cx, |input, cx| input.focus(w, cx));
-        self.stage(Stage::Find { field: input, by_id, error: None });
+        self.stage(Stage::Find {
+            field: input,
+            by_id,
+            error: None,
+        });
     }
 
     fn select(&self, slot: usize) -> Option<Stage> {
@@ -147,10 +177,18 @@ impl Feed {
         let last = count.saturating_sub(1) / PER_PAGE;
         if direction == PreviousFollows && self.page > 0 {
             self.page -= 1;
-            Some(if self.page == 0 { NextFollows } else { PreviousFollows })
+            Some(if self.page == 0 {
+                NextFollows
+            } else {
+                PreviousFollows
+            })
         } else if direction == NextFollows && self.page < last {
             self.page += 1;
-            Some(if self.page == last { PreviousFollows } else { NextFollows })
+            Some(if self.page == last {
+                PreviousFollows
+            } else {
+                NextFollows
+            })
         } else {
             None
         }
@@ -165,18 +203,25 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(feed) = &mut self.user.follows else { return };
+        let Some(feed) = &mut self.user.follows else {
+            return;
+        };
         if feed.expires() && !feed.fresh() {
             self.expire_follows(w, cx);
             return;
         }
-        if id == FindUser || matches!(id, FindByUid | FindByName) && matches!(feed.contents, Contents::Manage(Stage::Find { .. })) {
+        if id == FindUser
+            || matches!(id, FindByUid | FindByName)
+                && matches!(feed.contents, Contents::Manage(Stage::Find { .. }))
+        {
             feed.find(id == FindByUid, w, cx);
             cx.notify();
             return;
         }
         if let Some(slot) = SLOTS.iter().position(|action| *action == id) {
-            let Some(stage) = feed.select(slot) else { return };
+            let Some(stage) = feed.select(slot) else {
+                return;
+            };
             let focus = match stage {
                 Stage::Confirm(..) => CancelFollowChange,
                 Stage::Person(_) => ShowFollowApps,
@@ -193,20 +238,29 @@ impl Desktop {
             cx.notify();
             return;
         }
-        let Contents::Manage(stage) = &mut feed.contents else { return };
+        let Contents::Manage(stage) = &mut feed.contents else {
+            return;
+        };
         let request = match (stage, id) {
-            (Stage::Find { field, by_id, error }, SubmitUserSearch) if !limited => {
-                match Query::new(&field.read(cx).value(), *by_id, feed.uid) {
-                    Ok(query) => Request::Lookup(query),
-                    Err(reason) => {
-                        *error = Some(reason);
-                        field.update(cx, |input, cx| input.focus(w, cx));
-                        cx.notify();
-                        return;
-                    }
+            (
+                Stage::Find {
+                    field,
+                    by_id,
+                    error,
+                },
+                SubmitUserSearch,
+            ) if !limited => match Query::new(&field.read(cx).value(), *by_id, feed.uid) {
+                Ok(query) => Request::Lookup(query),
+                Err(reason) => {
+                    *error = Some(reason);
+                    field.update(cx, |input, cx| input.focus(w, cx));
+                    cx.notify();
+                    return;
                 }
+            },
+            (Stage::Person(target), ShowFollowApps) if !limited => {
+                Request::Applications(target.clone())
             }
-            (Stage::Person(target), ShowFollowApps) if !limited => Request::Applications(target.clone()),
             (Stage::Person(target), StopFollowing) => {
                 let change = Change::Unfollow(target.clone());
                 feed.stage(Stage::Confirm(change, Instant::now()));
@@ -240,7 +294,9 @@ impl Desktop {
                 cx.notify();
                 return;
             }
-            (Stage::Confirm(change, at), SaveFollowChange) if !limited && at.elapsed() >= CONFIRM_DELAY => {
+            (Stage::Confirm(change, at), SaveFollowChange)
+                if !limited && at.elapsed() >= CONFIRM_DELAY =>
+            {
                 Request::Confirm(change.clone())
             }
             _ => return,

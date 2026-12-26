@@ -315,7 +315,11 @@ impl Member {
                     valid() && self.material.current(permit) && valid() && access.expires() > now()
                 });
                 if valid() && !self.material.current(permit) {
-                    let why = if changes { "本机登录已变化，未确认更改。请重新检查账号和关注动态。" } else { RECHECK };
+                    let why = if changes {
+                        "本机登录已变化，未确认更改。请重新检查账号和关注动态。"
+                    } else {
+                        RECHECK
+                    };
                     return State::Unopened.finish(Problem(why));
                 }
                 if !valid() {
@@ -325,7 +329,9 @@ impl Member {
                         delivery: Delivery::Existing,
                     };
                 }
-                if access.expires() <= now() || matches!(result, Err(Issue::Expired | Issue::UnconfirmedExpired)) {
+                if access.expires() <= now()
+                    || matches!(result, Err(Issue::Expired | Issue::UnconfirmedExpired))
+                {
                     self.access = None;
                     let why = if changes && !matches!(result, Err(Issue::Expired)) {
                         "登录已过期，更改结果未确认。请继续登录后查看关注动态。"

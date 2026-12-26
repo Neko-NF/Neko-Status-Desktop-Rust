@@ -1,6 +1,7 @@
 //! User-initiated account operations are independent of pairing and reporting.
 //! The resident owns one identity. A worker borrows it by move, so a refresh
 //! credential can never be offered to two concurrent operations.
+use crate::protocol::account::follows::manage;
 use crate::{
     desktop_guard::{self as guard, Foreground},
     protocol::account::{Access, Edit, Operation, Profile, Renewal, follows::Listing},
@@ -15,7 +16,6 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use zeroize::Zeroizing;
-use crate::protocol::account::follows::manage;
 
 mod session;
 
@@ -198,7 +198,14 @@ impl Pending {
         // move. Give that reply a short chance to preserve a temporary login.
         matches!(
             self.job,
-            Job::Remote(Operation::Me | Operation::Edit | Operation::Password | Operation::Follows | Operation::FollowLookup | Operation::FollowChange)
+            Job::Remote(
+                Operation::Me
+                    | Operation::Edit
+                    | Operation::Password
+                    | Operation::Follows
+                    | Operation::FollowLookup
+                    | Operation::FollowChange
+            )
         ) && self.stopping.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(500)
     }
 }
