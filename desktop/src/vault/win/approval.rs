@@ -1,4 +1,4 @@
-//! Per-user commit point for a startup choice. The only value is a digest
+//! Per-user commit point for a device or startup choice. The only value is a digest
 //! of one randomised WinCred record and its issue time. No secret, settings,
 //! device name or address is written to the registry or to a rollback file.
 use super::{Blob, Slot};
@@ -16,24 +16,44 @@ use windows_sys::{
     w,
 };
 
-const VALUE: PCWSTR = w!("StartupApproval-v1");
 const SIZE: usize = 32;
 
-pub(crate) struct Approval(Vec<u16>);
+#[derive(Clone)]
+struct Location {
+    leaf: Vec<u16>,
+    pairing: bool,
+}
+
+pub(crate) struct Approval(Location);
 
 impl Approval {
     pub(crate) fn current_user() -> Self {
-        Self("NekoStatusDesktopRust".encode_utf16().chain([0]).collect())
+        Self::new("NekoStatusDesktopRust")
     }
 
     #[cfg(test)]
     pub(crate) fn isolated(id: uuid::Uuid) -> Self {
-        Self(
-            format!("NekoStatusDesktopRust.Test-{id}")
-                .encode_utf16()
-                .chain([0])
-                .collect(),
-        )
+        Self::new(&format!("NekoStatusDesktopRust.Test-{id}"))
+    }
+
+    fn new(leaf: &str) -> Self {
+        Self(Location {
+            leaf: leaf.encode_utf16().chain([0]).collect(),
+            pairing: false,
+        })
+    }
+
+    pub(crate) fn for_device(mut self) -> Self {
+        self.0.pairing = true;
+        self
+    }
+
+    fn value(&self) -> PCWSTR {
+        if self.0.pairing {
+            w!("PairingApproval-v1")
+        } else {
+            w!("StartupApproval-v1")
+        }
     }
 }
 
@@ -49,7 +69,7 @@ impl Drop for Key {
 impl Approval {
     fn open(&self, edit: bool, create: bool) -> Result<Option<Key>, ()> {
         let mut owner: Option<Key> = None;
-        for name in [w!("Software"), self.0.as_ptr()] {
+        for name in [w!("Software"), self.0.leaf.as_ptr()] {
             let leaf = owner.is_some();
             let parent = owner.as_ref().map_or(HKEY_CURRENT_USER, |k| k.0);
             let mut key = null_mut();
@@ -138,7 +158,7 @@ impl Slot for Approval {
         let code = unsafe {
             RegQueryValueExW(
                 key.0,
-                VALUE,
+                self.value(),
                 null(),
                 &mut kind,
                 bytes.as_mut_ptr(),
@@ -160,8 +180,16 @@ impl Slot for Approval {
         }
         let key = self.open(true, true)?.ok_or(())?;
         // SAFETY: one complete fixed-size value in one registry operation.
-        let code =
-            unsafe { RegSetValueExW(key.0, VALUE, 0, REG_BINARY, bytes.as_ptr(), SIZE as u32) };
+        let code = unsafe {
+            RegSetValueExW(
+                key.0,
+                self.value(),
+                0,
+                REG_BINARY,
+                bytes.as_ptr(),
+                SIZE as u32,
+            )
+        };
         (code == ERROR_SUCCESS).then_some(()).ok_or(())
     }
 
@@ -170,7 +198,7 @@ impl Slot for Approval {
             return Ok(());
         };
         // SAFETY: remove only this product's fixed approval value.
-        let code = unsafe { RegDeleteValueW(key.0, VALUE) };
+        let code = unsafe { RegDeleteValueW(key.0, self.value()) };
         match code {
             ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
             _ => Err(()),

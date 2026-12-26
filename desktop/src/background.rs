@@ -32,7 +32,8 @@ impl Desktop {
         let pending = self.host.borrow().removal_unconfirmed()
             || self.host.borrow().startup_close_unconfirmed
             || self.host.borrow().narrowing_startup()
-            || self.host.borrow().scope_unconfirmed();
+            || self.host.borrow().scope_unconfirmed()
+            || (self.host.borrow().saving() && self.host.borrow().state() == device::State::Local);
         match self.prefs.close {
             CloseAction::Tray if self.tray => true,
             action if action == CloseAction::Ask || pending => {
@@ -128,6 +129,10 @@ impl Desktop {
                     || self.host.borrow().scope_unconfirmed()
                 {
                     "尚未确认下次启动的上报范围。现在退出可能保留原来的分享选择。"
+                } else if self.host.borrow().saving()
+                    && self.host.borrow().state() == device::State::Local
+                {
+                    "配对尚未确认。现在退出可能留下设备密钥。请等清理完成后再退出。"
                 } else if active && self.fixed.is_some() {
                     "最小化后继续模拟，不会向服务器发送数据。"
                 } else if active {

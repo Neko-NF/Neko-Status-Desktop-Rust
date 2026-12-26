@@ -156,6 +156,7 @@ impl Desktop {
         self.account_choosing_site()
             || (self.page == Page::Privacy
                 && self.host.borrow().state() == State::Local
+                && !self.host.borrow().saving()
                 && !self.storage_unavailable())
     }
 
