@@ -388,8 +388,10 @@ impl Device {
             ..
         } = consent;
         let confirmed = match &consent.startup {
-            Some((ticket, _)) => self.state == (State::Paired { remembered: true })
-                && checked.is_some_and(|v| v.consume_startup(self, epoch, ticket)),
+            Some((ticket, _)) => {
+                self.state == (State::Paired { remembered: true })
+                    && checked.is_some_and(|v| v.consume_startup(self, epoch, ticket))
+            }
             None => self.valid_check(checked, epoch),
         };
         if !confirmed
@@ -585,8 +587,8 @@ impl Device {
 #[cfg(test)]
 impl Device {
     fn checked_now(&mut self) -> Result<preflight::Verified, Failure> {
-        let pending = preflight::Preflight::begin(self, guard::generation())
-            .map_err(|_| Failure::Changed)?;
+        let pending =
+            preflight::Preflight::begin(self, guard::generation()).map_err(|_| Failure::Changed)?;
         loop {
             if let Some(result) = pending.poll(self) {
                 return result.map_err(|_| Failure::Changed);

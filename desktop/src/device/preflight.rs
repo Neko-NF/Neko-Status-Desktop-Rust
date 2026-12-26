@@ -26,7 +26,10 @@ impl Snapshot {
             || self.state != device.state
             || self.identity != device.identity.as_ref().map(|id| id.id)
             || device.sharing.active()
-            || !device.vault.as_ref().is_some_and(|v| self.vault.ptr_eq(&Arc::downgrade(v)))
+            || !device
+                .vault
+                .as_ref()
+                .is_some_and(|v| self.vault.ptr_eq(&Arc::downgrade(v)))
         {
             return Err(INTERRUPTED);
         }
@@ -138,10 +141,13 @@ mod tests {
             minutes: 15,
             device_id: 5,
         });
-        let mut host = Device::new(Some(vault), Load::Remembered {
-            origin: site.to_owned(),
-            key: key.to_owned(),
-        });
+        let mut host = Device::new(
+            Some(vault),
+            Load::Remembered {
+                origin: site.to_owned(),
+                key: key.to_owned(),
+            },
+        );
         let epoch = guard::generation();
         let check = |host: &mut Device| {
             let pending = Preflight::begin_with_ticket(host, epoch, Some(&ticket)).unwrap();
@@ -152,10 +158,27 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        assert!(!host.checked_now().unwrap().consume_startup(&host, epoch, &ticket));
+        assert!(
+            !host
+                .checked_now()
+                .unwrap()
+                .consume_startup(&host, epoch, &ticket)
+        );
         assert!(!check(&mut host).unwrap().consume(&host, epoch));
-        assert!(check(&mut host).unwrap().consume_startup(&host, epoch, &ticket));
-        drop(host.vault.as_ref().unwrap().lock().unwrap().invalidate_startup().unwrap());
+        assert!(
+            check(&mut host)
+                .unwrap()
+                .consume_startup(&host, epoch, &ticket)
+        );
+        drop(
+            host.vault
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .invalidate_startup()
+                .unwrap(),
+        );
         assert!(check(&mut host).is_err());
         assert!(host.identity.is_some() && !host.snapshot().active);
     }

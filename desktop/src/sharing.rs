@@ -263,9 +263,7 @@ impl Sharing {
             let Some(plan) = ticket.plan(profile) else {
                 return false;
             };
-            if plan.minutes != minutes
-                || plan.scope != scope
-                || lock(&self.state).cooldown(origin)
+            if plan.minutes != minutes || plan.scope != scope || lock(&self.state).cooldown(origin)
             {
                 return false;
             }

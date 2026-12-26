@@ -31,9 +31,9 @@ impl Device {
             .name("device-removal".into())
             .spawn(move || {
                 // Do not queue a stale deletion behind a later pairing.
-                let removed = vault.try_lock().is_ok_and(|mut v| {
-                    timely(started, wall) && v.forget().is_ok()
-                });
+                let removed = vault
+                    .try_lock()
+                    .is_ok_and(|mut v| timely(started, wall) && v.forget().is_ok());
                 let _ = send.send(removed);
             })
             .ok()?;
