@@ -18,7 +18,7 @@ pub(super) struct Editor {
     initial: Vec<String>,
     page: usize,
     save_delay: Option<Instant>,
-    handles: [FocusHandle; PAGE],
+    handles: [FocusHandle; picker::SLOTS],
     input: Entity<InputState>,
     warning: Option<&'static str>,
 }
@@ -213,7 +213,8 @@ impl Desktop {
         }
         let epoch = guard::generation();
         if self.connect.busy() && self.connect.epoch != epoch {
-            self.connect = Default::default();
+            self.connect.fail("系统会话已改变，请重新操作。");
+            self.keys[Privacy as usize].focus(w, cx);
             cx.notify();
             return;
         }
@@ -262,7 +263,7 @@ impl Desktop {
         }
         if matches!(
             id,
-            PickApps | PickProgram | CancelPicker | AddSelected | PrevApps | NextApps
+            PickApps | PickPresets | PickProgram | CancelPicker | AddSelected | PrevApps | NextApps
         ) {
             self.pick_action(id, w, cx);
             return;
@@ -414,6 +415,7 @@ impl Desktop {
                     .gap(dp(6.))
                     .child(button(AddRule, "添加"))
                     .when(editor.names.iter().any(|n|n.to_lowercase()==editor.input.read(cx).value().to_lowercase()), |e|e.child(button(DropRule, "移除")))
+                    .child(button(PickPresets, "快捷添加"))
                     .when(program::supported(self.host.borrow().preview()), |e| {
                         e.child(button(PickProgram, "选择程序"))
                     })

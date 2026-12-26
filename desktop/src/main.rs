@@ -132,6 +132,7 @@ enum Intent {
     Reset,
     EditRules,
     PickApps,
+    PickPresets,
     PickProgram,
     CancelPicker,
     AddSelected,
@@ -908,8 +909,9 @@ impl Desktop {
                     Details
                 };
             }
-            EditRules | PickApps | PickProgram | CancelPicker | AddSelected | PrevApps
-            | NextApps | PrevRules | NextRules | AddRule | DropRule | SaveRules | CloseRules => {
+            EditRules | PickApps | PickPresets | PickProgram | CancelPicker | AddSelected
+            | PrevApps | NextApps | PrevRules | NextRules | AddRule | DropRule | SaveRules
+            | CloseRules => {
                 return self.rule_action(id, w, cx);
             }
             ReviewShare | ReviewStartup | AllowBase | AllowApp | AllowTitle | AllowScreen
@@ -1303,6 +1305,9 @@ impl Desktop {
                 if matches!(
                     id,
                     OpenPicture
+                        | PickPresets
+                        | AddSelected
+                        | CancelPicker
                         | QuickStart
                         | SkipSetup
                         | SetupServer

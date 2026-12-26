@@ -367,6 +367,13 @@ impl Desktop {
                         }
                         if s.connect.poll() {
                             let focus = match s.connect.stage {
+                                Step::Closed
+                                    if !s.connect.editing()
+                                        && s.page == Page::Privacy
+                                        && !s.ask_close =>
+                                {
+                                    Some(Privacy)
+                                }
                                 Step::Registered(_) => {
                                     s.host.borrow_mut().registration_pending = false;
                                     Some(LoginExisting)

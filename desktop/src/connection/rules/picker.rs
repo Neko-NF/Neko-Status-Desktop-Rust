@@ -10,6 +10,26 @@ use zeroize::Zeroize;
 
 const UNAVAILABLE: &str = "无法读取窗口列表。请重试，或手动填写程序名。";
 
+const QUICK_APPS: [(&str, &str); 7] = [
+    ("微信", "WeChat.exe"),
+    ("微信", "Weixin.exe"),
+    ("QQ", "QQ.exe"),
+    ("钉钉", "DingTalk.exe"),
+    ("Telegram", "Telegram.exe"),
+    ("Edge", "msedge.exe"),
+    ("Chrome", "chrome.exe"),
+];
+pub(super) const SLOTS: usize = if QUICK_APPS.len() > PAGE {
+    QUICK_APPS.len()
+} else {
+    PAGE
+};
+
+enum Source {
+    WindowList { limited: bool },
+    Presets { listed: [bool; QUICK_APPS.len()] },
+}
+
 pub(super) struct Pending {
     stop: Arc<AtomicBool>,
     receiver: mpsc::Receiver<Result<RunningApps, PickerError>>,
@@ -27,7 +47,7 @@ pub(super) struct Selection {
     apps: Vec<String>,
     chosen: Vec<bool>,
     page: usize,
-    limited: bool,
+    source: Source,
     capacity: usize,
 }
 
@@ -50,9 +70,47 @@ impl Selection {
         Self {
             chosen: vec![false; list.names.len()],
             apps: list.names,
-            limited: list.limited,
+            source: Source::WindowList {
+                limited: list.limited,
+            },
             capacity: 64usize.saturating_sub(draft.len()),
             page: 0,
+        }
+    }
+
+    fn presets(draft: &[String]) -> Self {
+        let keys: std::collections::HashSet<_> = draft
+            .iter()
+            .map(|name| privacy::exclusion_key(name))
+            .collect();
+        Self {
+            apps: QUICK_APPS.map(|(_, exe)| exe.to_owned()).into(),
+            chosen: vec![false; QUICK_APPS.len()],
+            source: Source::Presets {
+                listed: QUICK_APPS.map(|(_, exe)| keys.contains(&privacy::exclusion_key(exe))),
+            },
+            capacity: 64usize.saturating_sub(draft.len()),
+            page: 0,
+        }
+    }
+
+    fn is_quick(&self) -> bool {
+        matches!(self.source, Source::Presets { .. })
+    }
+
+    fn listed(&self, i: usize) -> bool {
+        matches!(&self.source, Source::Presets { listed } if listed.get(i) == Some(&true))
+    }
+
+    fn first_available(&self) -> Option<usize> {
+        (0..self.apps.len()).find(|&i| !self.listed(i))
+    }
+
+    fn page_size(&self) -> usize {
+        if self.is_quick() {
+            QUICK_APPS.len()
+        } else {
+            PAGE
         }
     }
 
@@ -62,6 +120,7 @@ impl Selection {
 
     fn toggle(&mut self, i: usize) {
         if let Some(&selected) = self.chosen.get(i)
+            && !self.listed(i)
             && (selected || self.count() < self.capacity)
         {
             self.chosen[i] = !selected;
@@ -165,14 +224,23 @@ impl Desktop {
         };
         let program_open = matches!(editor.picker, Some(Picker::Program(_)));
         let targeting = matches!(editor.picker, Some(Picker::Target(_)));
+        let quick = matches!(&editor.picker, Some(Picker::Ready(data)) if data.is_quick());
         if ((program_open || targeting) && id != CancelPicker)
-            || (id == PickProgram && editor.picker.is_some())
+            || (matches!(id, PickProgram | PickPresets) && editor.picker.is_some())
+            || (quick && id == PickApps)
         {
             return;
         }
+        let source = if program_open {
+            PickProgram
+        } else if quick {
+            PickPresets
+        } else {
+            PickApps
+        };
         let mut focus = CancelPicker;
         match id {
-            PickApps | PickProgram => {
+            PickApps | PickPresets | PickProgram => {
                 if editor.names.len() >= 64 {
                     editor.warning = Some("名单已满。请先移除不再需要的程序。");
                     cx.notify();
@@ -180,6 +248,17 @@ impl Desktop {
                 }
                 editor.warning = None;
                 let preview = self.host.borrow().preview();
+                if id == PickPresets {
+                    let data = Selection::presets(&editor.names);
+                    if let Some(i) = data.first_available() {
+                        editor.handles[i].focus(w, cx);
+                    } else {
+                        self.keys[CancelPicker as usize].focus(w, cx);
+                    }
+                    editor.picker = Some(Picker::Ready(data));
+                    cx.notify();
+                    return;
+                }
                 if id == PickProgram {
                     if !program::supported(preview) {
                         return;
@@ -199,7 +278,7 @@ impl Desktop {
             }
             CancelPicker => {
                 editor.picker = None;
-                focus = if program_open { PickProgram } else { PickApps };
+                focus = source;
             }
             AddSelected | PrevApps | NextApps => {
                 let Some(Picker::Ready(data)) = &mut editor.picker else {
@@ -207,13 +286,15 @@ impl Desktop {
                 };
                 match id {
                     PrevApps if data.page > 0 => data.page -= 1,
-                    NextApps if (data.page + 1) * PAGE < data.apps.len() => data.page += 1,
+                    NextApps if (data.page + 1) * data.page_size() < data.apps.len() => {
+                        data.page += 1
+                    }
                     AddSelected if data.count() > 0 => {
                         editor.warning = data.add_to(&mut editor.names).err();
                         editor.retain_originals();
                         editor.page = editor.last_page();
                         editor.picker = None;
-                        focus = PickApps;
+                        focus = source;
                     }
                     _ => return,
                 }
@@ -241,7 +322,7 @@ impl Desktop {
         }
         if let Some(Picker::Ready(data)) =
             self.connect.editor.as_mut().and_then(|e| e.picker.as_mut())
-            && i / PAGE == data.page
+            && i / data.page_size() == data.page
         {
             data.toggle(i);
             cx.notify();
@@ -263,6 +344,7 @@ impl Desktop {
         };
         let cancel = button(CancelPicker, "返回名单");
         let title = match picker {
+            Picker::Ready(data) if data.is_quick() => "快捷添加",
             Picker::Program(_) => "选择程序",
             Picker::Target(_) => "点选屏幕窗口",
             _ => "选择要保护的窗口",
@@ -300,7 +382,9 @@ impl Desktop {
             }
             Picker::Ready(data) => data,
         };
-        let note = if self.host.borrow().preview() {
+        let note = if data.is_quick() {
+            "不确定微信版本时，可以同时勾选两项。"
+        } else if self.host.borrow().preview() {
             "以下为示例应用。"
         } else {
             "只列出当前桌面的程序名。同名程序会一起排除。"
@@ -321,13 +405,19 @@ impl Desktop {
                 );
         }
         let count = data.count();
-        let pages = data.apps.len().div_ceil(PAGE);
-        let range = data.page * PAGE..((data.page + 1) * PAGE).min(data.apps.len());
+        let page_size = data.page_size();
+        let pages = data.apps.len().div_ceil(page_size);
+        let range = data.page * page_size..((data.page + 1) * page_size).min(data.apps.len());
         for i in range {
             let name = &data.apps[i];
-            let selected = data.chosen[i];
-            let disabled = !selected && count == data.capacity;
-            let handle = &handles[i % PAGE];
+            let listed = data.listed(i);
+            let selected = listed || data.chosen[i];
+            let disabled = listed || (!selected && count == data.capacity);
+            let handle = &handles[i % page_size];
+            let quick_label = data
+                .is_quick()
+                .then(|| format!("{} · {name}", QUICK_APPS[i].0));
+            let label = quick_label.as_deref().unwrap_or(name);
             let check = div()
                 .size(dp(18.))
                 .rounded(dp(4.))
@@ -346,9 +436,13 @@ impl Desktop {
                     .rounded(dp(8.))
                     .bg(rgb(if selected { p.selected } else { p.base }))
                     .id(("available-app", i))
-                    .role(Role::Button)
-                    .aria_label(format!("选择 {name}"))
-                    .aria_selected(selected)
+                    .role(Role::CheckBox)
+                    .aria_label(if listed {
+                        format!("已在名单中 {label}")
+                    } else {
+                        format!("选择 {label}")
+                    })
+                    .aria_toggled(selected.into())
                     .when(!disabled, |e| {
                         e.track_focus(handle)
                             .cursor_pointer()
@@ -362,7 +456,8 @@ impl Desktop {
                             .on_click(cx.listener(move |s, _, w, cx| s.toggle_choice(i, w, cx)))
                     })
                     .child(check)
-                    .child(col().flex_1().child(destination(name, p)))
+                    .child(col().flex_1().child(destination(label, p)))
+                    .when(listed, |e| e.child(text("已在名单", 13., p.quiet)))
                     .a11y_disabled(disabled),
             );
         }
@@ -379,11 +474,14 @@ impl Desktop {
             );
         }
         panel
-            .when(data.limited, |e| {
-                e.child(text("仅列出部分应用，其余可手动填写。", 13., p.quiet))
-            })
+            .when(
+                matches!(data.source, Source::WindowList { limited: true }),
+                |e| e.child(text("仅列出部分应用，其余可手动填写。", 13., p.quiet)),
+            )
             .child(text(
-                if count == data.capacity {
+                if data.first_available().is_none() {
+                    "以上程序都已在名单中。".into()
+                } else if count == data.capacity {
                     format!("已选 {count} 个，名单已满。")
                 } else {
                     format!("已选 {count} 个，还可添加 {} 个", data.capacity - count)
@@ -407,7 +505,82 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{RunningApps, Selection};
+    use super::{QUICK_APPS, RunningApps, Selection};
+    #[test]
+    fn presets_list_both_wechat_names_but_add_only_the_requested_entries() {
+        let mut draft = vec!["WeCHat.EXE".to_owned(), "MyQQ.exe".to_owned()];
+        let mut list = Selection::presets(&draft);
+        assert!(list.is_quick());
+        assert_eq!(list.page_size(), QUICK_APPS.len());
+        assert_eq!(list.first_available(), Some(1));
+        assert_eq!(list.count(), 0);
+        assert!(list.add_to(&mut draft).is_err());
+        assert!(list.listed(0));
+        assert!(!list.listed(1));
+        assert!(!list.listed(2));
+        for i in [0, 1, 2, 4, 5, 4] {
+            list.toggle(i);
+        }
+        assert_eq!(list.count(), 3);
+        assert_eq!(draft, ["WeCHat.EXE", "MyQQ.exe"]);
+        list.add_to(&mut draft).unwrap();
+        assert_eq!(
+            draft,
+            [
+                "WeCHat.EXE",
+                "MyQQ.exe",
+                "Weixin.exe",
+                "QQ.exe",
+                "msedge.exe"
+            ]
+        );
+    }
+
+    #[test]
+    fn presets_stop_at_the_same_limit_as_window_selection() {
+        let mut draft: Vec<_> = (0..63).map(|i| format!("{i}.exe")).collect();
+        let mut list = Selection::presets(&draft);
+        list.toggle(6);
+        list.toggle(5);
+        list.toggle(6);
+        list.toggle(3);
+        list.add_to(&mut draft).unwrap();
+        assert_eq!(draft.len(), 64);
+        assert_eq!(&draft[63], "DingTalk.exe");
+        let mut full = Selection::presets(&draft);
+        full.toggle(2);
+        assert_eq!(full.count(), 0);
+    }
+
+    #[test]
+    fn every_preset_is_an_independent_valid_rule() {
+        let mut draft = vec![];
+        let mut list = Selection::presets(&draft);
+        for i in 0..QUICK_APPS.len() {
+            list.toggle(i);
+        }
+        list.add_to(&mut draft).unwrap();
+        assert_eq!(
+            draft,
+            [
+                "WeChat.exe",
+                "Weixin.exe",
+                "QQ.exe",
+                "DingTalk.exe",
+                "Telegram.exe",
+                "msedge.exe",
+                "chrome.exe"
+            ]
+        );
+        let mut listed = Selection::presets(&draft);
+        for i in 0..QUICK_APPS.len() {
+            assert!(listed.listed(i));
+            listed.toggle(i);
+        }
+        assert_eq!(listed.count(), 0);
+        assert_eq!(listed.first_available(), None);
+    }
+
     fn available(names: &[&str], draft: &[String]) -> Selection {
         Selection::new(
             RunningApps {
