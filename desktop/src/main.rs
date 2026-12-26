@@ -1367,10 +1367,13 @@ impl Desktop {
                                 WithdrawScreen => privacy::Withdrawal::Screen,
                                 _ => return,
                             },
+                            s.automatic.ticket(),
                         );
                         s.after_withdrawal(narrowed, cx);
                     }
-                    let next = if s.host.borrow().snapshot().active {
+                    // A failed withdrawal can remove Pause before the
+                    // next paint. Keep shortcuts on a stable focus target.
+                    let next = if id == RetryNow && s.host.borrow().snapshot().active {
                         Pause
                     } else {
                         Privacy

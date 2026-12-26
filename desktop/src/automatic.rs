@@ -21,6 +21,7 @@ enum Stored {
     Off,
     Removing,
     Closing,
+    Narrowing,
     Reading(Status),
     On(Ticket, Plan),
     Unknown(&'static str),
@@ -77,10 +78,17 @@ impl Panel {
             Phase::Saving(_) => 4,
         }
     }
+    pub(super) fn ticket(&self) -> Option<Ticket> {
+        match &self.stored {
+            Stored::On(ticket, _) => Some(ticket.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn reading_status(&self) -> bool {
         matches!(
             self.stored,
-            Stored::Reading(_) | Stored::Removing | Stored::Closing
+            Stored::Reading(_) | Stored::Removing | Stored::Closing | Stored::Narrowing
         )
     }
     pub fn configured(&self) -> bool {
@@ -110,6 +118,12 @@ impl Desktop {
         }
         if host.closing_startup() {
             return Stored::Closing;
+        }
+        if host.narrowing_startup() {
+            return Stored::Narrowing;
+        }
+        if host.scope_unconfirmed() && host.credentials_busy() {
+            return Stored::Unknown("未能确认下次启动的上报范围。请稍后重新读取或清除授权。");
         }
         match Status::read(&host) {
             Ok(status) => Stored::Reading(status),
@@ -152,8 +166,10 @@ impl Desktop {
                         }
                         // A new tray window can outlive the one that confirmed
                         // removal. Follow the resident's result in either window.
-                        if matches!(s.automatic.stored, Stored::Removing) {
-                            if s.host.borrow().state() == State::Removing {
+                        if matches!(s.automatic.stored, Stored::Removing | Stored::Narrowing) {
+                            if s.host.borrow().state() == State::Removing
+                                || s.host.borrow().narrowing_startup()
+                            {
                                 return true;
                             }
                             s.automatic.stored = s.startup_status();
@@ -169,7 +185,7 @@ impl Desktop {
                         let check_close = s.host.borrow().startup_close_unconfirmed;
                         s.automatic.stored = Stored::resolve(result);
                         if matches!(s.automatic.stored, Stored::Off) {
-                            s.host.borrow_mut().startup_close_unconfirmed = false;
+                            s.host.borrow_mut().cleared_startup();
                         }
                         if s.automatic.configured() {
                             s.pending_page = None;
@@ -224,10 +240,13 @@ impl Desktop {
         if self.host.borrow().closing_startup() {
             return Err("正在关闭启动上报。完成后请重试。");
         }
+        if self.host.borrow().narrowing_startup() {
+            return Err("正在更新启动上报范围。完成后请重试。");
+        }
         let edit = self.host.borrow().invalidate_automatic();
         match &edit {
             Ok(_) => {
-                self.host.borrow_mut().startup_close_unconfirmed = false;
+                self.host.borrow_mut().cleared_startup();
                 if self.automatic.configured() {
                     self.automatic
                         .end("启动上报已关闭。核对本机设置后可重新授权。", false);
@@ -306,11 +325,10 @@ impl Desktop {
                 if matches!(self.automatic.stored, Stored::On(..) | Stored::Unknown(_)) =>
             {
                 self.automatic.phase = Phase::Idle;
-                let ticket = match &self.automatic.stored {
-                    Stored::On(t, _) => Some(t),
-                    _ => None,
-                };
-                let result = self.host.borrow_mut().forget_automatic(ticket.cloned());
+                let result = self
+                    .host
+                    .borrow_mut()
+                    .forget_automatic(self.automatic.ticket());
                 self.automatic.note = None;
                 match result {
                     Ok(()) => self.read_automatic(cx),

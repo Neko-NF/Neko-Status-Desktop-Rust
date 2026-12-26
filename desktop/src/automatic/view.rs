@@ -45,6 +45,9 @@ impl Desktop {
             Stored::Closing => {
                 panel = panel.child(text("上报已停止，正在关闭启动上报…", 13., p.quiet));
             }
+            Stored::Narrowing => {
+                panel = panel.child(text("正在更新下次启动的上报范围…", 13., p.quiet));
+            }
             Stored::Removing | Stored::Reading(_) => {
                 panel = panel.child(text("正在核对启动上报状态…", 13., p.quiet));
             }
@@ -80,13 +83,19 @@ impl Desktop {
                 panel = self
                     .scope_details(panel, plan.scope, plan.minutes)
                     .child(text(
-                        if plan.scope.any() {
-                            "暂停只影响本次。停止分享某一项后，下次启动也不会再分享这一项。"
+                        if host.scope_unconfirmed() {
+                            "未能确认下次启动的上报范围。请核对以上内容，或关闭启动上报。"
+                        } else if plan.scope.any() {
+                            "暂停只影响本次。停发某一项后，也会更新下次启动的上报范围。"
                         } else {
                             "已开启。每次启动有 15 秒可以取消。暂停只影响本次。"
                         },
                         13.,
-                        p.quiet,
+                        if host.scope_unconfirmed() {
+                            p.warning
+                        } else {
+                            p.quiet
+                        },
                     ))
                     .child(row().child(self.auto_button(
                         ForgetStartup,

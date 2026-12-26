@@ -1111,3 +1111,98 @@ fn changed_image_interval_invalidates_only_grants_that_can_capture() {
         }
     }
 }
+
+fn settled(sharing: &Sharing) {
+    let started = Instant::now();
+    while sharing.narrowing() {
+        assert!(started.elapsed() < Duration::from_secs(8));
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn consecutive_withdrawals_stop_immediately_and_do_not_undo_a_pause() {
+    let mut sharing = Sharing::default();
+    let grant = automatic();
+    let vault = grant.vault.lock().unwrap();
+    let prior = vault.startup().unwrap().unwrap();
+    assert!(lock(&sharing.state).begin(grant.clone()));
+    assert!(sharing.revoke(grant.id, Withdrawal::Title, None));
+    assert!(grant.stop.load(Ordering::Acquire));
+    assert!(sharing.narrowing());
+    assert_eq!(sharing.snapshot().scope.app, AppMode::Name);
+    assert!(sharing.revoke(grant.id, Withdrawal::Screen, None));
+    assert!(sharing.revoke(grant.id, Withdrawal::App, None));
+    assert_eq!(sharing.snapshot().scope, Scope::default());
+    sharing.pause();
+    assert!(!sharing.active());
+    assert!(vault.startup_current(&prior));
+    drop(vault);
+    settled(&sharing);
+    assert!(!sharing.scope_unconfirmed());
+    assert!(!sharing.active());
+    let mut vault = grant.vault.lock().unwrap();
+    let current = vault.startup().unwrap().unwrap();
+    assert!(current != prior);
+    for remove in [Withdrawal::App, Withdrawal::Screen] {
+        assert!(vault.narrow_startup(&current, remove).unwrap() == current);
+    }
+}
+
+#[test]
+fn a_manual_withdrawal_cannot_adopt_a_replacement_startup_choice() {
+    for observed in [false, true] {
+        let mut sharing = Sharing::default();
+        let mut manual = Arc::try_unwrap(automatic()).ok().unwrap();
+        manual.startup = None;
+        let grant = Arc::new(manual);
+        let mut vault = grant.vault.lock().unwrap();
+        let first = vault.startup().unwrap().unwrap();
+        assert!(lock(&sharing.state).begin(grant.clone()));
+        assert!(sharing.revoke(
+            grant.id,
+            Withdrawal::Title,
+            observed.then_some(first.clone())
+        ));
+        vault.forget_startup(&first).unwrap();
+        let second = vault.fixture_startup(crate::vault::startup::Plan {
+            device_id: 81,
+            scope: grant.scope,
+            minutes: 15,
+        });
+        drop(vault);
+        settled(&sharing);
+        assert!(sharing.scope_unconfirmed());
+        assert!(!sharing.active());
+        assert!(grant.vault.lock().unwrap().startup_current(&second));
+        assert!(sharing.snapshot().detail.contains("未能确认"));
+    }
+}
+
+#[test]
+fn a_second_manual_withdrawal_uses_the_confirmed_version_before_the_panel_refreshes() {
+    let mut sharing = Sharing::default();
+    let mut manual = Arc::try_unwrap(automatic()).ok().unwrap();
+    manual.startup = None;
+    manual.screen_timer = None;
+    let grant = Arc::new(manual);
+    let first = grant.vault.lock().unwrap().startup().unwrap().unwrap();
+    assert!(lock(&sharing.state).begin(grant.clone()));
+    assert!(sharing.revoke(grant.id, Withdrawal::Title, Some(first.clone())));
+    settled(&sharing);
+    assert!(sharing.active());
+    let held = grant.vault.lock().unwrap();
+    let second = held.startup().unwrap().unwrap();
+    assert!(second != first);
+    assert!(sharing.revoke(grant.id, Withdrawal::Screen, None));
+    sharing.pause();
+    drop(held);
+    settled(&sharing);
+    assert!(!sharing.scope_unconfirmed());
+    assert!(!sharing.active());
+    let mut vault = grant.vault.lock().unwrap();
+    let third = vault.startup().unwrap().unwrap();
+    assert!(third != second);
+    assert!(vault.narrow_startup(&third, Withdrawal::Screen).unwrap() == third);
+    assert!(vault.narrow_startup(&third, Withdrawal::Title).unwrap() == third);
+}

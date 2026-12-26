@@ -409,10 +409,25 @@ impl Vault {
     }
 
     /// Stop the live grant on failure. Only the remembered subset is narrowed.
+    #[cfg(test)]
     pub fn narrow_startup(&mut self, ticket: &Ticket, remove: Withdrawal) -> Result<Ticket, Error> {
+        self.reduce_startup(ticket, &[remove], || true)
+    }
+
+    pub(crate) fn reduce_startup(
+        &mut self,
+        ticket: &Ticket,
+        changes: &[Withdrawal],
+        valid: impl Fn() -> bool,
+    ) -> Result<Ticket, Error> {
         let _edit = Edit::acquire()?;
+        if !valid() {
+            return Err(Error::Interrupted);
+        }
         let mut choice = ticket.choice;
-        choice.plan.scope = choice.plan.scope.without(remove);
+        for &remove in changes {
+            choice.plan.scope = choice.plan.scope.without(remove);
+        }
         if choice == ticket.choice {
             return self
                 .startup_current(ticket)
@@ -425,6 +440,13 @@ impl Vault {
         if !self.remove_startup(ticket)? {
             return Err(Error::Interrupted);
         }
-        self.create_startup(choice, || true)
+        let next = self.create_startup(choice, &valid)?;
+        // The final WinCred read may outlast the whole batch, including
+        // later clicks. Do not leave an intermediate scope approved.
+        if !valid() {
+            self.erase_startup(Some(&next))?;
+            return Err(Error::Interrupted);
+        }
+        Ok(next)
     }
 }

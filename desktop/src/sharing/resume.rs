@@ -5,7 +5,7 @@ use crate::vault::startup::Ticket;
 
 #[derive(Clone)]
 pub(super) struct Resume {
-    ticket: Arc<Mutex<Ticket>>,
+    pub(super) ticket: Arc<Mutex<Ticket>>,
     device_id: i32,
     window: guard::Foreground,
     area: guard::PaintedArea,
@@ -49,30 +49,6 @@ impl Grant {
                     && guard::screen_on()
                     && resume.area.fits(resume.window)
             })
-    }
-
-    // Ledger::narrow has already stopped the previous worker. Nothing is
-    // allowed to start under the reduced scope until this write completes.
-    pub(super) fn narrow_startup(&self, remove: Withdrawal) -> bool {
-        let Ok(mut vault) = self.vault.try_lock() else {
-            return false;
-        };
-        if let Some(resume) = &self.startup {
-            let Ok(mut ticket) = resume.ticket.try_lock() else {
-                return false;
-            };
-            let Ok(next) = vault.narrow_startup(&ticket, remove) else {
-                return false;
-            };
-            *ticket = next;
-            true
-        } else {
-            match vault.startup() {
-                Ok(Some(t)) => vault.narrow_startup(&t, remove).is_ok(),
-                Ok(None) => true,
-                Err(_) => false,
-            }
-        }
     }
 
     pub(super) fn validate_device(

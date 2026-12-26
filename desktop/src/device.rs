@@ -536,7 +536,25 @@ impl Device {
         self.sharing.retry(id)
     }
 
-    pub fn revoke(&mut self, id: uuid::Uuid, remove: crate::privacy::Withdrawal) -> bool {
+    pub(crate) fn narrowing_startup(&self) -> bool {
+        self.sharing.narrowing()
+    }
+
+    pub(crate) fn scope_unconfirmed(&self) -> bool {
+        self.sharing.scope_unconfirmed()
+    }
+
+    pub(crate) fn cleared_startup(&mut self) {
+        self.startup_close_unconfirmed = false;
+        self.sharing.cleared_startup();
+    }
+
+    pub fn revoke(
+        &mut self,
+        id: uuid::Uuid,
+        remove: crate::privacy::Withdrawal,
+        expected: Option<crate::vault::startup::Ticket>,
+    ) -> bool {
         if let Some(sim) = &mut self.rehearsal {
             if sim.id != id || sim.paused {
                 return false;
@@ -544,7 +562,7 @@ impl Device {
             sim.scope = sim.scope.without(remove);
             return true;
         }
-        let narrowed = self.sharing.revoke(id, remove);
+        let narrowed = self.sharing.revoke(id, remove, expected);
         #[cfg(all(windows, not(test)))]
         crate::resident::refresh();
         narrowed
