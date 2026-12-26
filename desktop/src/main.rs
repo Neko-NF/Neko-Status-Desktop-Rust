@@ -1027,6 +1027,7 @@ impl Desktop {
             (true, ".") if self.picture.open() => CancelPicture,
             (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
+                self.updates.cancel();
                 self.clear_picture(w);
                 self.leave_lab(cx);
                 self.host.borrow_mut().exit(false);
