@@ -30,6 +30,7 @@ impl Desktop {
     // Called by both the platform close request and Ctrl+W. Returning false
     // keeps the window alive until a focused choice has been made.
     pub(super) fn should_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.opening.interrupt();
         self.host.borrow_mut().cancel_unstarted();
         self.updates.cancel();
         self.clear_picture(w);
@@ -40,7 +41,12 @@ impl Desktop {
             || self.host.borrow().scope_unconfirmed()
             || self.host.borrow().pending_pair()
             || self.profile.submitted();
-        match self.prefs.close {
+        let action = if self.opening.visible() {
+            CloseAction::Ask
+        } else {
+            self.prefs.close
+        };
+        match action {
             CloseAction::Tray if self.tray => true,
             action if action == CloseAction::Ask || pending => {
                 self.ask_close = true;
@@ -64,6 +70,7 @@ impl Desktop {
             CancelClose => {
                 self.ask_close = false;
                 let focus = match self.page {
+                    _ if self.opening.visible() => self.opening.focus(),
                     Page::Overview => Home,
                     Page::Privacy => Privacy,
                     Page::Settings => Settings,

@@ -540,7 +540,16 @@ impl Desktop {
     }
 
     pub(crate) fn sync_saved_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.prefs = self.profile.prefs;
+        self.sync_local_settings(self.profile.prefs, w, cx);
+    }
+
+    pub(crate) fn sync_local_settings(
+        &mut self,
+        prefs: Preferences,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs = prefs;
         self.pending_page = None;
         self.interval = self.profile.interval;
         self.sync_period(w, cx);

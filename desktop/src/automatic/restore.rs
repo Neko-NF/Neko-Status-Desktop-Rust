@@ -32,7 +32,7 @@ impl Desktop {
 
     pub(crate) fn watch_restore(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(launch) = self.read_done() {
-            self.finish_restore(launch, w, cx);
+            self.finish_restore(launch, None, w, cx);
             return;
         }
         cx.spawn_in(w, async move |weak, cx| {
@@ -48,7 +48,7 @@ impl Desktop {
                         return true;
                     };
                     let foreground = w.is_window_active() && w.is_visible();
-                    s.finish_restore(launch && foreground, w, cx);
+                    s.finish_restore(launch && foreground, None, w, cx);
                     cx.notify();
                     false
                 });
@@ -64,7 +64,13 @@ impl Desktop {
         self.host.borrow_mut().poll_restore()
     }
 
-    pub(crate) fn finish_restore(&mut self, launch: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn finish_restore(
+        &mut self,
+        launch: bool,
+        checked: Option<(Ticket, Plan)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let launch = launch
             && self.page == Page::Overview
             && !self.ask_close
@@ -112,7 +118,16 @@ impl Desktop {
             self.keys[Privacy as usize].focus(w, cx);
         }
         let checked = cold.and_then(|cold| {
-            let plan = cold.ticket.plan(&self.profile).ok_or(CHANGED)?;
+            let Some((ticket, plan)) = checked else {
+                return Err(if launch {
+                    CHANGED
+                } else {
+                    "请重新读取并核对启动上报。"
+                });
+            };
+            if ticket != cold.ticket || self.profile.rules_pending() {
+                return Err(CHANGED);
+            }
             Ok((cold, plan))
         });
         let (cold, plan) = match checked {
