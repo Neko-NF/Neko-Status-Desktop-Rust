@@ -16,6 +16,7 @@ const STOPPED: &str = "未记住授权。请保持窗口在前台，重新操作
 const PAIR: &str = "未能确认设备绑定。请核对配对后再试。";
 
 pub(crate) struct ColdStart {
+    pub eligible: bool,
     pub ticket: Ticket,
     pub epoch: u64,
     pub created: Instant,
@@ -23,18 +24,6 @@ pub(crate) struct ColdStart {
 }
 
 impl ColdStart {
-    pub(super) fn load(vault: &Vault) -> Option<Self> {
-        let epoch = guard::generation();
-        let created = Instant::now();
-        let wall = SystemTime::now();
-        Some(Self {
-            ticket: vault.startup().ok()??,
-            epoch,
-            created,
-            wall,
-        })
-    }
-
     pub fn fresh(&self) -> bool {
         self.epoch == guard::generation()
             && self.created.elapsed() < LIMIT
@@ -82,13 +71,24 @@ impl Check {
     }
 }
 
+fn storage_message(error: Storage) -> &'static str {
+    match error {
+        Storage::Changed => "程序、安装位置或设备已改变。请清除旧选择后重新设置启动上报。",
+        _ => UNKNOWN,
+    }
+}
+
 impl Device {
     pub(crate) fn automatic(
         &self,
         profile: &Profile,
     ) -> Result<Option<(Ticket, Plan)>, &'static str> {
         let Some(vault) = &self.vault else {
-            return Ok(None);
+            return if self.preview() {
+                Ok(None)
+            } else {
+                Err(UNKNOWN)
+            };
         };
         let vault = vault.try_lock().map_err(|_| UNKNOWN)?;
         self.resolve_startup(vault.startup(), profile)
@@ -99,11 +99,7 @@ impl Device {
         observed: Result<Option<Ticket>, Storage>,
         profile: &Profile,
     ) -> Result<Option<(Ticket, Plan)>, &'static str> {
-        let Some(ticket) = observed.map_err(|err| match err {
-            Storage::Changed => "程序、安装位置或设备已改变。请清除旧选择后重新设置启动上报。",
-            _ => UNKNOWN,
-        })?
-        else {
+        let Some(ticket) = observed.map_err(storage_message)? else {
             return Ok(None);
         };
         if self.state != (State::Paired { remembered: true }) {
@@ -226,7 +222,11 @@ impl Device {
 
     pub(crate) fn invalidate_automatic(&self) -> Result<Option<Edit>, &'static str> {
         let Some(vault) = &self.vault else {
-            return Ok(None);
+            return if self.preview() {
+                Ok(None)
+            } else {
+                Err(UNKNOWN)
+            };
         };
         vault
             .try_lock()

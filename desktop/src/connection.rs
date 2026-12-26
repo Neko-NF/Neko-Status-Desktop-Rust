@@ -922,7 +922,11 @@ impl Desktop {
                 }
             }
             ForgetDevice
-                if !self.connect.busy() && !matches!(state, State::Local | State::Removing) =>
+                if !self.connect.busy()
+                    && matches!(
+                        state,
+                        State::Locked | State::Paired { .. } | State::RemovalFailed
+                    ) =>
             {
                 self.connect.stage = Step::Removing(Some(Instant::now()));
                 self.connect.epoch = epoch;

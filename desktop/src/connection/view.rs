@@ -291,6 +291,8 @@ impl Desktop {
             Step::Failed { .. } => "配对未完成",
             Step::Checking(ref op, _, _) if op.ready() => "确认本机配对",
             Step::Checking(..) => "正在验证",
+            _ if state == State::Reading => "正在读取设备配对",
+            _ if matches!(state, State::ReadFailed(_)) => "未读取设备配对",
             _ if state == State::Locked => "凭据待核对",
             _ if state == State::Removing => "正在移除本机配对",
             _ if state == State::RemovalFailed => "未能确认配对已移除",
@@ -428,6 +430,12 @@ impl Desktop {
                     .child(label("上报时长"))
                     .child(choices)
             }
+            Step::Closed if state == State::Reading => panel
+                .child(note("正在核对本机凭据，尚未上报。"))
+                .child(actions().child(button(CancelRestore, "取消读取"))),
+            Step::Closed if let State::ReadFailed(reason) = state => panel
+                .child(text(reason, 14., p.warning))
+                .child(actions().child(button(RetryRestore, "重新读取"))),
             Step::Closed if state == State::Removing => panel.child(note(
                 "已停止上报。正在删除本机密钥，请等待移除结果后再退出。"
             )),

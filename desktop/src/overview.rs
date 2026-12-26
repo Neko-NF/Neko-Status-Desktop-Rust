@@ -208,11 +208,17 @@ impl Desktop {
                     "设置无法读取，已暂停上报"
                 } else if self.save_failed {
                     "设置未保存，请重新核对"
+                } else if self.host.borrow().state() == device::State::Reading {
+                    "正在读取配对，尚未上报"
+                } else if let device::State::ReadFailed(reason) = self.host.borrow().state() {
+                    reason
                 } else if self.lab.status() == pairing::Status::Paired {
                     "已模拟配对，未上报"
                 } else if matches!(self.host.borrow().state(), device::State::Paired { .. }) {
                     if self.fixed.is_some() {
                         "已模拟配对，未上报"
+                    } else if !self.tray && self.automatic.configured() {
+                        "托盘不可用，本次未自动上报"
                     } else {
                         "已配对，未上报"
                     }
@@ -230,6 +236,8 @@ impl Desktop {
             "查看设置"
         } else {
             match self.host.borrow().state() {
+                device::State::Reading => "取消读取",
+                device::State::ReadFailed(_) => "重新读取",
                 device::State::Local => "连接服务器",
                 device::State::Paired { .. } => "设置上报",
                 _ => "管理配对",
@@ -240,7 +248,11 @@ impl Desktop {
                 if self.storage_unavailable() || self.save_failed {
                     RecoverSettings
                 } else {
-                    Details
+                    match self.host.borrow().state() {
+                        device::State::Reading => CancelRestore,
+                        device::State::ReadFailed(_) => RetryRestore,
+                        _ => Details,
+                    }
                 },
                 action,
                 false,

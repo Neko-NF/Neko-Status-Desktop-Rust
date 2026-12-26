@@ -186,6 +186,10 @@ impl Vault {
         )
     }
 
+    pub(crate) fn unavailable(&self) -> bool {
+        matches!(self.state, State::Locked(None))
+    }
+
     /// A negative result invalidates the current grant. Never adopt new bytes
     /// during a running session, even if they would decode successfully.
     pub fn unchanged(&self) -> bool {
