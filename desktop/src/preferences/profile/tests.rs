@@ -846,3 +846,37 @@ fn failed_notification_changes_hold_across_tray_reopen_without_clobbering_other_
     assert_eq!(dir.open().prefs.notifications, quiet);
     assert_eq!(dir.open().interval, 15);
 }
+
+#[test]
+fn cancelling_a_cadence_change_before_replace_preserves_both_intervals() {
+    let dir = Fixture::new();
+    let mut profile = dir.open();
+    assert!(profile.save(profile.prefs, 10));
+    let original = fs::read(dir.0.join(SETTINGS)).unwrap();
+    let mut next = profile.prefs;
+    next.screenshot.timed = true;
+    next.screenshot.seconds = 45;
+    assert!(!profile.save_if(next, 30, || dir.0.read_dir().unwrap().count() == 1));
+    assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), original);
+    assert!(profile.current());
+    assert_eq!(dir.0.read_dir().unwrap().count(), 1);
+    let mut other = dir.open();
+    assert!(other.save(other.prefs, 60));
+    assert!(!profile.save_if(next, 30, || true));
+    assert_eq!(dir.open().interval, 60);
+}
+
+#[test]
+fn a_cancelled_credential_check_keeps_the_resident_exclusions_unconfirmed() {
+    let dir = Fixture::new();
+    let profile = dir.open();
+    profile.mark_rules_pending();
+    let mut reopened = dir.open();
+    reopened.revisions = profile.revisions.clone();
+    assert!(reopened.rules_pending());
+    assert!(!dir.0.join(SETTINGS).exists());
+    reopened
+        .save_rules(vec!["Writer.exe".into()], || true)
+        .unwrap();
+    assert!(!profile.rules_pending());
+}

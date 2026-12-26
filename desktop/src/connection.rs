@@ -593,11 +593,16 @@ impl Desktop {
                     cx.notify();
                     return;
                 }
-                if !startup && optional.any() && !self.commit_reviewed_rules(w) {
-                    self.connect
-                        .fail("排除名单未保存。未开始上报，请重新核对。");
-                    cx.notify();
-                    return;
+                if !startup && optional.any() {
+                    if let Some(names) = self.connect.reviewed.take() {
+                        return self.persist_rules(names, verified, w, cx);
+                    }
+                    if self.profile.rules_pending() {
+                        self.connect
+                            .fail("排除名单未保存。未开始上报，请重新核对。");
+                        cx.notify();
+                        return;
+                    }
                 }
                 self.connect = Default::default();
                 if !preview

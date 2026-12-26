@@ -644,3 +644,50 @@ fn a_timeout_during_final_readback_withdraws_the_intermediate_scope() {
     assert!(slots.open().startup().unwrap().is_none());
     assert!(v.unchanged());
 }
+
+#[test]
+fn settings_edits_never_clear_a_new_choice_or_one_abandoned_before_delete() {
+    let slots = Pair::default();
+    let mut vault = slots.pair();
+    let ticket = vault.create_startup(choice(&vault), || true).unwrap();
+    let first = Cell::new(true);
+    assert!(matches!(
+        vault.disable_for_edit(Some(&ticket), || first.replace(false)),
+        Err(Error::Interrupted)
+    ));
+    assert!(slots.open().startup_current(&ticket));
+    vault.forget_startup(&ticket).unwrap();
+    let latest = vault.create_startup(choice(&vault), || true).unwrap();
+    for expected in [None, Some(&ticket)] {
+        assert!(matches!(
+            vault.disable_for_edit(expected, || true),
+            Err(Error::Changed)
+        ));
+        assert!(slots.open().startup_current(&latest));
+    }
+    slots.startup.0.lock().unwrap().refuse_delete = true;
+    slots.approval.0.lock().unwrap().refuse_delete = true;
+    assert!(matches!(
+        vault.disable_for_edit(Some(&latest), || true),
+        Err(Error::Unverified)
+    ));
+    assert!(slots.open().startup_current(&latest));
+    slots.approval.0.lock().unwrap().refuse_delete = false;
+    drop(vault.disable_for_edit(Some(&latest), || true).unwrap());
+    assert!(slots.open().startup().unwrap().is_none());
+    assert!(slots.open().unchanged());
+}
+
+#[test]
+fn interrupted_edit_does_not_submit_another_delete_after_the_first() {
+    let slots = Pair::default();
+    let mut vault = slots.pair();
+    let ticket = vault.create_startup(choice(&vault), || true).unwrap();
+    let live = || slots.approval.0.lock().unwrap().blob.is_some();
+    assert!(vault.disable_for_edit(Some(&ticket), live).is_err());
+    assert!(slots.approval.0.lock().unwrap().blob.is_none());
+    assert!(slots.startup.0.lock().unwrap().blob.is_some());
+    assert!(slots.open().startup().unwrap().is_none());
+    drop(vault.disable_for_edit(None, || true).unwrap());
+    assert!(slots.startup.0.lock().unwrap().blob.is_none());
+}

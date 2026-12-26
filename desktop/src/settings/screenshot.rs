@@ -95,10 +95,10 @@ impl Desktop {
         {
             return;
         }
-        let mut next = self.prefs;
+        let mut timing = self.prefs.screenshot;
         match id {
-            ScreenshotAuto | ScreenshotTimed => next.screenshot.timed = id == ScreenshotTimed,
-            _ if !next.screenshot.timed => return,
+            ScreenshotAuto | ScreenshotTimed => timing.timed = id == ScreenshotTimed,
+            _ if !timing.timed => return,
             ScreenshotSeconds | ScreenshotMinutes | ScreenshotHours => {
                 self.image_time.unit = id;
                 self.image_time.error = None;
@@ -115,35 +115,42 @@ impl Desktop {
                     cx.notify();
                     return;
                 };
-                next.screenshot.seconds = seconds;
+                timing.seconds = seconds;
             }
             _ => {
                 let Some((_, sec, _)) = PERIODS.iter().find(|(item, _, _)| *item == id) else {
                     return;
                 };
-                next.screenshot.seconds = *sec;
+                timing.seconds = *sec;
             }
         }
-        let _edit = if next.screenshot != self.profile.prefs.screenshot {
-            match self.invalidate_automatic() {
-                Ok(edit) => edit,
-                Err(reason) => {
-                    self.image_time.error = Some(reason);
-                    cx.notify();
-                    return;
+        self.with_settings_edit(
+            timing != self.profile.prefs.screenshot,
+            id,
+            None,
+            w,
+            cx,
+            move |s, check, w, cx| {
+                let valid = match check {
+                    Ok(valid) => valid,
+                    Err(reason) => {
+                        s.image_time.error = Some(reason);
+                        return;
+                    }
+                };
+                let next = Preferences {
+                    screenshot: timing,
+                    ..s.prefs
+                };
+                if s.persist && !s.profile.save_if(next, s.interval, valid) {
+                    s.image_time.error = Some("无法确认截图间隔已保存。请重新打开窗口核对。");
+                } else {
+                    s.prefs = next;
+                    s.save_failed = false;
+                    s.image_time.sync(timing.seconds, w, cx);
                 }
-            }
-        } else {
-            None
-        };
-        if self.persist && !self.profile.save(next, self.interval) {
-            self.image_time.error = Some("截图间隔未保存。请检查文件权限后重试。");
-        } else {
-            self.prefs = next;
-            self.save_failed = false;
-            self.image_time.sync(next.screenshot.seconds, w, cx);
-        }
-        cx.notify();
+            },
+        );
     }
 
     pub(crate) fn screenshot_timing(&self, panel: Div, narrow: bool, cx: &Context<Self>) -> Div {

@@ -119,7 +119,7 @@ impl Form {
         if let Some(names) = &self.reviewed {
             format!("待保存排除项 · {} 个", names.len())
         } else if profile.rules_pending() {
-            "名单保存失败 · 请核对".into()
+            "名单未保存 · 请核对".into()
         } else {
             format!("已排除 {} 个应用", profile.rules.len())
         }
@@ -165,39 +165,68 @@ fn edit(names: &mut Vec<String>, name: String, add: bool) -> Result<(), &'static
 }
 
 impl Desktop {
-    fn persist_rules(&mut self, names: Vec<String>, w: &Window) -> bool {
-        if !w.is_window_active()
-            || !w.is_visible()
-            || self.host.borrow().snapshot().active
-            || !privacy::valid_rules(&names)
-            || self.connect.epoch != guard::generation()
-        {
-            return false;
-        }
-        if self.host.borrow().preview() {
-            let mut names = names;
-            self.transfer.edit_sample(&self.profile.rules, &mut names);
-            self.profile.rules = names;
-            return true;
-        }
+    pub(super) fn persist_rules(
+        &mut self,
+        mut names: Vec<String>,
+        verified: Option<device::preflight::Verified>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sharing = matches!(self.connect.stage, Step::Consent { .. });
+        let preview = self.host.borrow().preview();
         let window = guard::Foreground::read(w);
         let epoch = self.connect.epoch;
-        if names == self.profile.rules && !self.profile.rules_pending() {
-            return self.profile.current() && window.valid();
+        if !preview && (epoch != guard::generation() || !window.valid()) {
+            self.connect.fail("请重新核对排除名单。");
+            cx.notify();
+            return;
         }
-        let edit = self.invalidate_automatic();
-        self.profile
-            .save_rules(names, || {
-                edit.is_ok() && epoch == guard::generation() && window.valid()
-            })
-            .is_ok()
-    }
-
-    pub(super) fn commit_reviewed_rules(&mut self, w: &Window) -> bool {
-        match self.connect.reviewed.take() {
-            Some(names) => self.persist_rules(names, w),
-            None => !self.profile.rules_pending(),
+        let changed = names != self.profile.rules || self.profile.rules_pending();
+        if changed && !preview {
+            // A failed or abandoned save must still block optional sharing
+            // in this resident, including after the tray reopens the window.
+            self.profile.mark_rules_pending();
         }
+        let focus = if sharing { Privacy } else { EditRules };
+        self.keys[focus as usize].focus(w, cx);
+        let source = verified.as_ref().map(|v| (epoch, v.deadline()));
+        self.with_settings_edit(changed, focus, source, w, cx, move |s, check, w, cx| {
+            let valid = || {
+                (preview || window.valid())
+                    && epoch == guard::generation()
+                    && check.is_ok_and(|live| live())
+                    && (!sharing
+                        || preview
+                        || verified
+                            .as_ref()
+                            .is_some_and(|v| v.current(&s.host.borrow(), epoch)))
+            };
+            let saved = if !valid() || !privacy::valid_rules(&names) {
+                false
+            } else if preview {
+                s.transfer.edit_sample(&s.profile.rules, &mut names);
+                s.profile.rules = names;
+                true
+            } else if changed {
+                s.profile.save_rules(names, valid).is_ok()
+            } else {
+                s.profile.current() && valid()
+            };
+            if !saved {
+                s.connect
+                    .fail(if check.is_err() && s.automatic.configured() {
+                        "请先核对并清除本机启动授权，再保存排除名单。未开始上报。"
+                    } else if sharing {
+                        "无法确认名单已保存。未开始上报，请重新核对。"
+                    } else {
+                        "保存未完成。请重开窗口核对本机名单，补全后重新保存。"
+                    });
+            } else if sharing {
+                s.checked_action(StartShare, verified, w, cx);
+            } else {
+                s.connect.error = None;
+            }
+        });
     }
 
     pub(crate) fn rule_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
@@ -316,11 +345,8 @@ impl Desktop {
                     if let Step::Consent { since, .. } = &mut self.connect.stage {
                         self.connect.reviewed = Some(editor.names);
                         *since = Some(Instant::now());
-                    } else if !self.persist_rules(editor.names, w) {
-                        self.connect
-                            .fail("保存未完成。请重开窗口核对本机名单，补全后重新保存。");
                     } else {
-                        self.connect.error = None;
+                        return self.persist_rules(editor.names, None, w, cx);
                     }
                 }
                 self.keys[EditRules as usize].focus(w, cx);

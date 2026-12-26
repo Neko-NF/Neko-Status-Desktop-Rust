@@ -108,7 +108,12 @@ impl Desktop {
                     )));
             }
             Stored::Unknown(reason) => {
-                panel = panel.child(text(*reason, 14., p.warning)).child(
+                let reason = if self.profile.rules_pending() {
+                    "排除名单还未保存。请先清除本机启动授权，再保存名单。"
+                } else {
+                    *reason
+                };
+                panel = panel.child(text(reason, 14., p.warning)).child(
                     row()
                         .flex_wrap()
                         .gap(dp(8.))

@@ -344,8 +344,17 @@ impl Profile {
     }
 
     pub fn save(&mut self, prefs: Preferences, interval: u32) -> bool {
+        self.save_if(prefs, interval, || true)
+    }
+
+    pub(crate) fn save_if(
+        &mut self,
+        prefs: Preferences,
+        interval: u32,
+        valid: impl Fn() -> bool,
+    ) -> bool {
         Values::new(prefs, interval, self.rules.clone())
-            .and_then(|next| self.commit(next, self.undo.clone(), || true, || true))
+            .and_then(|next| self.commit(next, self.undo.clone(), || true, valid))
             .is_ok()
     }
 
@@ -385,6 +394,12 @@ impl Profile {
     pub(crate) fn notifications_allowed() -> Option<bool> {
         let profile = Self::open(directory()?).ok()?;
         Some(profile.prefs.notifications.allowed())
+    }
+
+    pub(crate) fn mark_rules_pending(&self) {
+        if let Ok(mut pending) = self.revisions.0.rules_pending.lock() {
+            *pending = true;
+        }
     }
 
     pub fn rules_pending(&self) -> bool {

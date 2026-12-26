@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     preferences::Profile,
-    vault::startup::{Edit, Error as Storage, Plan, Ticket},
+    vault::startup::{Error as Storage, Plan, Ticket},
 };
 
 mod close;
@@ -162,24 +162,5 @@ impl Device {
             wall,
             channel,
         })
-    }
-
-    pub(crate) fn invalidate_automatic(&self) -> Result<Option<Edit>, &'static str> {
-        if self.closing_startup() {
-            return Err("正在关闭启动上报。完成后请重试。");
-        }
-        let Some(vault) = &self.vault else {
-            return if self.preview() {
-                Ok(None)
-            } else {
-                Err(UNKNOWN)
-            };
-        };
-        vault
-            .try_lock()
-            .map_err(|_| UNKNOWN)?
-            .invalidate_startup()
-            .map(Some)
-            .map_err(|_| UNKNOWN)
     }
 }

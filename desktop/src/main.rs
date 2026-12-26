@@ -497,7 +497,11 @@ impl Desktop {
                 window,
                 move |s, _, evt: &gpui_kit::component::input::InputEvent, w, cx| {
                     use gpui_kit::component::input::InputEvent;
-                    if s.page != Page::Settings || s.transfer.busy() || s.ask_close {
+                    if s.page != Page::Settings
+                        || s.transfer.busy()
+                        || s.ask_close
+                        || s.automatic.editing()
+                    {
                         return;
                     }
                     if matches!(evt, InputEvent::Change) {
@@ -729,10 +733,11 @@ impl Desktop {
             theme.ring = rgb(p.focus).into();
         });
     }
-    fn restore_form_focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+    fn restore_form_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Health && self.keys[TestServer as usize].is_focused(w) {
             self.keys[HealthPrivacy as usize].focus(w, cx);
         }
+        self.dismiss_settings_edit(w, cx);
         if self.page == Page::Privacy
             && (self.automatic.busy() || self.connect.busy() || self.connect.testing())
         {
@@ -760,6 +765,11 @@ impl Desktop {
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         self.host.borrow_mut().skip_launch();
         if matches!(id, QuickStart | SkipSetup | SetupServer | SetupImport) && !self.can_welcome() {
+            return;
+        }
+        if self.dismiss_settings_edit(w, cx)
+            && !matches!(id, Back | Home | Privacy | Settings | Notices | AccountPage)
+        {
             return;
         }
         if self.automatic.busy() && !matches!(id, CancelStartup | SaveStartup | ForgetStartup) {
@@ -1047,7 +1057,9 @@ impl Desktop {
         if matches!(id, Home | Back | SystemInfo) {
             self.track_page();
         }
-        self.keys[focus as usize].focus(w, cx);
+        if !self.automatic.editing() {
+            self.keys[focus as usize].focus(w, cx);
+        }
         cx.notify();
         if id == Details
             && !self.host.borrow().snapshot().has_session
@@ -1588,14 +1600,22 @@ impl Desktop {
                 .when(narrow && self.fixed.is_some(), |e| {
                     e.child(text("演示", 12., p.quiet))
                 })
-                .when(self.page == Page::Settings && !self.transfer.busy(), |e| {
-                    e.w_full().flex_wrap().child(div().flex_1()).child(
-                        self.button(UpdateCenter, self.update_title(), false, cx)
-                            .child(text(self.update_title(), 14., p.accent))
-                            .a11y_disabled(false),
-                    )
-                }),
+                .when(
+                    self.page == Page::Settings
+                        && !self.transfer.busy()
+                        && !self.automatic.editing(),
+                    |e| {
+                        e.w_full().flex_wrap().child(div().flex_1()).child(
+                            self.button(UpdateCenter, self.update_title(), false, cx)
+                                .child(text(self.update_title(), 14., p.accent))
+                                .a11y_disabled(false),
+                        )
+                    },
+                ),
         );
+        if self.automatic.editing() {
+            return self.editing_settings(body, cx);
+        }
         let box_area = col()
             .w_full()
             .bg(rgb(p.surface))
@@ -1692,6 +1712,7 @@ impl Desktop {
                 + self.user.scroll_step())
             + 512 * self.picture.scroll_step()
             + 4_096 * usize::from(self.welcome && self.page == Page::Overview)
+            + 8_192 * usize::from(self.automatic.editing())
             + 16 * usize::from(self.page == Page::Privacy && active)
             + 8 * usize::from(self.transfer.busy() || self.connect.editing());
         content

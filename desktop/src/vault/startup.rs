@@ -382,6 +382,32 @@ impl Vault {
         Ok(edit)
     }
 
+    /// Keep the device gate until the settings revision is replaced. A
+    /// newly enrolled choice must be reviewed before we can clear it.
+    pub(crate) fn disable_for_edit(
+        &mut self,
+        expected: Option<&Ticket>,
+        valid: impl Fn() -> bool,
+    ) -> Result<Edit, Error> {
+        let edit = Edit::acquire()?;
+        if !valid() {
+            return Err(Error::Interrupted);
+        }
+        if !matches!(self.state, State::Locked(_)) && !self.unchanged() {
+            return Err(Error::Changed);
+        }
+        if let Some(current) = self.startup()?
+            && expected != Some(&current)
+        {
+            return Err(Error::Changed);
+        }
+        if !valid() {
+            return Err(Error::Interrupted);
+        }
+        self.erase_startup_while(expected, valid)?;
+        Ok(edit)
+    }
+
     pub fn forget_startup(&mut self, ticket: &Ticket) -> Result<(), Error> {
         let _edit = Edit::acquire()?;
         self.remove_startup(ticket).map(drop)
@@ -405,11 +431,19 @@ impl Vault {
     // verified deletion of the proposal is also sufficient. Both can fail,
     // in which case callers must not claim automatic sharing is disabled.
     pub(super) fn erase_startup(&mut self, expected: Option<&Ticket>) -> Result<(), Error> {
+        self.erase_startup_while(expected, || true)
+    }
+
+    fn erase_startup_while(
+        &mut self,
+        expected: Option<&Ticket>,
+        valid: impl Fn() -> bool,
+    ) -> Result<(), Error> {
         let disabled = erase(&mut *self.approval, |bytes, _| {
-            expected.is_none_or(|t| t.approved_by(bytes))
+            expected.is_none_or(|t| t.approved_by(bytes)) && valid()
         })?;
         let removed = erase(&mut *self.startup_slot, |bytes, written| {
-            expected.is_none_or(|t| t.version.matches(bytes, written))
+            expected.is_none_or(|t| t.version.matches(bytes, written)) && valid()
         })?;
         (disabled || removed).then_some(()).ok_or(Error::Unverified)
     }
