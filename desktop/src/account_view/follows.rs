@@ -72,13 +72,18 @@ impl Panel {
 
 impl Desktop {
     pub(super) fn follow_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.account_preview() || self.user.confirm.is_some() || self.user.editor.is_some()
-            || self.user.avatar.is_some() || !guard::Foreground::read(w).valid()
+        if self.account_preview()
+            || self.user.confirm.is_some()
+            || self.user.editor.is_some()
+            || self.user.avatar.is_some()
+            || !guard::Foreground::read(w).valid()
         {
             return;
         }
         let host = self.host.borrow();
-        let Status::Known(who) = host.account.status() else { return };
+        let Status::Known(who) = host.account.status() else {
+            return;
+        };
         if who.site != self.user.site || who.expires.is_none_or(|at| at <= account::now()) {
             return;
         }
@@ -94,10 +99,18 @@ impl Desktop {
                 let last = rows.len().saturating_sub(1) / PER_PAGE;
                 let focus = if id == PreviousFollows {
                     feed.page = feed.page.saturating_sub(1);
-                    if feed.page == 0 { NextFollows } else { PreviousFollows }
+                    if feed.page == 0 {
+                        NextFollows
+                    } else {
+                        PreviousFollows
+                    }
                 } else {
                     feed.page = last.min(feed.page + 1);
-                    if feed.page == last { PreviousFollows } else { NextFollows }
+                    if feed.page == last {
+                        PreviousFollows
+                    } else {
+                        NextFollows
+                    }
                 };
                 self.keys[focus as usize].focus(w, cx);
                 cx.notify();
@@ -134,14 +147,20 @@ impl Desktop {
     }
 
     pub(super) fn finish_follows(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(feed) = &mut self.user.follows else { return false };
+        let Some(feed) = &mut self.user.follows else {
+            return false;
+        };
         let host = self.host.borrow();
         if let Status::Known(who) = host.account.status()
             && feed.belongs(&who, &self.user.site)
             && feed.finish()
         {
             self.user.waiting = false;
-            let focus = if Operation::Follows.seconds(who.site) == 0 { RefreshFollows } else { Back };
+            let focus = if Operation::Follows.seconds(who.site) == 0 {
+                RefreshFollows
+            } else {
+                Back
+            };
             self.keys[focus as usize].focus(w, cx);
             cx.notify();
             return true;
@@ -151,7 +170,9 @@ impl Desktop {
     }
 
     pub(super) fn expire_follows(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(feed) = &mut self.user.follows else { return };
+        let Some(feed) = &mut self.user.follows else {
+            return;
+        };
         let current = matches!(self.host.borrow().account.status(),
             Status::Known(who) if feed.belongs(&who, &self.user.site));
         if !current {
@@ -159,7 +180,9 @@ impl Desktop {
             self.after_account(w, cx);
         } else if matches!(feed.contents, Contents::Loaded(_)) && !feed.fresh() {
             feed.contents = Contents::Stale;
-            if self.keys[PreviousFollows as usize].is_focused(w) || self.keys[NextFollows as usize].is_focused(w) {
+            if self.keys[PreviousFollows as usize].is_focused(w)
+                || self.keys[NextFollows as usize].is_focused(w)
+            {
                 self.keys[RefreshFollows as usize].focus(w, cx);
             }
             cx.notify();
@@ -173,7 +196,12 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
-        let Some(feed) = self.user.follows.as_ref().filter(|f| f.belongs(&who, &self.user.site)) else {
+        let Some(feed) = self
+            .user
+            .follows
+            .as_ref()
+            .filter(|f| f.belongs(&who, &self.user.site))
+        else {
             return panel.child(text("登录状态已变化，请返回账号页。", 14., p.quiet));
         };
         let wait = Operation::Follows.seconds(who.site);
@@ -198,14 +226,30 @@ impl Desktop {
         let pages = rows.len().div_ceil(PER_PAGE);
         let page = feed.page;
         if pages > 1 {
-            panel = panel.child(row().gap(dp(8.)).flex_wrap()
-                .when(page > 0, |e| e.child(self.account_button(PreviousFollows, "上一页", cx)))
-                .child(text(format!("第 {} / {pages} 页 · 共 {} 人", page + 1, rows.len()), 14., p.quiet))
-                .when(page + 1 < pages, |e| e.child(self.account_button(NextFollows, "下一页", cx))));
+            panel = panel.child(
+                row()
+                    .gap(dp(8.))
+                    .flex_wrap()
+                    .when(page > 0, |e| {
+                        e.child(self.account_button(PreviousFollows, "上一页", cx))
+                    })
+                    .child(text(
+                        format!("第 {} / {pages} 页 · 共 {} 人", page + 1, rows.len()),
+                        14.,
+                        p.quiet,
+                    ))
+                    .when(page + 1 < pages, |e| {
+                        e.child(self.account_button(NextFollows, "下一页", cx))
+                    }),
+            );
         }
         for user in rows.iter().skip(page * PER_PAGE).take(PER_PAGE) {
-            let mut item = col().w_full().gap(dp(5.)).pt(dp(12.))
-                .border_t_1().border_color(rgb(p.line))
+            let mut item = col()
+                .w_full()
+                .gap(dp(5.))
+                .pt(dp(12.))
+                .border_t_1()
+                .border_color(rgb(p.line))
                 .child(connection::destination(&user.name, p))
                 .child(text(format!("UID {}", user.uid), 13., p.quiet));
             let label = match &user.activity {

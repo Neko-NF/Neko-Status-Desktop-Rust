@@ -477,7 +477,12 @@ impl Desktop {
             }
             return;
         }
-        if self.user.follows_open() || matches!(id, OpenFollows | RefreshFollows | PreviousFollows | NextFollows) {
+        if self.user.follows_open()
+            || matches!(
+                id,
+                OpenFollows | RefreshFollows | PreviousFollows | NextFollows
+            )
+        {
             return self.follow_action(id, w, cx);
         }
         let preview = self.account_preview();

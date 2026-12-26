@@ -137,7 +137,10 @@ impl Desktop {
                 panel
                     .child(title(label))
                     .when(
-                        !matches!(job, Job::Read | Job::Remote(Operation::Me | Operation::Follows)),
+                        !matches!(
+                            job,
+                            Job::Read | Job::Remote(Operation::Me | Operation::Follows)
+                        ),
                         |e| e.child(note("停止等待不会撤回已经提交的操作。")),
                     )
                     .child(row().child(button(CancelAccount, "停止等待")))
@@ -448,16 +451,16 @@ impl Desktop {
                 .flex_wrap()
                 .when(active, |e| {
                     e.child(button(OpenFollows, "关注动态"))
-                    .child(self.submit_when_ready(
-                        RefreshProfile,
-                        "刷新资料",
-                        Operation::Me.seconds(who.site),
-                        cx,
-                    ))
-                    .when(who.profile.is_some_and(|p| p.email_known), |e| {
-                        e.child(button(EditProfile, "编辑个人信息"))
-                    })
-                    .child(button(ChangePassword, "修改密码"))
+                        .child(self.submit_when_ready(
+                            RefreshProfile,
+                            "刷新资料",
+                            Operation::Me.seconds(who.site),
+                            cx,
+                        ))
+                        .when(who.profile.is_some_and(|p| p.email_known), |e| {
+                            e.child(button(EditProfile, "编辑个人信息"))
+                        })
+                        .child(button(ChangePassword, "修改密码"))
                 })
                 .when(renew, |e| {
                     e.child(button(RenewLogin, if active { "续期" } else { "继续登录" }))

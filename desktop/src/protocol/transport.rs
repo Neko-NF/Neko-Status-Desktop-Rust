@@ -1,8 +1,11 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
 use super::{
-    Attachment, Basic, Error, Identity, ImageStatus, ReportContent, account::{Operation, follows}, active,
-    identity::instance, origin,
+    Attachment, Basic, Error, Identity, ImageStatus, ReportContent,
+    account::{Operation, follows},
+    active,
+    identity::instance,
+    origin,
 };
 use bytes::Bytes;
 use reqwest::{
@@ -562,7 +565,11 @@ async fn read(
             403 => Err(Problem::Forbidden),
             404 | 405 | 410 => Err(Problem::Unsupported),
             _ => {
-                let limit = if status == 200 { follows::MAX_BYTES } else { 4096 };
+                let limit = if status == 200 {
+                    follows::MAX_BYTES
+                } else {
+                    4096
+                };
                 match read_body(response, limit, Error::Invalid).await {
                     Ok(body) => follows::decode(status, &body),
                     Err(Error::Invalid) => Err(Problem::TooLarge),
@@ -595,7 +602,8 @@ async fn read(
         if status != 429 {
             let reason = Error::Unavailable(wait.unwrap_or(0));
             *observed = Some(reason);
-            if listing && status == 503
+            if listing
+                && status == 503
                 && let Ok(body) = read_body(response, 4096, Error::Unconfirmed).await
                 && let Err(follows::Problem::Disabled) = follows::decode(status, &body)
             {

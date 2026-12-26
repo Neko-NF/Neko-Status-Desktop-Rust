@@ -832,8 +832,10 @@ impl Desktop {
         if id == UpdateCenter && (self.page != Page::Settings || self.transfer.busy()) {
             return;
         }
-        if self.page == Page::Account && self.user.follows_open()
-            && !self.ask_close && matches!(id, Back | CancelAccount)
+        if self.page == Page::Account
+            && self.user.follows_open()
+            && !self.ask_close
+            && matches!(id, Back | CancelAccount)
         {
             return self.act(AccountPage, w, cx);
         }
@@ -924,11 +926,11 @@ impl Desktop {
                 return self.account_action(id, w, cx);
             }
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
-            | OpenFollows | RefreshFollows | NextFollows | PreviousFollows
-            | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
-            | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
-            | CancelAccount | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar
-            | ZoomInAvatar | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
+            | OpenFollows | RefreshFollows | NextFollows | PreviousFollows | SubmitAccount
+            | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue | RenewLogin
+            | ChangePassword | SignOut | RemoveLogin | ConfirmAccount | CancelAccount
+            | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar | ZoomInAvatar
+            | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),

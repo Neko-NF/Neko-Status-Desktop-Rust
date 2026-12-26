@@ -116,9 +116,9 @@ fn app_key(value: &str) -> bool {
         .and_then(|s| s.strip_suffix(".exe"))
         .is_some_and(|stem| {
             (1..=124).contains(&stem.len())
-                && stem.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || b"._+-".contains(&b)
-                })
+                && stem
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._+-".contains(&b))
         })
 }
 
@@ -126,8 +126,11 @@ fn label(raw: &Raw) -> Result<Zeroizing<String>, Problem> {
     if raw.get().len() > 128 * 6 + 2 {
         return Err(Problem::Invalid);
     }
-    let value = Zeroizing::new(serde_json::from_str::<String>(raw.get()).map_err(|_| Problem::Invalid)?);
-    visible(&value, 128).then_some(value).ok_or(Problem::Invalid)
+    let value =
+        Zeroizing::new(serde_json::from_str::<String>(raw.get()).map_err(|_| Problem::Invalid)?);
+    visible(&value, 128)
+        .then_some(value)
+        .ok_or(Problem::Invalid)
 }
 
 fn activity(row: &Entry<'_>) -> Result<Activity, Problem> {
@@ -163,7 +166,10 @@ fn activity(row: &Entry<'_>) -> Result<Activity, Problem> {
             continue;
         }
         let sources = array(session.devices, 1024)?;
-        if sources.iter().any(|raw| object::<Device>(raw).is_ok_and(|d| d.id > 0)) {
+        if sources
+            .iter()
+            .any(|raw| object::<Device>(raw).is_ok_and(|d| d.id > 0))
+        {
             online.push(label(session.display_name)?);
         }
     }

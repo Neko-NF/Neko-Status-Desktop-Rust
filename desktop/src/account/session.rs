@@ -314,7 +314,9 @@ impl Member {
                         delivery: Delivery::Existing,
                     };
                 }
-                if access.expires() <= now() || matches!(result, Err(account::follows::Problem::Expired)) {
+                if access.expires() <= now()
+                    || matches!(result, Err(account::follows::Problem::Expired))
+                {
                     return self.failure(Fault::Rejected(Refusal::AccessExpired));
                 }
                 Outcome {
