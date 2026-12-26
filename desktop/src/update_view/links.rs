@@ -12,8 +12,10 @@ pub(super) enum Browser {
     Idle,
     Pending {
         _task: Task<()>,
+        _view: Arc<()>,
     },
     Slow,
+    Inactive,
     Failed,
 }
 
@@ -23,6 +25,7 @@ impl Browser {
             Self::Idle => None,
             Self::Pending { .. } => Some("正在打开浏览器…"),
             Self::Slow => Some("浏览器暂未响应，请稍后查看。"),
+            Self::Inactive => Some("未打开网页。请返回主窗口后重试。"),
             Self::Failed => Some("无法打开网页。请检查默认浏览器设置后重试。"),
         }
     }
@@ -48,14 +51,24 @@ impl Desktop {
             return;
         }
         let owner = guard::Foreground::read(w);
+        let epoch = guard::generation();
+        let view = Arc::new(());
+        let pending = Arc::downgrade(&view);
         let (send, receive) = mpsc::sync_channel(1);
         let started = Instant::now();
         let run = thread::Builder::new()
             .name("project-link".into())
             .spawn(move || {
-                let ok = launch(url, owner);
+                let mut active = true;
+                let ok = launch(url, || {
+                    active = owner.valid()
+                        && pending.upgrade().is_some()
+                        && epoch == guard::generation()
+                        && started.elapsed() < Duration::from_secs(8);
+                    active
+                });
                 OPENING.store(false, Ordering::Release);
-                let _ = send.send(ok);
+                let _ = send.send(active.then_some(ok));
             });
         if run.is_err() {
             OPENING.store(false, Ordering::Release);
@@ -67,7 +80,8 @@ impl Desktop {
                         .timer(Duration::from_millis(80))
                         .await;
                     match receive.try_recv() {
-                        Ok(true) => break Browser::Idle,
+                        Ok(Some(true)) => break Browser::Idle,
+                        Ok(None) => break Browser::Inactive,
                         Err(mpsc::TryRecvError::Empty)
                             if started.elapsed() < Duration::from_secs(8) =>
                         {
@@ -82,19 +96,22 @@ impl Desktop {
                     cx.notify();
                 });
             });
-            self.updates.browser = Browser::Pending { _task: task };
+            self.updates.browser = Browser::Pending {
+                _task: task,
+                _view: view,
+            };
         }
         cx.notify();
     }
 }
 
 #[cfg(windows)]
-fn launch(url: &'static str, owner: guard::Foreground) -> bool {
-    crate::system_link::open(url, || owner.valid())
+fn launch(url: &'static str, current: impl FnOnce() -> bool) -> bool {
+    crate::system_link::open(url, current)
 }
 
 #[cfg(not(windows))]
-fn launch(_: &'static str, _: guard::Foreground) -> bool {
+fn launch(_: &'static str, _: impl FnOnce() -> bool) -> bool {
     false
 }
 
