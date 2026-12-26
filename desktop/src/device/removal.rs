@@ -11,6 +11,10 @@ pub(crate) struct Removal {
 const WAIT: Duration = Duration::from_secs(8);
 
 impl Device {
+    pub(crate) fn removal_unconfirmed(&self) -> bool {
+        matches!(self.state, State::Removing | State::RemovalFailed)
+    }
+
     pub(crate) fn remove(&mut self) -> Option<Removal> {
         if self.awaiting_pairing() || matches!(self.state, State::Removing | State::Local) {
             return None;
@@ -18,9 +22,11 @@ impl Device {
         self.clear_identity();
         let Some(vault) = self.vault.clone() else {
             self.state = State::Local;
+            self.sync_startup_menu();
             return None;
         };
         self.state = State::RemovalFailed;
+        self.sync_startup_menu();
         if self.credentials_busy() {
             return None;
         }
@@ -65,6 +71,7 @@ impl Removal {
         } else {
             State::RemovalFailed
         };
+        device.sync_startup_menu();
         true
     }
 }
@@ -84,14 +91,17 @@ mod tests {
             wall: SystemTime::now(),
         };
         assert!(!removal.done(&mut host));
+        assert!(host.removal_unconfirmed());
         removal.started -= WAIT;
         assert!(removal.done(&mut host));
         assert_eq!(host.state(), State::RemovalFailed);
         send.send(true).unwrap();
         assert!(removal.done(&mut host));
         assert_eq!(host.state(), State::RemovalFailed);
+        assert!(host.removal_unconfirmed());
         assert!(host.checked_now().is_err());
         host.remove_and_wait();
         assert_eq!(host.state(), State::Local);
+        assert!(!host.removal_unconfirmed());
     }
 }

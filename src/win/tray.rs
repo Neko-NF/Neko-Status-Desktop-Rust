@@ -14,11 +14,18 @@ pub(crate) struct Report {
     pub scope: Option<&'static str>,
     pub updating: bool,
     pub uncertain: bool,
+    pub removal: bool,
 }
 
 impl Report {
-    fn warn_on_exit(self) -> bool {
-        self.updating || self.uncertain
+    fn exit_label(self) -> &'static str {
+        if self.removal {
+            "退出，可能保留本机配对和启动授权"
+        } else if self.updating || self.uncertain {
+            "退出，可能保留启动授权"
+        } else {
+            "退出 Neko"
+        }
     }
 }
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -107,6 +114,10 @@ impl Tray {
                 wide("正在更新上报范围 · 暂停发送"),
                 wide("Neko · 正在更新上报范围，右键暂停"),
             ),
+            None if report.removal => (
+                wide("未上报 · 移除配对尚未确认"),
+                wide("Neko · 未上报，移除配对尚未确认"),
+            ),
             None if report.updating => (
                 wide("已暂停 · 正在更新启动授权"),
                 wide("Neko · 已暂停，正在更新启动授权"),
@@ -137,17 +148,13 @@ impl Tray {
                 0,
                 label.as_ptr(),
             ) != 0
-                && (self.report.warn_on_exit() == report.warn_on_exit()
+                && (self.report.exit_label() == report.exit_label()
                     || ModifyMenuW(
                         self.menu,
                         EXIT as u32,
                         MF_BYCOMMAND | MF_STRING,
                         EXIT,
-                        if report.warn_on_exit() {
-                            w!("退出，可能保留启动授权")
-                        } else {
-                            w!("退出 Neko")
-                        },
+                        wide(report.exit_label()).as_ptr(),
                     ) != 0)
                 && match (self.report.scope, report.scope) {
                     (None, Some(_)) => {
@@ -329,16 +336,19 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
                 assert_eq!(GetMenuItemID(tray.menu, 2), PAUSE as u32);
             }
         }
-        for (scope, updating, uncertain, label) in [
-            (Some("状态与截图"), true, false, "正在更新上报范围"),
-            (None, true, false, "已暂停"),
-            (None, false, true, "请核对启动授权"),
-            (None, false, false, "仅本机"),
+        for (scope, updating, uncertain, removal, label) in [
+            (Some("状态与截图"), true, false, false, "正在更新上报范围"),
+            (None, true, false, false, "已暂停"),
+            (None, false, true, false, "请核对启动授权"),
+            (None, false, true, true, "移除配对尚未确认"),
+            (None, false, false, true, "移除配对尚未确认"),
+            (None, false, false, false, "仅本机"),
         ] {
             let report = Report {
                 scope,
                 updating,
                 uncertain,
+                removal,
             };
             assert!(tray.set_report(report));
             let mut text = [0u16; 128];
@@ -354,7 +364,9 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
             assert!(len > 0);
             assert_eq!(
                 String::from_utf16_lossy(&text[..len as usize]),
-                if updating || uncertain {
+                if removal {
+                    "退出，可能保留本机配对和启动授权"
+                } else if updating || uncertain {
                     "退出，可能保留启动授权"
                 } else {
                     "退出 Neko"

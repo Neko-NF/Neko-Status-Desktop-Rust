@@ -544,7 +544,7 @@ impl Device {
         self.sharing.scope_unconfirmed()
     }
 
-    // Only these two facts cross to the native menu. Never touch WinCred
+    // Only status flags cross to the native menu. Never touch WinCred
     // from the shell thread, even when the app has no open windows.
     pub(crate) fn sync_startup_menu(&self) -> bool {
         let updating = self.narrowing_startup();
@@ -552,6 +552,7 @@ impl Device {
         crate::resident::startup_menu(
             updating,
             self.startup_close_unconfirmed || self.scope_unconfirmed(),
+            self.removal_unconfirmed(),
         );
         updating
     }
@@ -616,7 +617,7 @@ impl Device {
         self.rehearsal = None;
         self.cold_start = None;
         self.closing_startup = None;
-        self.cleared_startup();
+        self.startup_close_unconfirmed = false;
         self.identity = None;
     }
 
@@ -630,6 +631,7 @@ impl Device {
         } else {
             State::Local
         };
+        self.sync_startup_menu();
     }
 }
 
@@ -712,12 +714,15 @@ mod tests {
         drop(held);
         assert!(host.recheck());
         let held = vault.lock().unwrap();
+        host.unconfirmed_close();
         assert!(host.remove().is_none());
         assert!(host.identity.is_none());
         assert_eq!(host.state(), State::RemovalFailed);
+        assert!(host.removal_unconfirmed());
         drop(held);
         host.remove_and_wait();
         assert_eq!(host.state(), State::Local);
+        assert!(!host.removal_unconfirmed());
     }
 
     #[test]
