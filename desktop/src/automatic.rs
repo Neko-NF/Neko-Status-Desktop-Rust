@@ -230,6 +230,7 @@ impl Desktop {
         let edit = self.host.borrow().invalidate_automatic();
         match &edit {
             Ok(_) => {
+                self.host.borrow_mut().startup_close_unconfirmed = false;
                 if self.automatic.configured() {
                     self.automatic
                         .end("启动上报已关闭。核对本机设置后可重新授权。", false);
