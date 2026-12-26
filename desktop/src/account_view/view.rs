@@ -130,6 +130,8 @@ impl Desktop {
                     Job::Remote(Operation::Edit) => "正在保存并核对个人信息…",
                     Job::Remote(Operation::Me) => "正在刷新个人信息…",
                     Job::Remote(Operation::Follows) => "正在加载关注动态…",
+                    Job::Remote(Operation::FollowLookup) => "正在查找用户或应用…",
+                    Job::Remote(Operation::FollowChange) => "正在核对并更新关注设置…",
                     Job::Remote(Operation::Password) => "正在修改密码…",
                     Job::Remote(Operation::Refresh) => "正在重新验证登录…",
                     Job::Remote(Operation::Logout) => "正在退出登录…",
@@ -139,7 +141,10 @@ impl Desktop {
                     .when(
                         !matches!(
                             job,
-                            Job::Read | Job::Remote(Operation::Me | Operation::Follows)
+                            Job::Read
+                                | Job::Remote(
+                                    Operation::Me | Operation::Follows | Operation::FollowLookup
+                                )
                         ),
                         |e| e.child(note("停止等待不会撤回已经提交的操作。")),
                     )

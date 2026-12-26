@@ -6,6 +6,7 @@ use crate::protocol::{
 use crate::vault::account::{AccountError, AccountLoad};
 use Message::{Done, Problem};
 
+const FOLLOW_UNKNOWN: &str = "未确认更改是否生效，请重新查看关注动态后再决定是否重试。";
 const RECHECK: &str = "本机登录记录已变更或无法读取。请重新检查。";
 const INTERRUPTED: &str = "操作已停止。请重新检查本机的登录状态。";
 const PROFILE_UNKNOWN: &str = "未确认保存结果。请先刷新个人信息，再决定是否修改。";
@@ -17,6 +18,12 @@ impl Outcome {
         // A cancelled refresh of profile data must keep the last confirmed
         // profile. Its previous access and renewal remain usable.
         match std::mem::replace(&mut self.delivery, Delivery::Existing) {
+            Delivery::Managed(tx, result) if valid => {
+                let _ = tx.send(result);
+            }
+            Delivery::Managed(_, _) if job == Job::Remote(Operation::FollowChange) => {
+                self.message = Some(Problem(FOLLOW_UNKNOWN));
+            }
             Delivery::Follows(tx, result) if valid => {
                 // The receiver belongs to the foreground page, never the resident.
                 let _ = tx.send(result);
@@ -71,6 +78,7 @@ impl Outcome {
     pub(super) fn interrupted(job: Job) -> Self {
         let message = match job {
             Job::Remote(Operation::Password) => PASSWORD_UNKNOWN,
+            Job::Remote(Operation::FollowChange) => FOLLOW_UNKNOWN,
             Job::Remote(Operation::Edit) => PROFILE_UNKNOWN,
             Job::Register => "未确认注册结果，账号可能已创建。请先尝试登录。",
             Job::Remote(Operation::Logout) => "未确认退出结果。请检查本机的登录记录。",
@@ -297,6 +305,47 @@ impl Member {
             return State::Known(self).finish(Problem("操作太频繁，请稍后再试。"));
         }
         match action {
+            Action::Manage(task, tx) => {
+                use account::follows::Problem as Issue;
+                let Some(access) = active else {
+                    return State::Known(self).finish(Problem("请重新验证登录。"));
+                };
+                let changes = matches!(task, manage::Task::Confirm(_));
+                let result = access.manage(task, stop, || {
+                    valid() && self.material.current(permit) && valid() && access.expires() > now()
+                });
+                if valid() && !self.material.current(permit) {
+                    let why = if changes {
+                        "本机登录已变化，未确认更改。请重新检查账号和关注动态。"
+                    } else {
+                        RECHECK
+                    };
+                    return State::Unopened.finish(Problem(why));
+                }
+                if !valid() {
+                    return Outcome {
+                        state: State::Known(self),
+                        message: changes.then_some(Problem(FOLLOW_UNKNOWN)),
+                        delivery: Delivery::Existing,
+                    };
+                }
+                if access.expires() <= now()
+                    || matches!(result, Err(Issue::Expired | Issue::UnconfirmedExpired))
+                {
+                    self.access = None;
+                    let why = if changes && !matches!(result, Err(Issue::Expired)) {
+                        "登录已过期，更改结果未确认。请继续登录后查看关注动态。"
+                    } else {
+                        "登录已失效，请重新验证。"
+                    };
+                    return State::Known(self).finish(Problem(why));
+                }
+                Outcome {
+                    state: State::Known(self),
+                    message: None,
+                    delivery: Delivery::Managed(tx, result),
+                }
+            }
             Action::Follows(tx) => {
                 let Some(access) = active else {
                     return State::Known(self).finish(Problem("请重新验证登录。"));
