@@ -1,8 +1,11 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
 use super::{
-    Attachment, Basic, Error, Identity, ImageStatus, ReportContent, account::Operation, active,
-    identity::instance, origin,
+    Attachment, Basic, Error, Identity, ImageStatus, ReportContent,
+    account::{Operation, follows},
+    active,
+    identity::instance,
+    origin,
 };
 use bytes::Bytes;
 use reqwest::{
@@ -65,6 +68,7 @@ pub(super) enum Request<'a> {
         client_id: &'a str,
     },
     Me(&'a str),
+    Follows(&'a str),
     EditProfile {
         access: &'a str,
         username: Option<&'a str>,
@@ -187,11 +191,17 @@ fn report_form(key: &str, basic: Basic, extra: ReportContent) -> Result<Form, Er
     Ok(form)
 }
 
+enum Received {
+    Standard(Reply),
+    Follows(follows::Listing),
+}
+
 impl Request<'_> {
     fn operation(&self) -> Option<Operation> {
         match self {
             Self::SignIn { .. } => Some(Operation::Login),
             Self::Me(_) => Some(Operation::Me),
+            Self::Follows(_) => Some(Operation::Follows),
             Self::EditProfile { .. } | Self::EditAvatar { .. } => Some(Operation::Edit),
             Self::ChangePassword { .. } => Some(Operation::Password),
             Self::Refresh { .. } => Some(Operation::Refresh),
@@ -227,6 +237,9 @@ impl Request<'_> {
                     ],
                 )?
             }
+            Self::Follows(access) => client
+                .get(format!("{target}/api/activity/follows"))
+                .bearer_auth(access),
             Self::Me(access) => client
                 .get(format!("{target}/api/auth/me"))
                 .bearer_auth(access),
@@ -333,6 +346,31 @@ impl Request<'_> {
         stop: &AtomicBool,
         on_dispatch: impl FnOnce() -> bool,
     ) -> Result<Reply, Error> {
+        match self.exchange(target, stop, on_dispatch)? {
+            Received::Standard(reply) => Ok(reply),
+            Received::Follows(_) => Err(Error::Invalid),
+        }
+    }
+
+    pub(super) fn follows(
+        access: &str,
+        target: &str,
+        stop: &AtomicBool,
+        on_dispatch: impl FnOnce() -> bool,
+    ) -> follows::Listing {
+        match Request::Follows(access).exchange(target, stop, on_dispatch) {
+            Ok(Received::Follows(list)) => list,
+            Ok(Received::Standard(_)) => Err(follows::Problem::Invalid),
+            Err(error) => Err(follows::Problem::Transport(error)),
+        }
+    }
+
+    fn exchange(
+        self,
+        target: &str,
+        stop: &AtomicBool,
+        on_dispatch: impl FnOnce() -> bool,
+    ) -> Result<Received, Error> {
         active(stop)?;
         check_origin(target)?;
         let runtime = Builder::new_current_thread()
@@ -430,7 +468,16 @@ fn retry_after(value: &str, now: SystemTime) -> Option<u64> {
     (seconds > 0).then_some(seconds.min(86_400))
 }
 
-async fn read_json(mut response: reqwest::Response, limit: usize) -> Result<Reply, Error> {
+async fn read_json(response: reqwest::Response, limit: usize) -> Result<Reply, Error> {
+    let bytes = read_body(response, limit, Error::Unconfirmed).await?;
+    serde_json::from_slice(&bytes).map_err(|_| Error::Unconfirmed)
+}
+
+async fn read_body(
+    mut response: reqwest::Response,
+    limit: usize,
+    too_large: Error,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
     let headers = response.headers();
     let media = headers
         .get(CONTENT_TYPE)
@@ -452,7 +499,7 @@ async fn read_json(mut response: reqwest::Response, limit: usize) -> Result<Repl
         })
         .transpose()?;
     if declared.is_some_and(|n| n > limit) {
-        return Err(Error::Unconfirmed);
+        return Err(too_large);
     }
     let reserve = if limit == MAX_SESSION_REPLY {
         limit
@@ -462,14 +509,23 @@ async fn read_json(mut response: reqwest::Response, limit: usize) -> Result<Repl
     let mut bytes = Zeroizing::new(Vec::with_capacity(declared.unwrap_or(reserve)));
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unconfirmed)? {
         if chunk.len() > limit - bytes.len() {
-            return Err(Error::Unconfirmed);
+            return Err(too_large);
+        }
+        // A chunked response can include many avatars. Wipe the previous
+        // allocation when growing, without reserving the full limit up front.
+        let next = bytes.len() + chunk.len();
+        if next > bytes.capacity() {
+            let capacity = next.max(2 * bytes.capacity()).min(limit);
+            let mut grown = Zeroizing::new(Vec::with_capacity(capacity));
+            grown.extend_from_slice(&bytes);
+            bytes = grown;
         }
         bytes.extend_from_slice(&chunk);
     }
     if declared.is_some_and(|n| n != bytes.len()) {
         return Err(Error::Unconfirmed);
     }
-    serde_json::from_slice(&bytes).map_err(|_| Error::Unconfirmed)
+    Ok(bytes)
 }
 
 // The pinned login and signup routes return the remaining delay in a
@@ -497,10 +553,31 @@ async fn read(
     url: &Url,
     kind: ResponseKind,
     observed: &mut Option<Error>,
-) -> Result<Reply, Error> {
+) -> Result<Received, Error> {
     let status = response.status().as_u16();
     if response.url() != url || (300..400).contains(&status) {
         return Err(Error::Unconfirmed);
+    }
+    let listing = kind == ResponseKind::Account(Operation::Follows);
+    if listing && matches!(status, 200 | 401 | 403 | 404 | 405 | 410) {
+        use follows::Problem;
+        let result = match status {
+            403 => Err(Problem::Forbidden),
+            404 | 405 | 410 => Err(Problem::Unsupported),
+            _ => {
+                let limit = if status == 200 {
+                    follows::MAX_BYTES
+                } else {
+                    4096
+                };
+                match read_body(response, limit, Error::Invalid).await {
+                    Ok(body) => follows::decode(status, &body),
+                    Err(Error::Invalid) => Err(Problem::TooLarge),
+                    Err(_) => Err(Problem::Invalid),
+                }
+            }
+        };
+        return Ok(Received::Follows(result));
     }
     if let ResponseKind::Account(operation) = kind
         && (status == 401 || (operation == Operation::Edit && status == 409))
@@ -511,7 +588,7 @@ async fn read(
                 .refusal(status, &reply)
                 .ok_or(Error::Unconfirmed)?,
         );
-        return Ok(reply);
+        return Ok(Received::Standard(reply));
     }
     if matches!(status, 401 | 403) {
         return Err(Error::Rejected);
@@ -525,6 +602,13 @@ async fn read(
         if status != 429 {
             let reason = Error::Unavailable(wait.unwrap_or(0));
             *observed = Some(reason);
+            if listing
+                && status == 503
+                && let Ok(body) = read_body(response, 4096, Error::Unconfirmed).await
+                && let Err(follows::Problem::Disabled) = follows::decode(status, &body)
+            {
+                return Ok(Received::Follows(Err(follows::Problem::Disabled)));
+            }
             return Err(reason);
         }
         let mut reason = Error::Limited(wait.unwrap_or(60));
@@ -574,7 +658,7 @@ async fn read(
     if !(200..300).contains(&status) {
         return Err(Error::Unconfirmed);
     }
-    Ok(reply)
+    Ok(Received::Standard(reply))
 }
 
 // Retain nullable fields without constructing a preferences tree.

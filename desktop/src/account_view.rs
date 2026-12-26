@@ -7,6 +7,7 @@ use crate::{
     protocol::account::Operation,
 };
 mod editor;
+mod follows;
 mod photo;
 mod profile;
 mod view;
@@ -23,6 +24,7 @@ struct Deadlines {
 #[derive(Default)]
 pub(super) struct Panel {
     editor: Option<Editor>,
+    follows: Option<follows::Feed>,
     avatar: Option<photo::EditSession>,
     icon: Option<Arc<RenderImage>>,
     confirm: Option<(Intent, Instant)>,
@@ -53,6 +55,7 @@ impl Panel {
 
     pub fn editing(&self) -> bool {
         self.avatar.is_some()
+            || self.follows_open()
             || self.confirm.is_some()
             || self.waiting
             || self
@@ -62,7 +65,9 @@ impl Panel {
     }
 
     pub fn scroll_step(&self) -> usize {
-        if self.waiting {
+        if let Some(feed) = &self.follows {
+            feed.scroll_step()
+        } else if self.waiting {
             7
         } else if let Some(draft) = &self.avatar {
             draft.step()
@@ -244,6 +249,7 @@ impl Desktop {
                     false,
                 )
             }
+            None if self.user.follows_open() => (Operation::Follows.seconds(who.site), false),
             None => (Operation::Me.seconds(who.site), false),
         };
         Deadlines {
@@ -259,6 +265,7 @@ impl Desktop {
         if (!deadlines.active
             && (focused(ChangePassword)
                 || focused(RefreshProfile)
+                || focused(OpenFollows)
                 || focused(EditProfile)
                 || focused(EditAvatar)
                 || (self.user.edits_profile()
@@ -296,6 +303,7 @@ impl Desktop {
                         if s.page != Page::Account
                             || (!w.is_window_active() && !s.user.awaiting_avatar_source())
                             || !w.is_visible()
+                            || (s.user.follows_open() && !guard::Foreground::read(w).valid())
                             || s.user.epoch != guard::generation()
                         {
                             s.restore_account_focus(w, cx);
@@ -308,6 +316,9 @@ impl Desktop {
                         // that consumes the result.
                         if finished || (s.user.waiting && !s.host.borrow().account.busy()) {
                             s.after_account(w, cx);
+                        }
+                        if !s.user.waiting {
+                            s.expire_follows(w, cx);
                         }
                         let updating_avatar = s.poll_avatar(w, cx);
                         let testing = s.poll_account_test(w, cx);
@@ -349,6 +360,9 @@ impl Desktop {
     }
 
     fn after_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.finish_follows(w, cx) {
+            return;
+        }
         self.refresh_avatar(cx);
         let preview = self.account_preview();
         if self.user.edits_profile()
@@ -417,7 +431,10 @@ impl Desktop {
         let window = guard::Foreground::read(w);
         let result = self.host.borrow_mut().account.start(action, window);
         match result {
-            Ok(()) => {
+            Ok(revision) => {
+                if let Some(feed) = &mut self.user.follows {
+                    feed.revision = revision;
+                }
                 self.user.waiting = true;
                 self.keys[CancelAccount as usize].focus(w, cx);
             }
@@ -459,6 +476,14 @@ impl Desktop {
                 }
             }
             return;
+        }
+        if self.user.follows_open()
+            || matches!(
+                id,
+                OpenFollows | RefreshFollows | PreviousFollows | NextFollows
+            )
+        {
+            return self.follow_action(id, w, cx);
         }
         let preview = self.account_preview();
         if !preview && (self.user.avatar.is_some() || id == EditAvatar) {

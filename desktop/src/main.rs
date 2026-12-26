@@ -239,6 +239,10 @@ enum Intent {
     AccountAddress,
     SubmitAccount,
     RefreshProfile,
+    OpenFollows,
+    RefreshFollows,
+    PreviousFollows,
+    NextFollows,
     EditProfile,
     UseServerValue,
     KeepDraftValue,
@@ -828,6 +832,13 @@ impl Desktop {
         if id == UpdateCenter && (self.page != Page::Settings || self.transfer.busy()) {
             return;
         }
+        if self.page == Page::Account
+            && self.user.follows_open()
+            && !self.ask_close
+            && matches!(id, Back | CancelAccount)
+        {
+            return self.act(AccountPage, w, cx);
+        }
         if id == Back && self.page == Page::Updates && !self.ask_close && self.updates.reading() {
             return self.leave_reader(w, cx);
         }
@@ -915,10 +926,11 @@ impl Desktop {
                 return self.account_action(id, w, cx);
             }
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
-            | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
-            | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
-            | CancelAccount | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar
-            | ZoomInAvatar | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
+            | OpenFollows | RefreshFollows | NextFollows | PreviousFollows | SubmitAccount
+            | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue | RenewLogin
+            | ChangePassword | SignOut | RemoveLogin | ConfirmAccount | CancelAccount
+            | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar | ZoomInAvatar
+            | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
@@ -1556,6 +1568,7 @@ impl Desktop {
         let now = self.now();
         let current = self.history.current(now);
         let title = match self.page {
+            Page::Account if self.user.follows_open() => "关注动态",
             Page::Account => "账号",
             Page::Privacy => "上报与隐私",
             Page::Notices => "本机提醒",
@@ -1574,7 +1587,9 @@ impl Desktop {
                 .child(text(name, 14., p.text))
                 .child(bold(value, 14., p.text))
         };
-        let back_label = if self.page == Page::Updates && self.updates.reading() {
+        let back_label = if self.page == Page::Account && self.user.follows_open() {
+            "返回账号"
+        } else if self.page == Page::Updates && self.updates.reading() {
             "返回更新中心"
         } else if self.page == Page::Updates {
             "返回设置"
