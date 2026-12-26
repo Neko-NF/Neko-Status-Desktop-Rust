@@ -541,8 +541,9 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
     if !checked() {
         return Err(Error::Cancelled);
     }
-    let result = g.validate_device(state, checked).and_then(|()| {
-        if !checked() {
+    let result = g.validate_device(state, checked).and_then(|device_id| {
+        let same_device = lock(state).accept_device(g, device_id);
+        if !same_device || !checked() {
             return Err(Error::Cancelled);
         }
         let retry = lock(state).retrying();
@@ -551,16 +552,9 @@ fn attempt(state: &Mutex<Ledger>, g: &Arc<Grant>) -> Result<ImageStatus, Error> 
         let (extra, sent) = g
             .collect(retry, || lock(state).current(g))
             .ok_or(Error::Cancelled)?;
-        let expected_device = g.startup.as_ref().map(Resume::device_id);
-        protocol::report(
-            &g.origin,
-            &g.key,
-            expected_device,
-            base,
-            extra,
-            &g.stop,
-            || allowed(state, g, Some((sent, sampled))),
-        )
+        protocol::report(&g.origin, &g.key, device_id, base, extra, &g.stop, || {
+            allowed(state, g, Some((sent, sampled)))
+        })
     });
     if checked() {
         result

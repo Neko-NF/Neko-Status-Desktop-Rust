@@ -407,7 +407,7 @@ fn loopback_validation_then_conflict_or_withdrawal_never_confirms() {
             validation,
             200,
             "",
-            r#"{"success":true,"valid":true,"fingerprintMatch":true}"#,
+            r#"{"success":true,"valid":true,"deviceId":27,"fingerprintMatch":true}"#,
         );
         if !conflict {
             let (mut report, data) =
@@ -420,7 +420,7 @@ fn loopback_validation_then_conflict_or_withdrawal_never_confirms() {
             // acknowledgement cannot change this record.
             let _ = write!(
                 report,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{\"success\":true}}"
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{\"success\":true,\"deviceId\":27}}"
             );
         }
         let timeout = Instant::now() + Duration::from_secs(5);
@@ -436,6 +436,106 @@ fn loopback_validation_then_conflict_or_withdrawal_never_confirms() {
         } else {
             assert!(sharing.snapshot().receipt.contains("结果未知"));
         }
+    }
+}
+
+#[test]
+fn device_follows_the_same_grant_across_retry_and_narrowing_but_not_replacement() {
+    let mut state = Ledger::default();
+    let mut grant = synthetic();
+    grant.scope.app = AppMode::WithTitle;
+    let old = Arc::new(grant);
+    assert!(state.begin(old.clone()));
+    assert!(state.accept_device(&old, 27));
+    state.finish(Err(Error::Network));
+    let reduced = state.narrow(old.id, Withdrawal::App).unwrap();
+    assert!(state.retry(old.id));
+    assert!(!state.accept_device(&old, 35));
+    assert!(state.active());
+    assert!(!state.accept_device(&reduced, 35));
+    let stopped = state.snapshot();
+    assert!(!stopped.active && !stopped.can_retry && stopped.start_issue.is_none());
+    assert!(stopped.detail.contains("设备已变化"));
+    assert!(stopped.history.is_empty());
+
+    let next = Arc::new(synthetic());
+    assert!(state.begin(next.clone()));
+    assert!(!state.accept_device(&reduced, 27));
+    assert!(state.accept_device(&next, 35));
+    assert!(state.accept_device(&next, 35));
+}
+
+#[test]
+fn a_different_device_at_startup_requires_review_before_collecting() {
+    use crate::protocol::tests::{FP, Fixture, answer};
+    let server = Fixture::new();
+    let mut grant = automatic();
+    Arc::get_mut(&mut grant).unwrap().origin = server.target();
+    let ledger = Mutex::new(Ledger::default());
+    assert!(lock(&ledger).begin(grant.clone()));
+    let outcome = thread::scope(|scope| {
+        let worker = scope.spawn(|| grant.validate_device(&ledger, || true));
+        let route = format!("GET /api/device/validate?fingerprint={FP}");
+        let (stream, _) = server.receive(&route, Some("Bearer fixture-key"));
+        answer(
+            stream,
+            200,
+            "",
+            r#"{"success":true,"valid":true,"deviceId":27,"fingerprintMatch":true,"boundFingerprint":"c0aaa526...e2fd"}"#,
+        );
+        worker.join().unwrap()
+    });
+    assert_eq!(outcome, Err(Error::Unconfirmed));
+    let summary = lock(&ledger).snapshot();
+    assert!(!summary.active && !summary.can_retry && summary.start_issue.is_none());
+    assert!(summary.detail.contains("请核对设备"));
+    assert!(summary.history.is_empty());
+    assert!(server.idle());
+}
+
+#[test]
+fn incomplete_device_checks_and_unrelated_receipts_stop_without_losing_pairing() {
+    use crate::protocol::tests::{FP, Fixture, answer};
+    let checked = r#"{"success":true,"valid":true,"deviceId":27,"fingerprintMatch":false,"boundFingerprint":null}"#;
+    let incomplete = r#"{"success":true,"valid":true,"fingerprintMatch":true}"#;
+    for (status, check, report) in [
+        (200, incomplete, None),
+        (202, checked, None),
+        (200, checked, Some(r#"{"success":true}"#)),
+        (200, checked, Some(r#"{"success":true,"deviceId":28}"#)),
+    ] {
+        let server = Fixture::new();
+        let mut sharing = Sharing::default();
+        let grant = Arc::new(Grant {
+            origin: server.target(),
+            ..synthetic()
+        });
+        let id = grant.id;
+        assert!(lock(&sharing.state).begin(grant.clone()));
+        let auth = Some("Bearer fixture-key");
+        let outcome = thread::scope(|scope| {
+            let worker = scope.spawn(|| attempt(&sharing.state, &grant));
+            let route = format!("GET /api/device/validate?fingerprint={FP}");
+            let (stream, _) = server.receive(&route, auth);
+            answer(stream, status, "", check);
+            if let Some(body) = report {
+                let (stream, data) = server.receive("POST /api/v2/status/report", auth);
+                assert_eq!(data["deviceFingerprint"], "");
+                answer(stream, 200, "", body);
+            }
+            worker.join().unwrap()
+        });
+        assert_eq!(outcome, Err(Error::Unconfirmed));
+        lock(&sharing.state).finish(outcome);
+        let s = sharing.snapshot();
+        assert!(!s.active && !s.can_retry && s.start_issue.is_none());
+        assert!(!sharing.retry(id));
+        assert_eq!(s.history.len(), usize::from(report.is_some()));
+        if report.is_some() {
+            assert!(s.receipt.contains("结果未知"));
+        }
+        assert!(grant.stop.load(Ordering::Acquire));
+        assert!(server.idle());
     }
 }
 
@@ -465,10 +565,10 @@ fn confirmed_session_exits_once_under_the_same_runtime_identity() {
         validation,
         200,
         "",
-        r#"{"success":true,"valid":true,"fingerprintMatch":true}"#,
+        r#"{"success":true,"valid":true,"deviceId":27,"fingerprintMatch":true}"#,
     );
     let (report, data) = fixture.receive("POST /api/v2/status/report", Some("Bearer fixture-key"));
-    answer(report, 200, "", r#"{"success":true}"#);
+    answer(report, 200, "", r#"{"success":true,"deviceId":27}"#);
     let deadline = Instant::now() + Duration::from_secs(5);
     while sharing.snapshot().status != "状态已确认" {
         assert!(Instant::now() < deadline);
@@ -821,7 +921,7 @@ fn manual_retry_revalidates_then_sends_base_only_and_respects_a_new_limit() {
         stream,
         200,
         "",
-        r#"{"success":true,"valid":true,"fingerprintMatch":true}"#,
+        r#"{"success":true,"valid":true,"deviceId":27,"fingerprintMatch":true}"#,
     );
     let (stream, data) = fixture.receive("POST /api/v2/status/report", auth);
     assert_eq!(data["appName"], "隐身模式");

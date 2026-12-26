@@ -47,6 +47,7 @@ struct Receipt {
 #[derive(Default)]
 pub(super) struct Ledger {
     grant: Option<Arc<Grant>>,
+    checked_device: Option<i32>,
     stage: Stage,
     next: Option<Instant>,
     limits: VecDeque<(String, Instant)>,
@@ -75,6 +76,19 @@ impl Ledger {
 
     pub(super) fn current(&mut self, grant: &Arc<Grant>) -> bool {
         self.grant.as_ref().is_some_and(|g| Arc::ptr_eq(g, grant)) && self.active()
+    }
+
+    // An old worker may still be unwinding an HTTP call. Only the exact
+    // current grant may establish the target, even after a scope change.
+    pub(super) fn accept_device(&mut self, grant: &Arc<Grant>, device_id: i32) -> bool {
+        if !self.current(grant) {
+            return false;
+        }
+        if *self.checked_device.get_or_insert(device_id) == device_id {
+            return true;
+        }
+        self.halt(Stage::Blocked("设备已变化，本次未发送。请重新核对设备。"));
+        false
     }
 
     pub(super) fn cancel_unstarted(&mut self) {
@@ -125,6 +139,7 @@ impl Ledger {
 
     pub(super) fn halt(&mut self, stage: Stage) -> Option<Arc<Grant>> {
         let grant = self.grant.take()?;
+        self.checked_device = None;
         grant.stop.store(true, Ordering::Release);
         // Release the sleeping worker's key even when the next attempt is hours away.
         if let Some(thread) = grant.scheduler.get() {
@@ -249,7 +264,9 @@ impl Ledger {
             Stage::Waiting(_) | Stage::Limited => self.stage,
             _ => Stage::Reduced,
         };
+        let checked_device = self.checked_device;
         self.halt(stage);
+        self.checked_device = checked_device;
         if !matches!(stage, Stage::Waiting(_)) {
             self.before_report = true;
         }
@@ -318,9 +335,15 @@ impl Ledger {
             Err(Error::Conflict | Error::Rejected | Error::Invalid) => {
                 self.halt(Stage::Denied);
             }
-            Err(Error::Unconfirmed) if grant.startup.is_some() && !self.before_report => {
+            Err(Error::Unconfirmed) if grant.single.is_none() => {
                 self.halt(Stage::Blocked(
-                    "未收到此设备的有效回执，已暂停上报。请核对设备。",
+                    if self.before_report && grant.startup.is_some() {
+                        "未能确认启动时的配对设备。本次未发送，请核对设备。"
+                    } else if self.before_report {
+                        "本次未发送。请检查服务器地址和配对设备。"
+                    } else {
+                        "未收到此设备的有效回执，已暂停上报。请核对设备。"
+                    },
                 ));
             }
             Err(Error::Identity) => {

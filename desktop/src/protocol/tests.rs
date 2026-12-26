@@ -667,11 +667,11 @@ fn cancel_while_waiting_drops_the_request_and_prevents_exchange() {
 }
 
 #[test]
-fn scheduled_reports_with_saved_authorization_need_the_same_device_receipt() {
+fn all_scheduled_reports_need_the_same_device_receipt() {
     for (body, expected) in [
         (r#"{"success":true,"deviceId":81}"#, Ok(ImageStatus::None)),
         (r#"{"success":true}"#, Err(Error::Unconfirmed)),
-        (r#"{"success":true,"deviceId":82}"#, Err(Error::Conflict)),
+        (r#"{"success":true,"deviceId":82}"#, Err(Error::Unconfirmed)),
         (
             r#"{"success":true,"deviceId":"81"}"#,
             Err(Error::Unconfirmed),
@@ -683,7 +683,7 @@ fn scheduled_reports_with_saved_authorization_need_the_same_device_receipt() {
             report(
                 &target,
                 "fixture-key",
-                Some(81),
+                81,
                 basic(),
                 Attachment::default(),
                 &AtomicBool::new(false),
@@ -705,7 +705,7 @@ fn never_report_an_unobserved_charge_or_screen_as_a_fact() {
             report(
                 &target,
                 "fixture-key",
-                None,
+                7,
                 Basic {
                     away: false,
                     battery: None,
@@ -725,7 +725,7 @@ fn never_report_an_unobserved_charge_or_screen_as_a_fact() {
             data.get("screenStatus"),
             screen.map(|_| json!("off")).as_ref()
         );
-        answer(stream, 200, "", r#"{"success":true}"#);
+        answer(stream, 200, "", r#"{"success":true,"deviceId":7}"#);
         assert_eq!(worker.join().unwrap(), Ok(ImageStatus::None));
     }
 }
@@ -759,7 +759,7 @@ fn late_revocation_blocks_every_route_before_dispatch() {
         report(
             &target,
             "fixture",
-            None,
+            7,
             basic(),
             Attachment::fixture(AppMode::WithTitle, true),
             &stop,
@@ -803,7 +803,7 @@ fn manual_report_consumes_the_reviewed_png_once_without_app_data() {
         (
             200,
             Some(replace("/deviceId", json!(8))),
-            Err(Error::Conflict),
+            Err(Error::Unconfirmed),
         ),
         (200, Some(json!({"success":true})), Err(Error::Unconfirmed)),
         (
@@ -910,7 +910,7 @@ fn a_known_limit_outlives_the_grant_and_covers_manual_and_periodic_reports() {
                 report(
                     &site,
                     "fixture",
-                    None,
+                    7,
                     basic(),
                     Attachment::default(),
                     &stop,
@@ -949,7 +949,7 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
         (
             200,
             "",
-            r#"{"success":true,"screenshot":{"uploaded":true}}"#,
+            r#"{"success":true,"deviceId":7,"screenshot":{"uploaded":true}}"#,
             Ok(ImageStatus::None),
         ),
         (
@@ -985,7 +985,7 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
             report(
                 &target,
                 "fixture-key",
-                None,
+                7,
                 basic(),
                 Attachment::default(),
                 &AtomicBool::new(false),
@@ -1009,47 +1009,74 @@ fn report_never_rebinds_and_does_not_confirm_takeover_or_rejection() {
 
 #[test]
 fn app_mode_and_protected_image_travel_independently_and_acknowledge_separately() {
+    let size = Attachment::fixture(AppMode::Off, true)
+        .screen
+        .unwrap()
+        .as_ref()
+        .len();
+    let uploaded = |id, bytes| {
+        json!({"success":true, "deviceId":7, "screenshot":{
+            "uploaded":true, "error":null, "size":bytes,
+            "path":format!("/uploads/screenshots/1/{id}/screenshot_123.png")
+        }})
+        .to_string()
+    };
+    let stored = uploaded(7, size);
+    let elsewhere = uploaded(8, size);
+    let wrong_size = uploaded(7, size + 1);
     for (app, screen, reply, expected) in [
         (
             AppMode::Name,
             false,
-            r#"{"success":true}"#,
+            r#"{"success":true,"deviceId":7}"#,
             Ok(ImageStatus::None),
         ),
         (
             AppMode::Name,
             true,
-            r#"{"success":true,"screenshot":{"uploaded":true}}"#,
+            stored.as_str(),
             Ok(ImageStatus::Stored),
-        ),
-        (
-            AppMode::WithTitle,
-            false,
-            r#"{"success":true,"screenshot":{"uploaded":false}}"#,
-            Ok(ImageStatus::None),
         ),
         (
             AppMode::Off,
             true,
-            r#"{"success":true,"screenshot":{"uploaded":true,"error":"Database update failed"}}"#,
-            Ok(ImageStatus::Failed),
-        ),
-        (
-            AppMode::WithTitle,
-            true,
-            r#"{"success":true,"screenshot":{"uploaded":true,"error":null}}"#,
-            Ok(ImageStatus::Stored),
-        ),
-        (
-            AppMode::WithTitle,
-            true,
-            r#"{"success":true}"#,
+            elsewhere.as_str(),
             Ok(ImageStatus::Unknown),
         ),
         (
             AppMode::WithTitle,
             true,
-            r#"{"success":true,"screenshot":{"uploaded":true},"takeover":{"occurred":true}}"#,
+            wrong_size.as_str(),
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            AppMode::WithTitle,
+            false,
+            r#"{"success":true,"deviceId":7,"screenshot":{"uploaded":false}}"#,
+            Ok(ImageStatus::None),
+        ),
+        (
+            AppMode::Off,
+            true,
+            r#"{"success":true,"deviceId":7,"screenshot":{"uploaded":true,"error":"Database update failed"}}"#,
+            Ok(ImageStatus::Failed),
+        ),
+        (
+            AppMode::WithTitle,
+            true,
+            r#"{"success":true,"deviceId":7,"screenshot":{"uploaded":true,"error":null}}"#,
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            AppMode::WithTitle,
+            true,
+            r#"{"success":true,"deviceId":7}"#,
+            Ok(ImageStatus::Unknown),
+        ),
+        (
+            AppMode::WithTitle,
+            true,
+            r#"{"success":true,"deviceId":7,"screenshot":{"uploaded":true},"takeover":{"occurred":true}}"#,
             Err(Error::Conflict),
         ),
     ] {
@@ -1059,7 +1086,7 @@ fn app_mode_and_protected_image_travel_independently_and_acknowledge_separately(
             report(
                 &target,
                 "fixture-key",
-                None,
+                7,
                 basic(),
                 Attachment::fixture(app, screen),
                 &AtomicBool::new(false),
@@ -1237,11 +1264,11 @@ fn isolated_server_import_round_trip() {
         (AppMode::Off, false),
         (AppMode::Name, false),
     ] {
-        validate(target, &key, &stop, || true).expect("binding");
+        let id = validate(target, &key, &stop, || true).expect("binding");
         let image = report(
             target,
             &key,
-            None,
+            id,
             Basic {
                 away: false,
                 battery: Some(86),
@@ -1299,7 +1326,7 @@ fn isolated_server_import_manual() {
         ),
         Ok(ImageStatus::Stored)
     );
-    validate(target, &key, &stop, || true).expect("binding");
+    let id = validate(target, &key, &stop, || true).expect("binding");
     let later = Basic {
         away: false,
         ..basic()
@@ -1308,7 +1335,7 @@ fn isolated_server_import_manual() {
         report(
             target,
             &key,
-            None,
+            id,
             later,
             Attachment::default(),
             &stop,

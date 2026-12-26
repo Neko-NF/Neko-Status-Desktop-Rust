@@ -298,7 +298,7 @@ pub fn pair(
     let cooldown = pairing_delay(matches!(&credentials, Credentials::Account { .. }));
     cooldown.run(target, || match &mut credentials {
         Credentials::Key(key) if valid_key(key) => {
-            validate(target, key, stop, foreground)?;
+            binding_reply(target, key, stop, foreground)?;
             Ok(std::mem::take(key))
         }
         Credentials::Account { username, password }
@@ -317,14 +317,14 @@ pub fn pair(
     })
 }
 
-/// Run before every collection. Accept only an explicitly matched or unbound
-/// fingerprint. The caller owns the grant and rechecks it at each dispatch.
-pub fn validate(
+// A key can be paired using an explicit binding decision. Sharing also
+// requires the identity of the device the server has just checked.
+fn binding_reply(
     target: &str,
     key: &str,
     stop: &AtomicBool,
     on_dispatch: impl FnOnce() -> bool,
-) -> Result<(), Error> {
+) -> Result<Reply, Error> {
     active(stop)?;
     transport::check_origin(target)?;
     if !valid_key(key) {
@@ -337,7 +337,29 @@ pub fn validate(
     }
     .dispatch(target, stop, on_dispatch)?;
     binding(&reply)?;
-    active(stop)
+    if reply.http_status != Some(200)
+        || ["error", "errorCode", "code", "warningMessage"]
+            .iter()
+            .any(|name| !reply[*name].is_null())
+    {
+        return Err(Error::Unconfirmed);
+    }
+    active(stop)?;
+    Ok(reply)
+}
+
+pub fn validate(
+    target: &str,
+    key: &str,
+    stop: &AtomicBool,
+    on_dispatch: impl FnOnce() -> bool,
+) -> Result<i32, Error> {
+    let reply = binding_reply(target, key, stop, on_dispatch)?;
+    reply["deviceId"]
+        .as_i64()
+        .and_then(|id| i32::try_from(id).ok())
+        .filter(|&id| id > 0)
+        .ok_or(Error::Unconfirmed)
 }
 
 /// The basic grant never includes foreground or image data.
@@ -369,7 +391,7 @@ enum ReportContent {
 pub fn report(
     target: &str,
     key: &str,
-    expected_device: Option<i32>,
+    device_id: i32,
     basic: Basic,
     extra: Attachment,
     stop: &AtomicBool,
@@ -380,7 +402,7 @@ pub fn report(
         key,
         basic,
         ReportContent::Scheduled(extra),
-        expected_device,
+        device_id,
         stop,
         on_dispatch,
     )
@@ -402,7 +424,7 @@ pub fn report_once(
         key,
         basic,
         ReportContent::Manual(image),
-        Some(device_id),
+        device_id,
         stop,
         on_dispatch,
     )
@@ -413,17 +435,15 @@ fn send_report(
     key: &str,
     basic: Basic,
     extra: ReportContent,
-    device_id: Option<i32>,
+    device_id: i32,
     stop: &AtomicBool,
     on_dispatch: impl FnOnce() -> bool,
 ) -> Result<ImageStatus, Error> {
     if !valid_key(key)
+        || device_id <= 0
         || basic.battery.is_some_and(|level| level > 100)
         || !matches!(basic.screen, None | Some("on" | "off"))
     {
-        return Err(Error::Invalid);
-    }
-    if device_id.is_some_and(|id| id <= 0) {
         return Err(Error::Invalid);
     }
     let image_size = match &extra {
@@ -448,18 +468,17 @@ fn send_report(
     {
         return Err(Error::Unconfirmed);
     }
-    if let Some(expected) = device_id {
-        let actual = reply["deviceId"].as_i64().ok_or(Error::Unconfirmed)?;
-        if actual != i64::from(expected) {
-            return Err(Error::Conflict);
-        }
+    // A receipt for another device cannot confirm delivery or prove that
+    // our stored key was taken over. Only an explicit rejection can do that.
+    if reply["deviceId"].as_i64() != Some(i64::from(device_id)) {
+        return Err(Error::Unconfirmed);
     }
     active(stop)?;
     Ok(match image_size {
         None => ImageStatus::None,
         Some(n)
             if reply.image == ImageStatus::Stored
-                && device_id.is_some_and(|id| reply.stored_image != Some((id, n as u64))) =>
+                && reply.stored_image != Some((device_id, n as u64)) =>
         {
             ImageStatus::Unknown
         }
