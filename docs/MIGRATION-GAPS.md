@@ -16,7 +16,7 @@
 |07、08、12|S v2/status/report 需要 multipart 的 data.deviceKey，保存前删除。相同 appName 且相隔不足 10 分钟可合并。缺图或媒体可能沿用旧值。devices 用小于 5 分钟，widget/status 用 15 分钟。|空库确认仅应用的名称，图像停发后旧图可留存。核对显示分组和真实屏幕、电池缺测。状态成功不推断图片成功。校验 lifecycle 事件回显，断网和撤销后不补传，不承诺立即离线或删除旧图。独立 device/meta 不得绕过停发。|
 |09–11|16×10 保护图仍可看出背景布局。只开图也须本地读前台程序名。已支持窗口列表和选择本机程序。Windows Shell 自己管理文件浏览和图标加载。应用不读取所选文件或解开快捷方式。可拖准星到目标，只查松开时的窗口。待实测混合 DPI、负坐标和遮挡。有名单且本轮允许截图时另核对主屏相交进程。透明、遮挡、瞬态和跨屏有误判风险。定时只用保护图，清晰图须手动预览最终 PNG 并再次确认，旧授权和截图不导入。S 保留上次图片，取消不能撤回在途请求。|GPUI 合成小窗复验了查看中途滚走不能解锁。每次检查只看到当时的遮挡，无法证明帧已真正呈现或捕获检查间隙的变化。Windows 上核对主屏、预览键盘焦点、缩放裁切、虚拟桌面切换、快捷键冲突、失焦、最终像素、单次确认、遮挡与整张跳过。验证定时和自动仅发送保护图，独立间隔生效，失败不回落原图。|
 |13–15、37|已加入 WTS 注册重试、托盘退出先停及终止错误引导，新增托盘与显示监听重试，开机启动项回读，需核实登录和托盘失效退路。旧版延迟自动上报涉及持久权限。|托盘先撤权再退出，监测可恢复，失败引向配对或重开。测单次截图短于采样周期时托盘提示是否及时更新，以及 Explorer、休眠、弱网、429、改密、到期、无托盘与登录项冲突。逐项记住上报默认关闭。确认仅在目标、账号或设备身份、规则和授权一致时才可显示倒计时。倒计时中不联网、无敏感采集。不可见、取消、过期或撤销均不启动。|
-|16、19–21|已可预览不同来源，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先补窗口行为、通知和更新偏好，实测 Windows 字形和混合 DPI。|
+|16、19–21|已可预览不同来源，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先复核关闭方式、系统推送通知、勿扰与更新偏好，实测 Windows 字形和混合 DPI。|
 |18|本机只看 Windows 标明已连接的硬件以太网、无线局域网和移动宽带。未实测驱动误标、桥接和虚拟化直通。旧版无独立网速偏好。|对齐任务管理器单位和时间窗，分开验证零流量、缺样本、睡眠、换卡、禁用再启用、驱动无响应和后台开销。|
 |22、23|已接手动检查和下载。缺发布者验证、正式安装、可信升级和回退。当前仅接受稳定版 ZIP 与 SHA256SUMS.txt 两项。增减发行附件须同步调整。|按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、NTFS 下载标记、磁盘不足、断网、休眠、坏包拒绝、断电后回退和干净卸载。|
 
@@ -52,7 +52,7 @@
 | `enableAutoStart` false、`minimizeOnAutoStart` false、`startupDelayMs` 5000、`enableAutoServiceStart` false | 登录项读 Windows Run，不在 JSON | 不复制启动项或自动上报。Rust 登录启动需本人设置、识别其它安装、可撤销。默认登录后留在托盘。本人单独启用 37 后显示窗口，前台 15 秒可取消。旧延时不带入，绝不隐藏倒计时。 |
 | 37 启动后上报 | 没有可继承的许可 | 仅在本用户本机主动选择。15、30、60 分钟。Windows 凭据中的启动选择及 HKCU 中的独立确认值均须与设备配对、程序副本和设置一致。账号会话不能授权设备。删除、导入、还原和缩小范围先撤销，失败要重新核对。 |
 | `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。仅布尔 true 恢复，page-device-status 对应网络与系统信息，mainDashboardArea 对应概览，其他回到概览。false 关闭，单独 lastPage 不开启。旧卡片坐标和折叠标志不适配。 |
-| `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | 未承接。先尊重关闭和勿扰，不改全局专注设置。启用后验证真实通知、去重、权限失败、托盘退路和重启。 |
+| `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | v1 仅接布尔值。导入或还原会开启系统通知或解除已启用通知的勿扰时，须在预览单独选择。缺项保留现值，错误类型提示跳过。不改系统专注设置。实测 Windows 策略、点击、去重、跨会话、Explorer 重启和失败退路。 |
 | `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |
 | `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | 仅手动检查与下载 Rust 稳定版。保留关停意愿，旧设置不自动启用联网。后台更新、下载偏好或新渠道需另行选择并复核来源。 |
 | `githubOwner`、`githubRepo`、`githubToken`、`updateSourceType` github、`updateSourceMode` selected/smart、`activeUpdateSourceId` github-default、`updateSources[]`、`personalUpdateBaseUrl`、`personalUpdateRepo`、`personalUpdateOwner`、`personalUpdateRepoName`、`personalUpdateToken` | 固定产品目录 | 不信任旧仓、URL 或令牌。数组成员也可能含 token。按 Rust 产品身份验证新来源，不能将 Electron 包作为更新。 |
