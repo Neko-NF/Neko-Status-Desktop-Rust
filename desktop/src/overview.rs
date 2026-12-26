@@ -28,6 +28,33 @@ impl Layout {
 }
 
 impl Desktop {
+    fn overview_action(&self) -> (Intent, &'static str) {
+        if self.storage_unavailable() || self.save_failed {
+            return (RecoverSettings, "查看设置");
+        }
+        match self.host.borrow().state() {
+            device::State::Reading => (CancelRestore, "取消读取"),
+            device::State::ReadFailed(_) => (RetryRestore, "重新读取"),
+            device::State::Local => (Details, "连接服务器"),
+            device::State::Paired { .. } => (Details, "设置上报"),
+            _ => (Details, "管理配对"),
+        }
+    }
+
+    pub(super) fn overview_focus(&self) -> Intent {
+        let session = self.host.borrow().snapshot();
+        match self.return_focus {
+            Details if session.active => Pause,
+            Details if session.has_session => Details,
+            Details | RecoverSettings
+                if session.has_session || self.overview_action().0 != self.return_focus =>
+            {
+                Home
+            }
+            target => target,
+        }
+    }
+
     fn hero(
         &self,
         width: f32,
@@ -232,32 +259,9 @@ impl Desktop {
                 if compact { 12. } else { 14. },
                 p.quiet,
             ));
-        let action = if self.storage_unavailable() || self.save_failed {
-            "查看设置"
-        } else {
-            match self.host.borrow().state() {
-                device::State::Reading => "取消读取",
-                device::State::ReadFailed(_) => "重新读取",
-                device::State::Local => "连接服务器",
-                device::State::Paired { .. } => "设置上报",
-                _ => "管理配对",
-            }
-        };
+        let (primary, action) = self.overview_action();
         let main = self
-            .button(
-                if self.storage_unavailable() || self.save_failed {
-                    RecoverSettings
-                } else {
-                    match self.host.borrow().state() {
-                        device::State::Reading => CancelRestore,
-                        device::State::ReadFailed(_) => RetryRestore,
-                        _ => Details,
-                    }
-                },
-                action,
-                false,
-                cx,
-            )
+            .button(primary, action, false, cx)
             .child(Icon::Shield.draw(p.on_accent, 16.))
             .child(action)
             .when(!compact, |e| e.child(Icon::Next.draw(p.on_accent, 15.)));

@@ -922,11 +922,7 @@ impl Desktop {
             }
             Back => {
                 self.page = Page::Overview;
-                focus = if self.return_focus == Details && self.host.borrow().snapshot().active {
-                    Pause
-                } else {
-                    self.return_focus
-                };
+                focus = self.overview_focus();
             }
             Privacy | Settings | Notices | Details | RecoverSettings => {
                 if matches!(id, Settings | RecoverSettings) {
