@@ -25,11 +25,40 @@ impl Desktop {
         }
     }
 
+    pub(super) fn sync_accessibility(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let forced = system_accent::contrast(self.system_contrast.then_some(self.ink));
+        let changed = match forced {
+            Some(colors) => !self.system_contrast || colors != self.ink,
+            None => {
+                self.system_contrast
+                    || self.prefs.resolve(w.appearance()) != self.scheme
+                    || (self.prefs.accent == Accent::System
+                        && self.scheme.ink(Accent::System) != self.ink)
+            }
+        };
+        if changed {
+            self.set_palette(forced, w, cx);
+            cx.notify();
+        } else {
+            cx.set_reduce_motion(self.prefs.still || system_accent::reduce_motion());
+        }
+    }
+
+    fn set_palette(&mut self, forced: Option<Ink>, w: &mut Window, cx: &mut Context<Self>) {
+        self.system_contrast = forced.is_some();
+        (self.scheme, self.ink) = if let Some(colors) = forced {
+            (Scheme::Contrast, colors)
+        } else {
+            let scheme = self.prefs.resolve(w.appearance());
+            (scheme, scheme.ink(self.prefs.accent))
+        };
+        self.apply(w, cx);
+    }
+
     pub(super) fn refresh_theme(&mut self, w: &mut Window, cx: &mut Context<Self>, save: bool) {
         self.sync_font(w, cx);
-        self.scheme = self.prefs.resolve(w.appearance());
-        self.ink = self.scheme.ink(self.prefs.accent);
-        self.apply(w, cx);
+        let forced = system_accent::contrast(self.system_contrast.then_some(self.ink));
+        self.set_palette(forced, w, cx);
         if save && self.persist {
             self.save_failed = !self.profile.save(self.prefs, self.interval);
             if self.save_failed && !self.profile.current() {
@@ -150,12 +179,16 @@ impl Desktop {
                 .checked(checked)
                 .color(rgb(p.accent))
         };
-        let contrast = line("高对比度").child(switch("高对比度", prefs.contrast).on_change(
-            cx.listener(|s, value: &bool, w, cx| {
-                s.prefs.contrast = *value;
-                s.refresh_theme(w, cx, true);
-            }),
-        ));
+        let contrast = if self.system_contrast {
+            line("Windows 对比度主题").child(bold("已启用", 14., p.text))
+        } else {
+            line("高对比度").child(switch("高对比度", prefs.contrast).on_change(cx.listener(
+                |s, value: &bool, w, cx| {
+                    s.prefs.contrast = *value;
+                    s.refresh_theme(w, cx, true);
+                },
+            )))
+        };
         let motion = line("减少动态效果").child(switch("减少动态效果", prefs.still).on_change(
             cx.listener(|s, value: &bool, w, cx| {
                 s.prefs.still = *value;
@@ -165,7 +198,7 @@ impl Desktop {
         let mut swatches = row().flex_wrap().gap(dp(if narrow { 4. } else { 7. }));
         for (i, &(label, day, night)) in PRESETS.iter().enumerate() {
             let active = prefs.accent == Accent::Preset(i);
-            let color = if self.scheme == Scheme::Day {
+            let color = if self.ink.light_background() {
                 day
             } else {
                 night
@@ -211,6 +244,8 @@ impl Desktop {
         }
         let note = if self.invalid {
             "请输入六位十六进制颜色，例如 #4869C6。"
+        } else if self.system_contrast {
+            "关闭 Windows 对比度主题后，使用这里选择的外观。"
         } else if prefs.contrast {
             "高对比度使用固定配色。关闭后恢复所选模式和主题色。"
         } else if prefs.accent == Accent::System && crate::system_accent::read().is_none() {
