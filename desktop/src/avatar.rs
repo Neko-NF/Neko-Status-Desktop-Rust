@@ -11,9 +11,9 @@ mod clipboard;
 #[cfg(windows)]
 pub(crate) use clipboard::Paste;
 mod current;
-mod file;
+const MAX_FILE: usize = 16 * 1024 * 1024;
+pub(crate) use crate::local_file::selectable;
 pub use current::{Current, Stamp};
-pub(crate) use file::selectable;
 #[cfg(test)]
 mod tests;
 
@@ -131,7 +131,11 @@ impl Source {
     }
 
     pub fn open(path: &Path) -> Result<Self, Error> {
-        Self::decode(&file::read(path)?)
+        let bytes = crate::local_file::read(path, MAX_FILE).map_err(|error| match error {
+            crate::local_file::Error::File => Error::File,
+            crate::local_file::Error::TooLarge => Error::TooLarge,
+        })?;
+        Self::decode(&bytes)
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, Error> {

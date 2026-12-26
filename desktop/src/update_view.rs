@@ -1,4 +1,5 @@
 use super::*;
+mod licenses;
 use crate::{
     desktop_guard as guard,
     update::{self, Failure, Offer, Outcome, Progress, Version},
@@ -26,6 +27,7 @@ impl Drop for Request {
 
 #[derive(Default)]
 pub(super) struct Panel {
+    reader: Option<licenses::Reader>,
     pending: Option<Request>,
     result: Option<Outcome>,
     checked: Option<String>,
@@ -197,7 +199,9 @@ fn checked_at() -> String {
 
 impl Desktop {
     pub(super) fn update_title(&self) -> &'static str {
-        if self.updates_enabled() {
+        if let Some(reader) = &self.updates.reader {
+            reader.title()
+        } else if self.updates_enabled() {
             "更新中心"
         } else {
             "关于"
@@ -215,6 +219,12 @@ impl Desktop {
             || !w.is_window_active()
             || !w.is_visible()
         {
+            return;
+        }
+        if matches!(id, ThirdParty | IconLicense | FindLicense) {
+            return self.license_action(id, w, cx);
+        }
+        if self.updates.reading() {
             return;
         }
         match id {
@@ -284,6 +294,9 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.ink;
+        if let Some(reader) = &self.updates.reader {
+            return body.child(self.reader_view(reader, card, narrow, cx));
+        }
         let track = match env!("CARGO_PKG_VERSION_PRE") {
             "" => "稳定版",
             pre if pre.starts_with("dev.") => "开发版",
@@ -340,7 +353,24 @@ impl Desktop {
         };
         let card = card
             .child(div().w_full().h(dp(1.)).bg(rgb(p.line)))
-            .child(controls);
+            .child(controls)
+            .when(!panel.checking(), |e| {
+                e.child(
+                    row()
+                        .gap(dp(8.))
+                        .flex_wrap()
+                        .child(
+                            self.button(ThirdParty, "第三方声明", false, cx)
+                                .child("第三方声明")
+                                .a11y_disabled(false),
+                        )
+                        .child(
+                            self.button(IconLicense, "PulsoIcon 开源协议", false, cx)
+                                .child("PulsoIcon 开源协议")
+                                .a11y_disabled(false),
+                        ),
+                )
+            });
         let (message, color) = match &panel.result {
             None if panel.checking() => ("正在检查更新…".into(), p.accent),
             None if panel.seconds != 0 => ("GitHub 暂时无法检查更新。".into(), p.warning),

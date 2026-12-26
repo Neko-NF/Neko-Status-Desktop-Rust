@@ -1,4 +1,4 @@
-use super::{Cursor, DynamicImage, Error, Source, file::MAX_FILE};
+use super::{Cursor, DynamicImage, Error, MAX_FILE, Source};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -19,7 +19,7 @@ impl Paste {
     }
 
     fn decode(dib: bool, bytes: &[u8]) -> Result<Source, &'static str> {
-        if bytes.len() as u64 > MAX_FILE {
+        if bytes.len() > MAX_FILE {
             return Err(Error::TooLarge.message());
         }
         if !dib {
