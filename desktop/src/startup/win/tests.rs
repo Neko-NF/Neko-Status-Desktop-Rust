@@ -173,7 +173,11 @@ fn only_the_same_local_installation_can_cancel_an_alias() {
     let mixed = folder.join(short.rsplit('\\').next().unwrap());
     let short = command(&short).unwrap();
     let mixed = command(mixed.to_str().unwrap()).unwrap();
-    let mut names = vec![(&expected, &short), (&expected, &mixed), (&short, &expected)];
+    let mut names = vec![
+        (&expected, &short),
+        (&expected, &mixed),
+        (&short, &expected),
+    ];
     if upper.try_exists().unwrap() {
         names.push((&expected, &case));
     } else {
@@ -197,4 +201,19 @@ fn only_the_same_local_installation_can_cancel_an_alias() {
     assert_eq!(run.read(), Ok(Some((REG_SZ, case))));
     fs::remove_file(copy).unwrap();
     fs::remove_dir(folder).unwrap();
+}
+
+#[test]
+fn closing_during_an_ownership_check_leaves_the_registration_untouched() {
+    let (_cleanup, version) = fixture();
+    let expected = command(r"C:\Neko\neko-desktop.exe").unwrap();
+    for enable in [true, false] {
+        let initial = item(version.0, &expected, Some(!enable)).unwrap();
+        let active = std::cell::Cell::new(true);
+        let outcome = checked_item(version.0, &expected, Some(enable), &|| {
+            active.replace(false)
+        });
+        assert_eq!(outcome, Err(Error::Unavailable));
+        assert_eq!(item(version.0, &expected, None), Ok(initial));
+    }
 }

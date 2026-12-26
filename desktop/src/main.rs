@@ -48,6 +48,8 @@ mod sharing;
 #[cfg(any(windows, test))]
 mod startup;
 mod system_accent;
+#[cfg(windows)]
+mod system_link;
 mod system_view;
 mod update;
 mod update_view;
@@ -340,6 +342,8 @@ struct Desktop {
     startup: Option<startup::State>,
     #[cfg(windows)]
     startup_error: Option<&'static str>,
+    #[cfg(windows)]
+    startup_request: Option<background::StartupRequest>,
     fixed: Option<u64>,
     minutes: u8,
     interval: u32,
@@ -551,7 +555,7 @@ impl Desktop {
             }
             #[cfg(windows)]
             if w.is_window_active() && s.page == Page::Settings && !s.ask_close {
-                s.refresh_startup();
+                s.refresh_startup(w, cx);
                 cx.notify();
             }
             if !w.is_window_active() {
@@ -604,6 +608,8 @@ impl Desktop {
             startup: None,
             #[cfg(windows)]
             startup_error: None,
+            #[cfg(windows)]
+            startup_request: None,
             fixed,
             minutes: 5,
             interval: profile.interval,
@@ -834,6 +840,15 @@ impl Desktop {
             self.history_open = false;
             self.leave_lab(cx);
         }
+        #[cfg(windows)]
+        if self.page == Page::Settings
+            && matches!(
+                id,
+                Privacy | Details | UpdateCenter | ManageNotices | QuickStart | PreviewSettings
+            )
+        {
+            self.stop_startup_edit();
+        }
         if self.page == Page::Settings
             && !matches!(
                 id,
@@ -963,7 +978,7 @@ impl Desktop {
             Back if self.page == Page::Updates => {
                 self.page = Page::Settings;
                 #[cfg(windows)]
-                self.refresh_startup();
+                self.refresh_startup(w, cx);
                 focus = UpdateCenter;
             }
             Back => {
@@ -995,7 +1010,7 @@ impl Desktop {
                 if self.page == Page::Settings {
                     self.sync_font(w, cx);
                     #[cfg(windows)]
-                    self.refresh_startup();
+                    self.refresh_startup(w, cx);
                 }
                 if matches!(id, Details | RecoverSettings) {
                     focus = Back;

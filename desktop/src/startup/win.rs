@@ -21,7 +21,7 @@ mod alias;
 const NAME: PCWSTR = w!("NekoStatusDesktopRust");
 const APPROVAL: &[PCWSTR] = &[w!("Explorer"), w!("StartupApproved"), w!("Run")];
 
-pub(super) fn visit(action: Option<bool>) -> Result<State, Error> {
+pub(super) fn visit(action: Option<bool>, current: &impl Fn() -> bool) -> Result<State, Error> {
     let exe = std::env::current_exe().map_err(|_| Error::Unavailable)?;
     if !exe.is_absolute() {
         return Err(Error::Unavailable);
@@ -38,7 +38,7 @@ pub(super) fn visit(action: Option<bool>) -> Result<State, Error> {
         None,
     )?
     .ok_or(Error::Unavailable)?;
-    item(version.0, &expected, action)
+    checked_item(version.0, &expected, action, current)
 }
 
 struct Key(HKEY);
@@ -164,12 +164,29 @@ impl Key {
     }
 }
 
+#[cfg(test)]
 fn item(version: HKEY, expected: &[u8], action: Option<bool>) -> Result<State, Error> {
+    checked_item(version, expected, action, &|| true)
+}
+
+fn checked_item(
+    version: HKEY,
+    expected: &[u8],
+    action: Option<bool>,
+    authorized: &impl Fn() -> bool,
+) -> Result<State, Error> {
+    if action.is_some() && !authorized() {
+        return Err(Error::Unavailable);
+    }
     let Some(run) = open(version, &[w!("Run")], action)? else {
         return Ok(State::Off);
     };
     let (current, _held) = run.state(expected)?;
     let state = apply(current, action, |enable| {
+        // The file identity and registry reads may outlive the window.
+        if !authorized() {
+            return Err(Error::Unavailable);
+        }
         // SAFETY: inspect, edit and verify the same open key and fixed name.
         // The exact REG_SZ command is bounded and includes its UTF-16 terminator.
         let code = unsafe {

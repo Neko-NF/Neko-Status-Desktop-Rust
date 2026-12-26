@@ -30,6 +30,8 @@ impl Desktop {
         self.leave_forms(false, cx);
     }
     pub(super) fn leave_forms(&mut self, keep_rules: bool, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        self.stop_startup_edit();
         if self.page == Page::Health {
             self.health = Default::default();
             cx.notify();

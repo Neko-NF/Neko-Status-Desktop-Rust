@@ -43,33 +43,12 @@ pub enum Error {
 
 #[cfg(windows)]
 pub fn status() -> State {
-    win::visit(None).unwrap_or(State::Unavailable)
+    win::visit(None, &|| true).unwrap_or(State::Unavailable)
 }
 
 #[cfg(windows)]
-pub fn set(enabled: bool) -> Result<State, Error> {
-    win::visit(Some(enabled))
-}
-
-#[cfg(windows)]
-pub fn open_settings() -> bool {
-    use std::ptr::{null, null_mut};
-    use windows_sys::{
-        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-        w,
-    };
-    // SAFETY: fixed OS settings URI, no caller text, parameters or paths.
-    unsafe {
-        ShellExecuteW(
-            null_mut(),
-            w!("open"),
-            w!("ms-settings:startupapps"),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        ) as isize
-            > 32
-    }
+pub fn set(enabled: bool, current: &impl Fn() -> bool) -> Result<State, Error> {
+    win::visit(Some(enabled), current)
 }
 
 fn command(path: &str) -> Result<Vec<u8>, Error> {
