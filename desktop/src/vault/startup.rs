@@ -58,6 +58,11 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    pub(crate) fn includes_withdrawn(&self, changes: &[Withdrawal]) -> bool {
+        let scope = self.choice.plan.scope;
+        changes.iter().any(|&remove| scope.without(remove) != scope)
+    }
+
     fn approved_by(&self, bytes: &[u8]) -> bool {
         self.version.binding().is_some_and(|value| value == bytes)
     }

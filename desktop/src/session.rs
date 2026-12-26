@@ -159,9 +159,11 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     break;
                 }
                 Event::TrayExit(wait) => {
+                    let started = std::time::Instant::now();
                     if let Some(wait) = wait {
                         wait.finish();
                     }
+                    host.borrow_mut().finish_withdrawals(started);
                     break;
                 }
                 Event::Paused => {

@@ -25,7 +25,7 @@ fn synthetic() -> Grant {
     }
 }
 
-fn automatic() -> Arc<Grant> {
+pub(super) fn automatic() -> Arc<Grant> {
     let mut grant = synthetic();
     grant.scope = Scope {
         app: AppMode::WithTitle,

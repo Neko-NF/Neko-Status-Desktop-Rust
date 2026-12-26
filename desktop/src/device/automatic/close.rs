@@ -20,6 +20,16 @@ pub(in crate::device) struct Closing {
 }
 
 impl Device {
+    // Never issue a fresh storage request on exit. Give an already
+    // requested withdrawal the unused part of the exit notification budget.
+    pub(crate) fn finish_withdrawals(&mut self, started: Instant) {
+        let left = || crate::sharing::EXIT_WAIT.saturating_sub(started.elapsed());
+        self.sharing.finish_withdrawal(left());
+        if let Some(close) = self.closing_startup.take() {
+            let _ = close.reply.recv_timeout(left());
+        }
+    }
+
     pub(crate) fn closing_startup(&self) -> bool {
         self.closing_startup.is_some()
     }

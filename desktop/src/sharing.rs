@@ -32,7 +32,7 @@ use zeroize::Zeroizing;
 
 use crate::preferences::SCREENSHOT_SECONDS;
 
-const EXIT_WAIT: Duration = Duration::from_millis(1200);
+pub(crate) const EXIT_WAIT: Duration = Duration::from_millis(1200);
 
 /// In-memory display text only. No service response, credential or sampled
 /// content is copied into a history item.
@@ -63,6 +63,7 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct Sharing {
     state: Arc<Mutex<Ledger>>,
+    withdrawal_done: Option<mpsc::Receiver<()>>,
 }
 
 #[cfg(any(windows, test))]

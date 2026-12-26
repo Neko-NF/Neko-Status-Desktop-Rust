@@ -586,8 +586,10 @@ impl Device {
     }
 
     pub fn exit(&mut self, tray: bool) {
+        let started = Instant::now();
         self.cancel_restore();
         self.sharing.exit(tray);
+        self.finish_withdrawals(started);
     }
 
     fn clear_identity(&mut self) {
