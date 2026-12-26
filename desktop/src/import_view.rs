@@ -633,7 +633,7 @@ impl Desktop {
                     && self.profile.rules == review.rules,
                 |e| {
                     e.child(text(
-                        "当前设置和导入前相同。确认还原后将清除这次导入记录。",
+                        "按当前选择，设置不会改变。确认还原后将清除这次导入记录。",
                         14.,
                         p.text,
                     ))

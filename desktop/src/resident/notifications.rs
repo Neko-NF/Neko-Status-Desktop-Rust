@@ -6,6 +6,7 @@ use std::{
 };
 
 #[cfg(windows)]
+#[path = "notifications/shell.rs"]
 mod shell;
 #[cfg(windows)]
 pub use shell::{
