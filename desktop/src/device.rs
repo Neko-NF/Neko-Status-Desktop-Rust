@@ -544,9 +544,27 @@ impl Device {
         self.sharing.scope_unconfirmed()
     }
 
+    // Only these two facts cross to the native menu. Never touch WinCred
+    // from the shell thread, even when the app has no open windows.
+    pub(crate) fn sync_startup_menu(&self) -> bool {
+        let updating = self.narrowing_startup();
+        #[cfg(all(windows, not(test)))]
+        crate::resident::startup_menu(
+            updating,
+            self.startup_close_unconfirmed || self.scope_unconfirmed(),
+        );
+        updating
+    }
+
+    pub(crate) fn unconfirmed_close(&mut self) {
+        self.startup_close_unconfirmed = true;
+        self.sync_startup_menu();
+    }
+
     pub(crate) fn cleared_startup(&mut self) {
         self.startup_close_unconfirmed = false;
         self.sharing.cleared_startup();
+        self.sync_startup_menu();
     }
 
     pub fn revoke(
@@ -598,7 +616,7 @@ impl Device {
         self.rehearsal = None;
         self.cold_start = None;
         self.closing_startup = None;
-        self.startup_close_unconfirmed = false;
+        self.cleared_startup();
         self.identity = None;
     }
 

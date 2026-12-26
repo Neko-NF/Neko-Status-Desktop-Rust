@@ -36,7 +36,7 @@ impl Device {
 
     pub(crate) fn forget_automatic(&mut self, ticket: Option<Ticket>) -> Result<(), &'static str> {
         self.pause();
-        self.startup_close_unconfirmed = true;
+        self.unconfirmed_close();
         if self.closing_startup() || self.awaiting_pairing() || self.state == State::Removing {
             return Err(UNKNOWN);
         }

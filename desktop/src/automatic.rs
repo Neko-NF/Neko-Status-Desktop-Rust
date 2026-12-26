@@ -108,6 +108,27 @@ impl Desktop {
     }
 
     pub(super) fn after_withdrawal(&mut self, narrowed: bool, cx: &mut Context<Self>) {
+        if self.host.borrow().sync_startup_menu()
+            && !matches!(self.automatic.stored, Stored::Narrowing)
+        {
+            // A narrow operation outlives the view. Do not wait for the
+            // five-second sample or keep polling after the batch settles.
+            let resident = Rc::downgrade(&self.host);
+            cx.spawn(async move |_, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(125))
+                        .await;
+                    if !resident
+                        .upgrade()
+                        .is_some_and(|host| host.borrow().sync_startup_menu())
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         self.read_status(!narrowed, cx);
     }
 
@@ -297,7 +318,7 @@ impl Desktop {
             Phase::Idle => (),
             Phase::Saving(save) => {
                 if let Err(reason) = save.cancel() {
-                    self.host.borrow_mut().startup_close_unconfirmed = true;
+                    self.host.borrow_mut().unconfirmed_close();
                     self.automatic.stored = Stored::Unknown(reason);
                     self.automatic.end(reason, true);
                 } else {

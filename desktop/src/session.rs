@@ -223,6 +223,7 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     // registration failure must never leave an invisible host.
                 }
                 Event::Sample(latest) => {
+                    host.borrow().sync_startup_menu();
                     history = latest;
                     if let Some((window, weak)) = &view
                         && let Some(v) = weak.upgrade()

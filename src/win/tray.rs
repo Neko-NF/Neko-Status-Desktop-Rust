@@ -7,7 +7,20 @@ pub const ICON_ID: u32 = 1;
 const OPEN: usize = 10;
 const EXIT: usize = 11;
 const PAUSE: usize = 12;
-type ShareMenu = (u32, fn() -> Option<&'static str>);
+type ShareMenu = (u32, fn() -> Report);
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub scope: Option<&'static str>,
+    pub updating: bool,
+    pub uncertain: bool,
+}
+
+impl Report {
+    fn warn_on_exit(self) -> bool {
+        self.updating || self.uncertain
+    }
+}
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 
 pub fn is_action(lp: LPARAM) -> bool {
@@ -22,7 +35,7 @@ pub struct Tray {
     menu: HMENU,
     pub active: bool,
     sharing: Option<ShareMenu>,
-    scope: Option<&'static str>,
+    report: Report,
 }
 
 impl Tray {
@@ -47,7 +60,7 @@ impl Tray {
             menu: null_mut(),
             active: false,
             sharing,
-            scope: None,
+            report: Report::default(),
         };
         if disabled || icon.is_null() {
             return tray;
@@ -81,15 +94,27 @@ impl Tray {
     }
     fn refresh_status(&mut self) -> bool {
         match self.sharing {
-            Some((_, read)) => self.set_scope(read()),
+            Some((_, read)) => self.set_report(read()),
             None => true,
         }
     }
-    fn set_scope(&mut self, scope: Option<&'static str>) -> bool {
-        if self.scope == scope {
+    fn set_report(&mut self, report: Report) -> bool {
+        if self.report == report {
             return true;
         }
-        let (label, tip) = match scope {
+        let (label, tip) = match report.scope {
+            Some(_) if report.updating => (
+                wide("正在更新上报范围 · 暂停发送"),
+                wide("Neko · 正在更新上报范围，右键暂停"),
+            ),
+            None if report.updating => (
+                wide("已暂停 · 正在更新启动授权"),
+                wide("Neko · 已暂停，正在更新启动授权"),
+            ),
+            None if report.uncertain => (
+                wide("未上报 · 请核对启动授权"),
+                wide("Neko · 未上报，请核对启动授权"),
+            ),
             Some(name) => (
                 wide(&format!("上报中 · {name}")),
                 wide(&format!("Neko · {name}，右键暂停")),
@@ -112,7 +137,19 @@ impl Tray {
                 0,
                 label.as_ptr(),
             ) != 0
-                && match (self.scope, scope) {
+                && (self.report.warn_on_exit() == report.warn_on_exit()
+                    || ModifyMenuW(
+                        self.menu,
+                        EXIT as u32,
+                        MF_BYCOMMAND | MF_STRING,
+                        EXIT,
+                        if report.warn_on_exit() {
+                            w!("退出，可能保留启动授权")
+                        } else {
+                            w!("退出 Neko")
+                        },
+                    ) != 0)
+                && match (self.report.scope, report.scope) {
                     (None, Some(_)) => {
                         InsertMenuW(
                             self.menu,
@@ -127,7 +164,7 @@ impl Tray {
                 }
         };
         if ok {
-            self.scope = scope;
+            self.report = report;
             self.data.szTip.fill(0);
             self.data.szTip[..tip.len()].copy_from_slice(&tip);
         }
@@ -261,6 +298,7 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
             0
         );
         assert_ne!(AppendMenuW(tray.menu, MF_STRING, OPEN, w!("打开 Neko")), 0);
+        assert_ne!(AppendMenuW(tray.menu, MF_STRING, EXIT, w!("退出 Neko")), 0);
         for scope in [
             Some("状态、应用、标题与截图"),
             Some("状态、应用名与截图"),
@@ -271,8 +309,12 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
             Some("状态与应用名"),
             None,
         ] {
-            assert!(tray.set_scope(scope));
-            assert!(tray.set_scope(scope));
+            let report = Report {
+                scope,
+                ..Default::default()
+            };
+            assert!(tray.set_report(report));
+            assert!(tray.set_report(report));
             let mut text = [0u16; 128];
             let len = GetMenuStringW(tray.menu, 0, text.as_mut_ptr(), 128, MF_BYPOSITION);
             assert!(len > 0);
@@ -281,11 +323,43 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
             assert!(String::from_utf16_lossy(&tray.data.szTip).contains(expected));
             assert_eq!(
                 GetMenuItemCount(tray.menu),
-                if scope.is_some() { 3 } else { 2 }
+                if scope.is_some() { 4 } else { 3 }
             );
             if scope.is_some() {
                 assert_eq!(GetMenuItemID(tray.menu, 2), PAUSE as u32);
             }
+        }
+        for (scope, updating, uncertain, label) in [
+            (Some("状态与截图"), true, false, "正在更新上报范围"),
+            (None, true, false, "已暂停"),
+            (None, false, true, "请核对启动授权"),
+            (None, false, false, "仅本机"),
+        ] {
+            let report = Report {
+                scope,
+                updating,
+                uncertain,
+            };
+            assert!(tray.set_report(report));
+            let mut text = [0u16; 128];
+            let len = GetMenuStringW(tray.menu, 0, text.as_mut_ptr(), 128, MF_BYPOSITION);
+            assert!(len > 0);
+            assert!(String::from_utf16_lossy(&text[..len as usize]).contains(label));
+            assert!(String::from_utf16_lossy(&tray.data.szTip).contains(label));
+            assert_eq!(
+                GetMenuItemCount(tray.menu),
+                if scope.is_some() { 4 } else { 3 }
+            );
+            let len = GetMenuStringW(tray.menu, EXIT as u32, text.as_mut_ptr(), 128, MF_BYCOMMAND);
+            assert!(len > 0);
+            assert_eq!(
+                String::from_utf16_lossy(&text[..len as usize]),
+                if updating || uncertain {
+                    "退出，可能保留启动授权"
+                } else {
+                    "退出 Neko"
+                }
+            );
         }
     }
 }

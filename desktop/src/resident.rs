@@ -9,7 +9,10 @@ use async_channel::{Receiver, Sender, WeakSender};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ptr::{null, null_mut},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -32,6 +35,27 @@ const CLOCK: usize = 1;
 const PAUSE: u32 = WM_APP + 5;
 const REFRESH: u32 = WM_APP + 6;
 const TRAY_CHANGED: u32 = WM_APP + 7;
+
+const UPDATING: u8 = 1;
+const UNCERTAIN: u8 = 2;
+static STARTUP: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(not(test))]
+pub(crate) fn startup_menu(updating: bool, uncertain: bool) {
+    let next = (u8::from(updating) * UPDATING) | (u8::from(uncertain) * UNCERTAIN);
+    if STARTUP.swap(next, Ordering::AcqRel) != next {
+        tray_changed();
+    }
+}
+
+fn sharing_menu() -> tray::Report {
+    let flags = STARTUP.load(Ordering::Acquire);
+    tray::Report {
+        scope: crate::sharing::tray_scope(),
+        updating: flags & UPDATING != 0,
+        uncertain: flags & UNCERTAIN != 0,
+    }
+}
 
 #[cfg(not(test))]
 pub fn refresh() {
@@ -128,7 +152,7 @@ pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), Star
                 owner.sink,
                 owner.icon,
                 no_tray,
-                (!demo).then_some((PAUSE, crate::sharing::tray_scope)),
+                (!demo).then_some((PAUSE, sharing_menu)),
             );
             sample(&tx);
             report_tray(owner.sink, &tx, tray.active);

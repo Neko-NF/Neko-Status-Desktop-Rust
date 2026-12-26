@@ -197,7 +197,7 @@ impl Desktop {
                     }
                     Err(reason) => {
                         if save.retract_failed {
-                            self.host.borrow_mut().startup_close_unconfirmed = true;
+                            self.host.borrow_mut().unconfirmed_close();
                         }
                         self.automatic.stored = Stored::Unknown(reason);
                         self.automatic.end(reason, true);
