@@ -30,6 +30,7 @@ impl Sample {
 pub struct Countdown {
     start: Sample,
     last: Option<Sample>,
+    finished: bool,
 }
 
 impl Countdown {
@@ -39,6 +40,7 @@ impl Countdown {
         Self {
             start,
             last: Some(start),
+            finished: false,
         }
     }
 
@@ -48,16 +50,38 @@ impl Countdown {
         self.advance(Sample::now(), visible_and_current)
     }
 
-    fn advance(&mut self, now: Sample, visible_and_current: bool) -> Option<u32> {
+    // Keep observing from the exact zero tick. WinCred has its own
+    // deadline, but a missed frame or clock jump still cancels the reply.
+    pub fn confirming(&mut self) -> bool {
+        self.check_reply(Sample::now())
+    }
+
+    fn check_reply(&mut self, now: Sample) -> bool {
+        self.finished && self.observe(now).is_some()
+    }
+
+    fn observe(&mut self, now: Sample) -> Option<Duration> {
         let previous = self.last.take()?;
-        if !visible_and_current || now.since(previous)?.1 > MAX_GAP {
+        if now.since(previous)?.1 > MAX_GAP {
             return None;
         }
         let elapsed = now.since(self.start)?.0;
+        self.last = Some(now);
+        Some(elapsed)
+    }
+
+    fn advance(&mut self, now: Sample, visible_and_current: bool) -> Option<u32> {
+        if !visible_and_current {
+            self.last = None;
+        }
+        if self.finished {
+            return None;
+        }
+        let elapsed = self.observe(now)?;
         if elapsed >= DELAY {
+            self.finished = true;
             return Some(0);
         }
-        self.last = Some(now);
         Some((DELAY.as_secs() - elapsed.as_secs()) as u32)
     }
 }
@@ -91,6 +115,33 @@ mod tests {
             Some(0)
         );
         assert_eq!(timer.advance(at(timer.start, 15_200, 15_200), true), None);
+    }
+
+    #[test]
+    fn delayed_confirmation_stays_continuous_from_zero_and_cannot_restart() {
+        for (steady, wall) in [
+            (17_001, 17_001),
+            (15_250, 15_800),
+            (15_800, 15_250),
+            (15_100, 14_999),
+        ] {
+            let mut timer = Countdown::new();
+            assert!(!timer.check_reply(timer.start));
+            for s in 1..=15 {
+                let t = s * 1000;
+                assert_eq!(
+                    timer.advance(at(timer.start, t, t), true),
+                    Some(15 - s as u32)
+                );
+            }
+            let mut waiting = Countdown { ..timer };
+            assert!(!waiting.check_reply(at(waiting.start, steady, wall)));
+            assert!(!waiting.check_reply(at(waiting.start, 16_000, 16_000)));
+            for s in 16..=22 {
+                assert!(timer.check_reply(at(timer.start, s * 1000, s * 1000)));
+            }
+            assert_eq!(timer.advance(at(timer.start, 22_100, 22_100), true), None);
+        }
     }
 
     #[test]

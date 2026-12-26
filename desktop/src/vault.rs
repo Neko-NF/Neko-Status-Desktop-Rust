@@ -128,6 +128,10 @@ trait Slot: Send + Sync {
     fn read_handle(&self) -> Option<Box<dyn Slot>> {
         None
     }
+    // A separate, revocable commit handle exists only for startup approval.
+    fn approval_handle(&self) -> Option<Box<dyn Slot>> {
+        None
+    }
     fn read(&self) -> Result<Option<Blob>, ()>;
     fn versioned(&self) -> Result<Option<(Blob, u64)>, ()> {
         self.read().map(|result| result.map(|blob| (blob, 1)))

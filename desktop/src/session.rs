@@ -147,6 +147,12 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                 Event::Notice(_) => continue,
                 _ => None,
             };
+            if matches!(&event, Event::Exit | Event::TrayExit(_))
+                && let Some((_, weak)) = &view
+                && let Some(v) = weak.upgrade()
+            {
+                v.update(cx, |s, _| s.cancel_automatic());
+            }
             match event {
                 Event::Exit => {
                     host.borrow_mut().pause();

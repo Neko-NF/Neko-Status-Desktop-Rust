@@ -51,7 +51,7 @@
 |35|P3 旧外观、实验室、数学曲线、辅助线和控制台|P ui-lab、renderer/js/components/{loading-curves,developer-mode,developer-console}、M app-shell|MISSING|无旧实验入口。R palette、motion 继续承担新版品质|旧预设和调试入口不进入普通模式。保持 GPUI 图标、主题、高对比和状态反馈。开发诊断另隔离|
 |36|P3 Chromium 缓存和本地测试账号|M main.js:207–248、ipc/auth.ipc.js:117、P settings。多处开关分别写同一配置|MISSING|R main 仅显式 --demo、--pair-lab 启用 Windows 演示。普通模式若继承旧版隔离变量则停止，手动启动有恢复提示。无假账号回退|普通模式无虚假登录和演示数据。开发模式不能写真实凭据或发送数据|
 |36b|P3 重复入口、重复设置|M app-shell.js 与 P dashboard、settings 共享多处开关|PARTIAL|R main、resident 复用部分动作，菜单与窗口状态仍需联验|修改后所有入口同步显示同一状态，旧入口无额外权限|
-|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，倒计时结束后再次核对本机授权，首条仅状态，后续可选应用名、标题、保护图。等待读取期间可取消或退出。待 Windows 实机 · M2、V2|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
+|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，倒计时结束后再次核对本机授权，首条仅状态，后续可选应用名、标题、保护图。读取和记住时可取消。关闭时先停发，收起托盘后重开仍核对结果。待 Windows 实机 · M2、V2、V4|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
 
 ## 证据索引
 
@@ -85,4 +85,5 @@
 - V1　[凭据核对](../desktop/src/device/preflight.rs)、[移除与复读](../desktop/src/device/removal.rs)。隔离 GPUI 和临时凭据复现慢读取。核对中取消、退出、凭据更换、锁屏信号均无迟到请求。确认移除后销毁窗口再用同一宿主重开，删除完成、超时或被另一配对替换后均重新核对启动授权。未接真实 WinCred 或 Windows 托盘。
 - V2　[配对读取](../desktop/src/device/restore.rs)、[恢复入口](../desktop/src/automatic/restore.rs)、[后台登录](../desktop/src/session.rs)。独立 GPUI 进程用临时凭据、合成桌面及回环响应。慢读可取消、退出和重试。Ctrl+Enter 进入隐私再返回，原按钮消失时焦点回到概览。取消、失焦、重开或再次唤起后，晚到的授权不跳转。正常恢复从可见倒计时到验证超过 15 秒，首条只有基础状态。未实测 Windows 开机、WinCred 和锁屏。
 - V3　[设备回执](../desktop/src/sharing/tests.rs)与[协议](../handbook/02-protocol.md)。合成回环覆盖撤回部分权限、重连换设备不再发、回执缺号或错号暂停、图片存储不明和限流保留。S 原包、独立空库实测六轮检查与上报、同会话退出和单张清晰图。纯状态可能保留旧图。尚无服务端按预期设备编号条件写入。
+- V4　[保存](../desktop/src/device/automatic/save.rs)、[接收确认](../desktop/src/vault/startup/publication.rs)和[关闭](../desktop/src/device/automatic/close.rs)。隔离 Linux GPUI，用临时凭据槽、前台和回环适配器模拟 Windows 延迟与拒绝。覆盖写入后取消、普通关窗及托盘重开、超时、拒删、核对完才退出。最终接收失效兼确认记录拒删时，测得后台撤回对应凭据。启动时从请求读取到完整呈现最多 8 秒，完整可见倒计时 15 秒，随后另用最多 8 秒复核原授权。预检继续检查呈现中断与时钟。配置文件本机复核尚有同步路径，未覆盖真实 WinCred、注册表阻塞、断电或强杀。
 - W1　[首次使用](../desktop/src/welcome.rs)。隔离 GPUI 结合冷启动复测跳过、F1、重开、连接、取消预览与确认、匿名测试、已配对、倒计时优先、后台启动、无会话及配置异常。缩放时遇到其他会话变更不覆盖已有设置，焦点回到概览，可用 Ctrl+, 打开设置。只用合成数据，不替代 Windows 键盘、读屏和真实安装验收。

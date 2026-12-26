@@ -3,11 +3,14 @@
 use super::*;
 use crate::{
     preferences::Profile,
-    privacy::Scope,
     vault::startup::{Edit, Error as Storage, Plan, Ticket},
 };
 
+mod close;
+mod save;
+pub(crate) use save::Saving;
 mod status;
+pub(super) use close::Closing;
 pub(crate) use status::Status;
 
 pub(crate) const UNKNOWN: &str = "无法确认启动上报是否已关闭。请重试清除，或移除本机配对后再退出。";
@@ -25,9 +28,7 @@ pub(crate) struct ColdStart {
 
 impl ColdStart {
     pub fn fresh(&self) -> bool {
-        self.epoch == guard::generation()
-            && self.created.elapsed() < LIMIT
-            && self.wall.elapsed().is_ok_and(|d| d < LIMIT)
+        super::restore::timely(self.epoch, self.created, self.wall)
     }
 }
 
@@ -79,21 +80,6 @@ fn storage_message(error: Storage) -> &'static str {
 }
 
 impl Device {
-    pub(crate) fn automatic(
-        &self,
-        profile: &Profile,
-    ) -> Result<Option<(Ticket, Plan)>, &'static str> {
-        let Some(vault) = &self.vault else {
-            return if self.preview() {
-                Ok(None)
-            } else {
-                Err(UNKNOWN)
-            };
-        };
-        let vault = vault.try_lock().map_err(|_| UNKNOWN)?;
-        self.resolve_startup(vault.startup(), profile)
-    }
-
     fn resolve_startup(
         &self,
         observed: Result<Option<Ticket>, Storage>,
@@ -178,49 +164,10 @@ impl Device {
         })
     }
 
-    pub(crate) fn save_automatic(
-        &self,
-        check: &Check,
-        device_id: i32,
-        minutes: u32,
-        scope: Scope,
-        profile: &Profile,
-        window: guard::Foreground,
-    ) -> Result<(), &'static str> {
-        let valid = || check.live() && window.valid();
-        if !valid()
-            || self.state != (State::Paired { remembered: true })
-            || self.identity.as_ref().map(|id| id.id) != Some(check.id)
-            || self.sharing.active()
-        {
-            return Err(STOPPED);
-        }
-        let mut vault = self
-            .vault
-            .as_ref()
-            .ok_or(PAIR)?
-            .try_lock()
-            .map_err(|_| UNKNOWN)?;
-        let plan = Plan {
-            scope,
-            minutes,
-            device_id,
-        };
-        let ticket = vault
-            .remember_startup(plan, profile, valid)
-            .map_err(|error| match error {
-                Storage::Interrupted => STOPPED,
-                Storage::Changed => CHANGED,
-                Storage::Busy | Storage::Unverified => UNKNOWN,
-            })?;
-        if ticket.plan(profile) == Some(plan) && vault.startup_current(&ticket) && valid() {
-            return Ok(());
-        }
-        vault.forget_startup(&ticket).map_err(|_| UNKNOWN)?;
-        Err(STOPPED)
-    }
-
     pub(crate) fn invalidate_automatic(&self) -> Result<Option<Edit>, &'static str> {
+        if self.closing_startup() {
+            return Err("正在关闭启动上报。完成后请重试。");
+        }
         let Some(vault) = &self.vault else {
             return if self.preview() {
                 Ok(None)
@@ -234,20 +181,5 @@ impl Device {
             .invalidate_startup()
             .map(Some)
             .map_err(|_| UNKNOWN)
-    }
-
-    pub(crate) fn forget_automatic(&mut self, ticket: Option<&Ticket>) -> Result<(), &'static str> {
-        self.pause();
-        if let Some(ticket) = ticket {
-            let mut vault = self
-                .vault
-                .as_ref()
-                .ok_or(UNKNOWN)?
-                .try_lock()
-                .map_err(|_| UNKNOWN)?;
-            vault.forget_startup(ticket).map_err(|_| UNKNOWN)
-        } else {
-            self.invalidate_automatic().map(drop)
-        }
     }
 }

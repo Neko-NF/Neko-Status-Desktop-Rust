@@ -5,7 +5,7 @@ use crate::{
     desktop_guard as guard,
     device::{
         State,
-        automatic::{CHANGED, Check, ColdStart, Status},
+        automatic::{CHANGED, Check, ColdStart, Saving, Status},
     },
     privacy::Scope,
     vault::startup::{Countdown, Edit, Plan, Ticket},
@@ -20,6 +20,7 @@ enum Stored {
     #[default]
     Off,
     Removing,
+    Closing,
     Reading(Status),
     On(Ticket, Plan),
     Unknown(&'static str),
@@ -49,7 +50,8 @@ enum Phase {
     #[default]
     Idle,
     Checking(Check, Scope, u32),
-    Confirm(Check, Plan, Instant),
+    Confirm(Check, Plan, Option<Instant>),
+    Saving(Saving),
     Countdown(Pending),
 }
 
@@ -57,6 +59,7 @@ enum Phase {
 pub(super) struct Panel {
     stored: Stored,
     phase: Phase,
+    visible: Rc<Cell<Option<guard::PaintedArea>>>,
     task: Option<Task<()>>,
     note: Option<(&'static str, bool)>,
 }
@@ -71,10 +74,14 @@ impl Panel {
             Phase::Checking(..) => 1,
             Phase::Confirm(..) => 2,
             Phase::Countdown(_) => 3,
+            Phase::Saving(_) => 4,
         }
     }
     pub(super) fn reading_status(&self) -> bool {
-        matches!(self.stored, Stored::Reading(_) | Stored::Removing)
+        matches!(
+            self.stored,
+            Stored::Reading(_) | Stored::Removing | Stored::Closing
+        )
     }
     pub fn configured(&self) -> bool {
         !matches!(self.stored, Stored::Off)
@@ -86,15 +93,6 @@ impl Panel {
 }
 
 impl Desktop {
-    pub(super) fn refresh_automatic(&mut self) {
-        self.automatic.note = None;
-        if !self.persist || self.rehearse || self.host.borrow().preview() {
-            self.automatic.stored = Stored::Off;
-            return;
-        }
-        self.automatic.stored = Stored::resolve(self.host.borrow().automatic(&self.profile));
-    }
-
     // This status is advisory. Never enter a modal phase, take focus,
     // replace an active form, or consume pause/exit while waiting for it.
     pub(super) fn read_automatic(&mut self, cx: &mut Context<Self>) {
@@ -109,6 +107,9 @@ impl Desktop {
         let host = self.host.borrow();
         if host.state() == State::Removing {
             return Stored::Removing;
+        }
+        if host.closing_startup() {
+            return Stored::Closing;
         }
         match Status::read(&host) {
             Ok(status) => Stored::Reading(status),
@@ -138,6 +139,17 @@ impl Desktop {
                         .timer(Duration::from_millis(75))
                         .await;
                     let keep = weak.update(cx, |s, cx| {
+                        if matches!(s.automatic.stored, Stored::Closing) {
+                            let Some(result) = s.host.borrow_mut().poll_startup_close() else {
+                                return true;
+                            };
+                            s.automatic.stored = match result {
+                                Ok(()) => s.startup_status(),
+                                Err(reason) => Stored::Unknown(reason),
+                            };
+                            cx.notify();
+                            return s.automatic.reading_status();
+                        }
                         // A new tray window can outlive the one that confirmed
                         // removal. Follow the resident's result in either window.
                         if matches!(s.automatic.stored, Stored::Removing) {
@@ -154,13 +166,23 @@ impl Desktop {
                         let Some(result) = read.poll(&s.host.borrow(), &s.profile) else {
                             return true;
                         };
+                        let check_close = s.host.borrow().startup_close_unconfirmed;
                         s.automatic.stored = Stored::resolve(result);
+                        if matches!(s.automatic.stored, Stored::Off) {
+                            s.host.borrow_mut().startup_close_unconfirmed = false;
+                        }
                         if s.automatic.configured() {
                             s.pending_page = None;
                         } else if s.page == Page::Settings && !s.transfer.busy() && !s.ask_close {
                             s.flush_page();
                         }
-                        if warn_scope && !s.automatic.configured() {
+                        if check_close {
+                            s.automatic.note = match s.automatic.stored {
+                                Stored::Off => Some(("启动上报已关闭。", false)),
+                                Stored::On(..) => Some(("启动上报仍开启。请重新核对。", true)),
+                                _ => None,
+                            };
+                        } else if warn_scope && !s.automatic.configured() {
                             s.automatic.note = None;
                         }
                         cx.notify();
@@ -199,9 +221,13 @@ impl Desktop {
             State::ReadFailed(_) => return Err("尚未读到配对信息。请在概览重新读取后再试。"),
             _ => (),
         }
+        if self.host.borrow().closing_startup() {
+            return Err("正在关闭启动上报。完成后请重试。");
+        }
         let edit = self.host.borrow().invalidate_automatic();
         match &edit {
             Ok(_) => {
+                self.host.borrow_mut().startup_close_unconfirmed = false;
                 if self.automatic.configured() {
                     self.automatic
                         .end("启动上报已关闭。核对本机设置后可重新授权。", false);
@@ -248,8 +274,17 @@ impl Desktop {
     }
 
     pub(super) fn cancel_automatic(&mut self) {
-        match self.automatic.phase {
+        match &mut self.automatic.phase {
             Phase::Idle => (),
+            Phase::Saving(save) => {
+                if let Err(reason) = save.cancel() {
+                    self.host.borrow_mut().startup_close_unconfirmed = true;
+                    self.automatic.stored = Stored::Unknown(reason);
+                    self.automatic.end(reason, true);
+                } else {
+                    self.automatic.end("已取消，未记住新的授权。", false);
+                }
+            }
             Phase::Countdown(_) => self
                 .automatic
                 .end("本次已取消。下次启动时仍会先显示倒计时。", false),
@@ -275,37 +310,50 @@ impl Desktop {
                     Stored::On(t, _) => Some(t),
                     _ => None,
                 };
-                let result = self.host.borrow_mut().forget_automatic(ticket);
-                self.refresh_automatic();
+                let result = self.host.borrow_mut().forget_automatic(ticket.cloned());
+                self.automatic.note = None;
                 match result {
-                    Ok(()) if !self.automatic.configured() => {
-                        self.automatic.end("启动上报已关闭。设备配对不变。", false)
-                    }
-                    _ => self.automatic.end(device::automatic::UNKNOWN, true),
+                    Ok(()) => self.read_automatic(cx),
+                    Err(reason) => self.automatic.stored = Stored::Unknown(reason),
                 }
             }
             SaveStartup => {
-                let Phase::Confirm(check, plan, since) = &self.automatic.phase else {
+                let Phase::Confirm(_, _, Some(since)) = &self.automatic.phase else {
                     return;
                 };
                 if since.elapsed() < Duration::from_millis(800) || !self.tray {
                     return;
                 }
-                let result = self.host.borrow().save_automatic(
-                    check,
-                    plan.device_id,
-                    plan.minutes,
-                    plan.scope,
-                    &self.profile,
-                    guard::Foreground::read(w),
-                );
-                self.refresh_automatic();
-                match result {
-                    Ok(()) if matches!(self.automatic.stored, Stored::On(..)) => self
-                        .automatic
-                        .end("已记住。下次启动上报前有 15 秒可以取消。", false),
+                let Phase::Confirm(check, plan, _) = std::mem::take(&mut self.automatic.phase)
+                else {
+                    return;
+                };
+                let window = guard::Foreground::read(w);
+                // The confirmation is still on screen until the next paint.
+                // The panel resets this area on every render.
+                let pending = self
+                    .automatic
+                    .visible
+                    .get()
+                    .ok_or("请完整显示授权内容后重新确认。")
+                    .and_then(|area| {
+                        Saving::begin(
+                            &self.host.borrow(),
+                            check,
+                            plan,
+                            &self.profile,
+                            window,
+                            area,
+                        )
+                    });
+                match pending {
+                    Ok(save) => {
+                        self.automatic.phase = Phase::Saving(save);
+                        self.keys[CancelStartup as usize].focus(w, cx);
+                        cx.notify();
+                        return;
+                    }
                     Err(reason) => self.automatic.end(reason, true),
-                    _ => self.automatic.end(CHANGED, true),
                 }
             }
             _ => return,

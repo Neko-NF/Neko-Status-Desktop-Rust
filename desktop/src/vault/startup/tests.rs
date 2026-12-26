@@ -161,7 +161,7 @@ fn repeated_and_unrelated_withdrawals_never_broaden_or_rewrite() {
 }
 
 #[derive(Clone, Default)]
-struct Shared(Arc<Mutex<Storage>>);
+pub(super) struct Shared(Arc<Mutex<Storage>>);
 #[derive(Default)]
 struct Storage {
     blob: Option<Blob>,
@@ -174,6 +174,10 @@ struct Storage {
 }
 
 impl Slot for Shared {
+    fn approval_handle(&self) -> Option<Box<dyn Slot>> {
+        self.read_handle()
+    }
+
     fn read_handle(&self) -> Option<Box<dyn Slot>> {
         Some(Box::new(self.clone()))
     }

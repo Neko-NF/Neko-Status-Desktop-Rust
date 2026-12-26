@@ -118,6 +118,10 @@ impl Approval {
 }
 
 impl Slot for Approval {
+    fn approval_handle(&self) -> Option<Box<dyn Slot>> {
+        Some(Box::new(Self(self.0.clone())))
+    }
+
     fn read_handle(&self) -> Option<Box<dyn Slot>> {
         Some(Box::new(Self(self.0.clone())))
     }

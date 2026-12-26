@@ -10,6 +10,9 @@ use crate::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod publication;
+pub(crate) use publication::Publication;
+
 mod countdown;
 pub(crate) use countdown::Countdown;
 
@@ -272,12 +275,7 @@ impl Vault {
         self.create_startup(choice, || true).unwrap()
     }
 
-    pub fn remember_startup(
-        &mut self,
-        plan: Plan,
-        profile: &Profile,
-        valid: impl Fn() -> bool,
-    ) -> Result<Ticket, Error> {
+    fn startup_choice(&self, plan: Plan, profile: &Profile) -> Result<Choice, Error> {
         if !plan.valid() || !usable(profile) {
             return Err(Error::Changed);
         }
@@ -285,6 +283,17 @@ impl Vault {
         if !choice.matches(profile) {
             return Err(Error::Changed);
         }
+        Ok(choice)
+    }
+
+    #[cfg(test)]
+    pub fn remember_startup(
+        &mut self,
+        plan: Plan,
+        profile: &Profile,
+        valid: impl Fn() -> bool,
+    ) -> Result<Ticket, Error> {
+        let choice = self.startup_choice(plan, profile)?;
         let _edit = Edit::acquire()?;
         self.create_startup(choice, || valid() && usable(profile) && valid())
     }
@@ -293,6 +302,15 @@ impl Vault {
         &mut self,
         choice: Choice,
         valid: impl Fn() -> bool,
+    ) -> Result<Ticket, Error> {
+        self.propose(choice, valid, publication::write)
+    }
+
+    fn propose(
+        &mut self,
+        choice: Choice,
+        valid: impl Fn() -> bool,
+        publish: impl FnOnce(&mut dyn Slot, &Ticket) -> Result<(), Error>,
     ) -> Result<Ticket, Error> {
         let mut bytes = choice.encode();
         if self.device_stamp() != Some(choice.device)
@@ -323,7 +341,6 @@ impl Vault {
                 return Err(Error::Unverified);
             }
         };
-        let mut approval = ticket.version.binding().ok_or(Error::Unverified)?;
         // Confirm continued foreground consent after the slow WinCred call.
         // No matching registry value exists until that consent is observed.
         let failure = if !valid() {
@@ -335,8 +352,8 @@ impl Vault {
             Error::Changed
         } else if !valid() {
             Error::Interrupted
-        } else if self.approval.write(&mut approval).is_err() {
-            Error::Unverified
+        } else if let Err(error) = publish(&mut *self.approval, &ticket) {
+            error
         } else if !valid() {
             Error::Interrupted
         } else if !self.startup_current(&ticket) {

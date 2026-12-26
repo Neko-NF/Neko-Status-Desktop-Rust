@@ -34,10 +34,13 @@ impl Drop for Opening {
     }
 }
 
-fn timely(epoch: u64, started: Instant, wall: SystemTime) -> bool {
+pub(super) fn timely(epoch: u64, started: Instant, wall: SystemTime) -> bool {
+    let elapsed = started.elapsed();
     epoch == guard::generation()
-        && started.elapsed() < TIMEOUT
-        && wall.elapsed().is_ok_and(|age| age < TIMEOUT)
+        && elapsed < TIMEOUT
+        && wall
+            .elapsed()
+            .is_ok_and(|age| age < TIMEOUT && age.abs_diff(elapsed) <= Duration::from_millis(500))
 }
 
 struct Opened {
@@ -51,6 +54,8 @@ impl Opened {
     fn read(
         (vault, load): (Vault, Load),
         epoch: u64,
+        started: Instant,
+        wall: SystemTime,
         current: impl Fn() -> bool,
     ) -> Result<Self, &'static str> {
         // Put the secret under Zeroizing even if the host cancelled during open.
@@ -81,8 +86,8 @@ impl Opened {
                     eligible: false,
                     ticket,
                     epoch,
-                    created: Instant::now(),
-                    wall: SystemTime::now(),
+                    created: started,
+                    wall,
                 }))
             };
             read().transpose()
@@ -120,7 +125,7 @@ impl Opening {
                 if !current() {
                     return;
                 }
-                let result = Opened::read(Vault::open(), epoch, current);
+                let result = Opened::read(Vault::open(), epoch, started, wall, current);
                 drop(reader);
                 let _ = sender.send(result);
             })
@@ -225,7 +230,14 @@ mod tests {
             origin: origin.into(),
             key: key.into(),
         };
-        let opened = Opened::read((vault, load), guard::generation(), || true).unwrap();
+        let opened = Opened::read(
+            (vault, load),
+            guard::generation(),
+            Instant::now(),
+            SystemTime::now(),
+            || true,
+        )
+        .unwrap();
         assert!(matches!(&opened.cold, Some(Ok(cold)) if cold.ticket == ticket));
         opened
     }
@@ -243,6 +255,19 @@ mod tests {
         });
         host.state = State::Reading;
         (host, sender)
+    }
+
+    #[test]
+    fn the_first_visible_frame_shares_the_opening_deadline() {
+        let mut cold = approved().cold.unwrap().unwrap();
+        cold.created -= Duration::from_secs(6);
+        cold.wall -= Duration::from_secs(6);
+        assert!(cold.fresh());
+        cold.wall -= Duration::from_secs(1);
+        assert!(!cold.fresh());
+        cold.created -= Duration::from_secs(2);
+        cold.wall -= Duration::from_secs(1);
+        assert!(!cold.fresh());
     }
 
     #[test]
