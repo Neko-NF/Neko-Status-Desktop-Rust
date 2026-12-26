@@ -110,6 +110,9 @@ impl Desktop {
                 cx.notify();
             }
             Err(reason) => {
+                if self.host.borrow().state() == State::Locked {
+                    self.read_automatic(cx);
+                }
                 self.connect.fail(reason);
                 self.keys[Privacy as usize].focus(w, cx);
                 cx.notify();

@@ -11,7 +11,7 @@ impl Desktop {
                 if !weak
                     .update_in(cx, |s, w, cx| {
                         let before = s.picture.scroll_step();
-                        let change = s.poll_picture(w);
+                        let change = s.poll_picture(w, cx);
                         let step = s.picture.scroll_step();
                         if before != step || change {
                             if before != step && w.is_visible() && w.is_window_active() {
@@ -48,7 +48,7 @@ impl Desktop {
         }));
     }
 
-    fn poll_picture(&mut self, w: &mut Window) -> bool {
+    fn poll_picture(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let window = guard::Foreground::read(w);
         let epoch = self.picture.epoch;
         let hwnd = self.picture.hwnd;
@@ -159,7 +159,12 @@ impl Desktop {
                         .send_screenshot(*request, &self.profile, verified)
                 }) {
                     Ok(transfer) => self.picture.step = Step::Sending(transfer, start),
-                    Err(reason) => self.picture.fail(reason, w),
+                    Err(reason) => {
+                        if self.host.borrow().state() == device::State::Locked {
+                            self.read_automatic(cx);
+                        }
+                        self.picture.fail(reason, w);
+                    }
                 }
                 true
             }
