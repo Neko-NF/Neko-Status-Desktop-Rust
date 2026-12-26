@@ -17,6 +17,10 @@ impl Outcome {
         // A cancelled refresh of profile data must keep the last confirmed
         // profile. Its previous access and renewal remain usable.
         match std::mem::replace(&mut self.delivery, Delivery::Existing) {
+            Delivery::Follows(tx, result) if valid => {
+                // The receiver belongs to the foreground page, never the resident.
+                let _ = tx.send(result);
+            }
             Delivery::Profile(profile) if valid => {
                 if let State::Known(user) = &mut self.state {
                     user.profile = Some(profile);
@@ -293,6 +297,32 @@ impl Member {
             return State::Known(self).finish(Problem("操作太频繁，请稍后再试。"));
         }
         match action {
+            Action::Follows(tx) => {
+                let Some(access) = active else {
+                    return State::Known(self).finish(Problem("请重新验证登录。"));
+                };
+                let result = access.follows(stop, || {
+                    valid() && self.material.current(permit) && valid() && access.expires() > now()
+                });
+                if valid() && !self.material.current(permit) {
+                    return State::Unopened.finish(Problem(RECHECK));
+                }
+                if !valid() {
+                    return Outcome {
+                        state: State::Known(self),
+                        message: None,
+                        delivery: Delivery::Existing,
+                    };
+                }
+                if access.expires() <= now() || matches!(result, Err(account::follows::Problem::Expired)) {
+                    return self.failure(Fault::Rejected(Refusal::AccessExpired));
+                }
+                Outcome {
+                    state: State::Known(self),
+                    message: None,
+                    delivery: Delivery::Follows(tx, result),
+                }
+            }
             Action::Profile => {
                 let Some(access) = active else {
                     return State::Known(self).finish(Problem("请重新验证登录。"));
@@ -516,6 +546,17 @@ mod tests {
             })),
             message: Some(Done("ok")),
             delivery,
+        }
+    }
+
+    #[test]
+    fn cancelled_follow_query_never_reaches_the_page_or_ends_a_temporary_login() {
+        for valid in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            let outcome = pending(Delivery::Follows(tx, Ok(Vec::new())))
+                .publish(Job::Remote(Operation::Follows), valid);
+            assert!(matches!(outcome.state, State::Known(_)));
+            assert_eq!(rx.try_recv().is_ok(), valid);
         }
     }
 

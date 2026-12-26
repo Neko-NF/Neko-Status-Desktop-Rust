@@ -12,6 +12,7 @@ use uuid::{Uuid, Variant, Version};
 use zeroize::{Zeroize, Zeroizing};
 
 mod edit;
+pub mod follows;
 pub use edit::{Edit, EditError, SaveError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub enum Refusal {
 pub enum Operation {
     Login,
     Me,
+    Follows,
     Edit,
     Refresh,
     Password,
@@ -48,12 +50,14 @@ pub enum Operation {
 impl Operation {
     pub(super) fn cooldown(self) -> &'static Cooldown {
         static ME: Cooldown = Cooldown::new();
+        static FOLLOWS: Cooldown = Cooldown::new();
         static REFRESH: Cooldown = Cooldown::new();
         static PASSWORD: Cooldown = Cooldown::new();
         static LOGOUT: Cooldown = Cooldown::new();
         match self {
             Self::Login => pairing_delay(true),
             Self::Me => &ME,
+            Self::Follows => &FOLLOWS,
             Self::Refresh => &REFRESH,
             Self::Password | Self::Edit => &PASSWORD,
             Self::Logout => &LOGOUT,

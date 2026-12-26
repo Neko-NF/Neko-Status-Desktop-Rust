@@ -25,7 +25,7 @@
 
 ## 活动与扩展
 
-- 24–26 的 S lib/activity.ts 在生产默认禁用，health/ready 的 features.activity 只表能力。follows、users/search、me/privacy、me/apps、blocks 使用账号身份，关注不授予可见权限。先用两个合成账号验证拒绝、拉黑、撤回和切换。接收端不读取前台。rules 面向可见的 Windows 应用，限每人 20、总 200。agent/enroll 使用独立安装身份。events/stream 与轮询共享游标，验证 reset、过期、去重、静音、注销及断网重连。发布另需公开清单与授权。
+- 24–26 的 S lib/activity.ts 在生产默认禁用，health/ready 的 features.activity 只表能力。follows、users/search、me/privacy、me/apps、blocks 使用账号身份，关注不授予可见权限。已用两个合成账号确认未登记的查看方可浏览。服务端改变权限后重新获取，界面不沿用旧的在线结果。仍需在 Rust 端接入关注、拉黑与规则管理。接收端不读取前台。rules 面向可见的 Windows 应用，限每人 20、总 200。agent/enroll 使用独立安装身份，可能同时签发发布和快照权限。浏览不调用该接口。提醒不得为接收而静默持有写权限。events/stream 与轮询共享游标，验证 reset、过期、去重、静音、注销及断网重连。发布另需公开清单与授权。
 - 27 的 activity/snapshots 另需代理权限、shareSnapshots、公开项和同意，限制 512 KiB、保留 24 小时。28 的 v1/stream 使用独立密钥。29 的附加来源须验证同一制品与凭据隔离。30 阅读和管理权限分开。31 的 history/[deviceId] 用网页会话。32 的 v2/diagnostics 有策略版本、类别和体积上限。33–34 与 35–36 的数据不从主报告、旧缓存或调试开关推断。具体取舍见同号决定。
 
 ## 配置迁移与故障恢复基线

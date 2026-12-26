@@ -3,7 +3,7 @@
 //! credential can never be offered to two concurrent operations.
 use crate::{
     desktop_guard::{self as guard, Foreground},
-    protocol::account::{Access, Edit, Operation, Profile, Renewal},
+    protocol::account::{Access, Edit, Operation, Profile, Renewal, follows::Listing},
     vault::account::AccountVault,
 };
 use std::{
@@ -32,6 +32,7 @@ pub enum Action {
         password: Zeroizing<String>,
     },
     Profile,
+    Follows(mpsc::Sender<Listing>),
     EditProfile {
         site: String,
         change: Edit,
@@ -60,6 +61,7 @@ impl Action {
             Self::Login { .. } => Operation::Login,
             Self::Register { .. } => return Job::Register,
             Self::Profile => Operation::Me,
+            Self::Follows(_) => Operation::Follows,
             Self::EditProfile { .. } => Operation::Edit,
             Self::Refresh => Operation::Refresh,
             Self::Password { .. } => Operation::Password,
@@ -192,7 +194,7 @@ impl Pending {
         // move. Give that reply a short chance to preserve a temporary login.
         matches!(
             self.job,
-            Job::Remote(Operation::Me | Operation::Edit | Operation::Password)
+            Job::Remote(Operation::Me | Operation::Edit | Operation::Password | Operation::Follows)
         ) && self.stopping.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(500)
     }
 }
@@ -214,6 +216,7 @@ enum Delivery {
     NewSession,
     LocalRead,
     Profile(Profile),
+    Follows(mpsc::Sender<Listing>, Listing),
 }
 
 #[derive(Default)]
@@ -270,7 +273,7 @@ impl Account {
         self.retired.len() < 2 && self.retired.iter().all(|(job, _)| *job == Job::Read)
     }
 
-    pub fn start(&mut self, action: Action, window: Foreground) -> Result<(), &'static str> {
+    pub fn start(&mut self, action: Action, window: Foreground) -> Result<u64, &'static str> {
         if self.busy() {
             return Err("上一次操作尚未结束。");
         }
@@ -308,7 +311,7 @@ impl Account {
             stopping: None,
         });
         self.message = None;
-        Ok(())
+        Ok(self.revision)
     }
 
     pub fn drain_cancelled(&mut self) -> bool {

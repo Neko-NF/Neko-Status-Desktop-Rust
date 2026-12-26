@@ -54,6 +54,7 @@ impl Desktop {
         if self.user.task.is_none()
             || self.user.epoch != guard::generation()
             || !w.is_window_active()
+            || (self.user.follows_open() && !guard::Foreground::read(w).valid())
             || !w.is_visible()
         {
             return body.child(
@@ -64,6 +65,11 @@ impl Desktop {
         }
         if self.connect.servers_open() {
             return body.max_w(dp(720.)).child(self.saved_servers(panel, cx));
+        }
+        if self.user.follows_open()
+            && let Status::Known(who) = host.account.status()
+        {
+            return body.child(self.follow_list(panel, who, cx));
         }
         let short_crop = self
             .user
@@ -123,6 +129,7 @@ impl Desktop {
                     Job::Remote(Operation::Login) => "正在登录…",
                     Job::Remote(Operation::Edit) => "正在保存并核对个人信息…",
                     Job::Remote(Operation::Me) => "正在刷新个人信息…",
+                    Job::Remote(Operation::Follows) => "正在加载关注动态…",
                     Job::Remote(Operation::Password) => "正在修改密码…",
                     Job::Remote(Operation::Refresh) => "正在重新验证登录…",
                     Job::Remote(Operation::Logout) => "正在退出登录…",
@@ -130,7 +137,7 @@ impl Desktop {
                 panel
                     .child(title(label))
                     .when(
-                        !matches!(job, Job::Read | Job::Remote(Operation::Me)),
+                        !matches!(job, Job::Read | Job::Remote(Operation::Me | Operation::Follows)),
                         |e| e.child(note("停止等待不会撤回已经提交的操作。")),
                     )
                     .child(row().child(button(CancelAccount, "停止等待")))
@@ -440,7 +447,8 @@ impl Desktop {
                 .gap(dp(8.))
                 .flex_wrap()
                 .when(active, |e| {
-                    e.child(self.submit_when_ready(
+                    e.child(button(OpenFollows, "关注动态"))
+                    .child(self.submit_when_ready(
                         RefreshProfile,
                         "刷新资料",
                         Operation::Me.seconds(who.site),

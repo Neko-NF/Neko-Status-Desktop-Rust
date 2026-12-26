@@ -1,3 +1,5 @@
+mod following;
+
 use super::*;
 use crate::protocol::{
     self, Credentials, Registration,
