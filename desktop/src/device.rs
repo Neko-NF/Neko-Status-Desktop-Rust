@@ -232,6 +232,10 @@ impl Device {
         self.saving.is_some()
     }
 
+    pub fn pending_pair(&self) -> bool {
+        self.saving() && self.state == State::Local
+    }
+
     pub fn credentials_busy(&self) -> bool {
         self.saving()
             || self.vault.as_ref().is_some_and(|vault| {
@@ -359,6 +363,7 @@ impl Device {
         self.state = State::Paired {
             remembered: op.remember,
         };
+        self.sync_startup_menu();
         Ok(())
     }
 
@@ -535,6 +540,7 @@ impl Device {
             updating,
             self.startup_close_unconfirmed || self.scope_unconfirmed(),
             self.removal_unconfirmed(),
+            self.pending_pair(),
         );
         updating
     }

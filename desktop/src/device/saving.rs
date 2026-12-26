@@ -122,6 +122,7 @@ impl Saving {
             })
             .map_err(|_| Failure::Storage)?;
         host.saving = Some(op.stop.clone());
+        host.sync_startup_menu();
         let settlement = Settlement {
             pending: pending.clone(),
             result,
@@ -199,6 +200,7 @@ impl Settlement {
             self.pending.stop.store(true, Ordering::Release);
             host.state = state;
         }
+        host.sync_startup_menu();
         true
     }
 }
