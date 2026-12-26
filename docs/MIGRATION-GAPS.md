@@ -18,7 +18,7 @@
 |13–15、37|已加入 WTS 注册重试、托盘退出先停及终止错误引导，新增托盘与显示监听重试，开机启动项回读，需核实登录和托盘失效退路。旧版延迟自动上报涉及持久权限。|托盘先撤权再退出，监测可恢复，失败引向配对或重开。测单次截图短于采样周期时托盘提示是否及时更新，以及 Explorer、休眠、弱网、429、改密、到期、无托盘与登录项冲突。逐项记住上报默认关闭。确认仅在目标、账号或设备身份、规则和授权一致时才可显示倒计时。倒计时中不联网、无敏感采集。不可见、取消、过期或撤销均不启动。|
 |16、19–21|已可预览不同来源，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先补窗口行为、通知和更新偏好，实测 Windows 字形和混合 DPI。|
 |18|本机只看 Windows 标明已连接的硬件以太网、无线局域网和移动宽带。未实测驱动误标、桥接和虚拟化直通。旧版无独立网速偏好。|对齐任务管理器单位和时间窗，分开验证零流量、缺样本、睡眠、换卡、禁用再启用、驱动无响应和后台开销。|
-|22、23|缺正式安装、可信更新和独立验收。|按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、坏包拒绝、断电后回退和干净卸载。|
+|22、23|已接手动检查和下载。缺发布者验证、正式安装、可信升级和回退。当前仅接受稳定版 ZIP 与 SHA256SUMS.txt 两项。增减发行附件须同步调整。|按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、NTFS 下载标记、磁盘不足、断网、休眠、坏包拒绝、断电后回退和干净卸载。|
 
 ## 活动与扩展
 
@@ -54,7 +54,7 @@
 | `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。仅布尔 true 恢复，page-device-status 对应网络与系统信息，mainDashboardArea 对应概览，其他回到概览。false 关闭，单独 lastPage 不开启。旧卡片坐标和折叠标志不适配。 |
 | `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | 未承接。先尊重关闭和勿扰，不改全局专注设置。启用后验证真实通知、去重、权限失败、托盘退路和重启。 |
 | `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |
-| `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | 未承接。保留关停意愿，启用后台联网、下载或非稳定渠道需明确选择并对新发布源复核。 |
+| `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | 仅手动检查与下载 Rust 稳定版。保留关停意愿，旧设置不自动启用联网。后台更新、下载偏好或新渠道需另行选择并复核来源。 |
 | `githubOwner`、`githubRepo`、`githubToken`、`updateSourceType` github、`updateSourceMode` selected/smart、`activeUpdateSourceId` github-default、`updateSources[]`、`personalUpdateBaseUrl`、`personalUpdateRepo`、`personalUpdateOwner`、`personalUpdateRepoName`、`personalUpdateToken` | 固定产品目录 | 不信任旧仓、URL 或令牌。数组成员也可能含 token。按 Rust 产品身份验证新来源，不能将 Electron 包作为更新。 |
 | `skippedVersion`、`lastUpdateCheck` 0、`changelogCache`、`pendingInstall`、`readAnnouncementIds` | 更新状态在内存 | 不复制旧包路径、缓存、旧产品版本跳过记录或与账号相关的已读状态，不执行待安装文件。 |
 | `enableExperimentalActivityEntry`、`enableActivityFeature`、`enableActivityPublishing`、`enableActivitySnapshots`、`enableActivityBackground` 均 false、`enableActivityAutoStart` true | 无 | 关注、提醒和发布需分别评估，先保持关闭，不能由旧代理后台授权推出新授权。 |

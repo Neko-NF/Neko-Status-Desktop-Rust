@@ -43,6 +43,8 @@ mod sharing;
 mod startup;
 mod system_accent;
 mod system_view;
+mod update;
+mod update_view;
 mod vault;
 
 use design::*;
@@ -73,6 +75,7 @@ enum Page {
     Account,
     System,
     Health,
+    Updates,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -85,6 +88,10 @@ enum Intent {
     Details,
     RecoverSettings,
     SystemInfo,
+    UpdateCenter,
+    CheckUpdate,
+    DownloadUpdate,
+    StopUpdate,
     Minute,
     Five,
     Back,
@@ -292,6 +299,7 @@ struct Desktop {
     picture: picture::Panel,
     automatic: automatic::Panel,
     device_info: system_view::Panel,
+    updates: update_view::Panel,
     scheme: Scheme,
     prefs: Preferences,
     fonts: settings::font::Fonts,
@@ -541,6 +549,7 @@ impl Desktop {
             picture: Default::default(),
             automatic: Default::default(),
             device_info: Default::default(),
+            updates: Default::default(),
             host,
             connect: Default::default(),
             trial: Default::default(),
@@ -671,6 +680,10 @@ impl Desktop {
         });
     }
     fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.updates.checking() {
+            self.updates.cancel();
+            cx.notify();
+        }
         self.host.borrow_mut().cancel_unstarted();
         if self.page == Page::Health && self.keys[TestServer as usize].is_focused(w) {
             self.keys[HealthPrivacy as usize].focus(w, cx);
@@ -743,6 +756,18 @@ impl Desktop {
             EditRules | OpenPicture | ReviewShare | ReviewStartup | ForgetDevice | ServerList
         ) {
             self.connect.clear_test();
+        }
+        if id == UpdateCenter && (self.page != Page::Settings || self.transfer.busy()) {
+            return;
+        }
+        if self.page == Page::Updates
+            && !self.ask_close
+            && matches!(
+                id,
+                Home | Privacy | Settings | Back | Notices | AccountPage | Pause
+            )
+        {
+            self.updates = Default::default();
         }
         let mut focus = id;
         if matches!(
@@ -834,6 +859,11 @@ impl Desktop {
             }
             Start | Cancel | Confirm | Forget => return self.pair_action(id, w, cx),
             Home => self.page = Page::Overview,
+            UpdateCenter => {
+                self.page = Page::Updates;
+                focus = Back;
+            }
+            CheckUpdate | DownloadUpdate | StopUpdate => return self.update_action(id, w, cx),
             SystemInfo => {
                 if self.page != Page::Overview {
                     return;
@@ -845,6 +875,12 @@ impl Desktop {
             Back if self.page == Page::Health => {
                 self.page = Page::Notices;
                 focus = ServiceHealth;
+            }
+            Back if self.page == Page::Updates => {
+                self.page = Page::Settings;
+                #[cfg(windows)]
+                self.refresh_startup();
+                focus = UpdateCenter;
             }
             Back => {
                 self.page = Page::Overview;
@@ -991,6 +1027,7 @@ impl Desktop {
             (true, ".") if self.picture.open() => CancelPicture,
             (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
+                self.updates.cancel();
                 self.clear_picture(w);
                 self.leave_lab(cx);
                 self.host.borrow_mut().exit(false);
@@ -1015,6 +1052,7 @@ impl Desktop {
             (true, "w") => {
                 cx.stop_propagation();
                 if !self.tray && self.prefs.close == preferences::CloseAction::Tray {
+                    self.updates.cancel();
                     self.clear_picture(w);
                     self.leave_lab(cx);
                     w.minimize_window();
@@ -1042,6 +1080,9 @@ impl Desktop {
             (false, "escape") if self.page == Page::Account && self.user.testing() => StopTest,
             (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
             (true, "t") => ToggleTheme,
+            (false, "escape") if self.page == Page::Updates && self.updates.checking() => {
+                StopUpdate
+            }
             (false, "escape") if self.page == Page::Settings && self.transfer.busy() => {
                 CancelImport
             }
@@ -1070,7 +1111,12 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let p = self.ink;
-        let handle = self.keys[if id == StopTest { TestServer } else { id } as usize].clone();
+        let handle = self.keys[match id {
+            StopTest => TestServer,
+            StopUpdate => CheckUpdate,
+            _ => id,
+        } as usize]
+            .clone();
         let bound_grant = matches!(id, RetryNow | WithdrawApp | WithdrawTitle | WithdrawScreen)
             .then(|| self.host.borrow().snapshot().grant_id);
         let primary = matches!(
@@ -1078,6 +1124,7 @@ impl Desktop {
             Details
                 | ServiceHealth
                 | RefreshHealth
+                | DownloadUpdate
                 | ConfirmPicture
                 | SaveStartup
                 | RecoverSettings
@@ -1103,7 +1150,7 @@ impl Desktop {
                 | AddSelected
                 | KeepRunning
                 | Pause
-        );
+        ) || (id == CheckUpdate && !self.updates.can_download());
         let primary = primary && !(id == Details && self.host.borrow().snapshot().active);
         let foreground = if primary {
             p.on_accent
@@ -1186,6 +1233,10 @@ impl Desktop {
                         | CancelDevice
                         | TestServer
                         | StopTest
+                        | UpdateCenter
+                        | CheckUpdate
+                        | DownloadUpdate
+                        | StopUpdate
                         | CancelStartup
                         | SaveStartup
                         | ForgetStartup
@@ -1297,7 +1348,9 @@ impl Desktop {
             (AccountPage, Page::Account, Icon::Account, "账号"),
             (Settings, Page::Settings, Icon::Settings, "设置"),
         ] {
-            let on = self.page == page || (id == Home && self.page == Page::System);
+            let on = self.page == page
+                || (id == Home && self.page == Page::System)
+                || (id == Settings && self.page == Page::Updates);
             nav = nav.child(
                 self.button(id, name, on, cx)
                     .when(small, |e| e.px(dp(6.)))
@@ -1354,6 +1407,7 @@ impl Desktop {
             Page::Notices => "本机提醒",
             Page::System => "网络与系统信息",
             Page::Health => "服务体检",
+            Page::Updates => self.update_title(),
             _ => "设置",
         };
         let line = |name: &'static str, value: &'static str| {
@@ -1366,7 +1420,9 @@ impl Desktop {
                 .child(text(name, 14., p.text))
                 .child(bold(value, 14., p.text))
         };
-        let back_label = if self.page == Page::Health {
+        let back_label = if self.page == Page::Updates {
+            "返回设置"
+        } else if self.page == Page::Health {
             "返回本机提醒"
         } else if self.picture.review_scroll().is_some() {
             "丢弃截图并返回隐私"
@@ -1387,6 +1443,13 @@ impl Desktop {
                 .child(bold(title, if narrow { 18. } else { 22. }, p.text))
                 .when(narrow && self.fixed.is_some(), |e| {
                     e.child(text("演示", 12., p.quiet))
+                })
+                .when(self.page == Page::Settings && !self.transfer.busy(), |e| {
+                    e.w_full().flex_wrap().child(div().flex_1()).child(
+                        self.button(UpdateCenter, self.update_title(), false, cx)
+                            .child(text(self.update_title(), 14., p.accent))
+                            .a11y_disabled(false),
+                    )
                 }),
         );
         let box_area = col()
@@ -1400,6 +1463,7 @@ impl Desktop {
         match self.page {
             Page::System => return self.system_body(body, area, tall),
             Page::Health => return self.health_body(body, area, cx),
+            Page::Updates => return self.updates_view(body, box_area, narrow, cx),
             Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
             Page::Settings => {
                 let viewport = w.viewport_size();
@@ -1486,6 +1550,7 @@ impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_system(w, w.is_visible(), cx);
         scale_window(w, self.prefs.scale);
+        self.sync_updates(w, cx);
         let viewport = w.viewport_size();
         let width = viewport.width.as_f32() / ui_factor(w);
         let height = viewport.height.as_f32() / ui_factor(w);

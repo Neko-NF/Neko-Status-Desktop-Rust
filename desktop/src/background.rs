@@ -26,6 +26,7 @@ impl Desktop {
     // keeps the window alive until a focused choice has been made.
     pub(super) fn should_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         self.host.borrow_mut().cancel_unstarted();
+        self.updates.cancel();
         self.clear_picture(w);
         self.leave_lab(cx);
         match self.prefs.close {
@@ -58,7 +59,7 @@ impl Desktop {
                     Page::Notices => Notices,
                     Page::Health => Back,
                     Page::Account => AccountPage,
-                    Page::System => Back,
+                    Page::System | Page::Updates => Back,
                 };
                 self.keys[focus as usize].focus(w, cx);
                 cx.notify();
