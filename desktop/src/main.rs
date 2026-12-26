@@ -102,6 +102,8 @@ enum Intent {
     UpdateCenter,
     ThirdParty,
     IconLicense,
+    ProjectHome,
+    ReleaseNotes,
     FindLicense,
     CheckUpdate,
     DownloadUpdate,
@@ -942,7 +944,8 @@ impl Desktop {
                 self.page = Page::Updates;
                 focus = Back;
             }
-            CheckUpdate | DownloadUpdate | StopUpdate | ThirdParty | IconLicense | FindLicense => {
+            CheckUpdate | DownloadUpdate | StopUpdate | ProjectHome | ReleaseNotes | ThirdParty
+            | IconLicense | FindLicense => {
                 return self.update_action(id, w, cx);
             }
             SystemInfo => {
@@ -1346,6 +1349,8 @@ impl Desktop {
                         | UpdateCenter
                         | ThirdParty
                         | IconLicense
+                        | ProjectHome
+                        | ReleaseNotes
                         | FindLicense
                         | CheckUpdate
                         | DownloadUpdate

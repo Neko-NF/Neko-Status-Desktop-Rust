@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const API: &str = "https://api.github.com/repos/Neko-NF/Neko-Status-Desktop-Rust/releases";
-const WEB: &str = "https://github.com/Neko-NF/Neko-Status-Desktop-Rust/releases";
+pub(crate) const WEB: &str = "https://github.com/Neko-NF/Neko-Status-Desktop-Rust/releases";
 const BUNDLE: &str = "Neko-Status-Desktop-Rust-windows-x64.zip";
 const SUMS: &str = "SHA256SUMS.txt";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");

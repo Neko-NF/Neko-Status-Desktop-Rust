@@ -1,5 +1,6 @@
 use super::*;
 mod licenses;
+mod links;
 use crate::{
     desktop_guard as guard,
     update::{self, Failure, Offer, Outcome, Progress, Version},
@@ -28,6 +29,7 @@ impl Drop for Request {
 #[derive(Default)]
 pub(super) struct Panel {
     reader: Option<licenses::Reader>,
+    browser: links::Browser,
     pending: Option<Request>,
     result: Option<Outcome>,
     checked: Option<String>,
@@ -232,6 +234,7 @@ impl Desktop {
                 .updates
                 .start(id == DownloadUpdate, guard::Foreground::read(w)),
             StopUpdate => self.updates.cancel(),
+            ProjectHome | ReleaseNotes => return self.open_project(id, w, cx),
             _ => return,
         }
         let focus = if self.updates.has_action() {
@@ -360,6 +363,16 @@ impl Desktop {
                         .gap(dp(8.))
                         .flex_wrap()
                         .child(
+                            self.button(ProjectHome, "在浏览器打开 GitHub 项目主页", false, cx)
+                                .child("GitHub 项目主页")
+                                .a11y_disabled(false),
+                        )
+                        .child(
+                            self.button(ReleaseNotes, "在浏览器打开发行说明", false, cx)
+                                .child("发行说明")
+                                .a11y_disabled(false),
+                        )
+                        .child(
                             self.button(ThirdParty, "第三方声明", false, cx)
                                 .child("第三方声明")
                                 .a11y_disabled(false),
@@ -370,6 +383,20 @@ impl Desktop {
                                 .a11y_disabled(false),
                         ),
                 )
+                .when_some(panel.browser.message(), |e, message| {
+                    e.child(
+                        LiveRegion::new("browser-status", message)
+                            .text_size(dp(14.))
+                            .line_height(dp(20.))
+                            .text_color(rgb(
+                                if matches!(panel.browser, links::Browser::Pending { .. }) {
+                                    p.quiet
+                                } else {
+                                    p.warning
+                                },
+                            )),
+                    )
+                })
             });
         let (message, color) = match &panel.result {
             None if panel.checking() => ("正在检查更新…".into(), p.accent),
