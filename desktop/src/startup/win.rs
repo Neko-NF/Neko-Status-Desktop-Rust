@@ -1,5 +1,8 @@
 use super::{Error, LIMIT, State, apply, approval, command};
-use std::ptr::{null, null_mut};
+use std::{
+    fs::File,
+    ptr::{null, null_mut},
+};
 use windows_sys::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
@@ -12,6 +15,8 @@ use windows_sys::{
     core::PCWSTR,
     w,
 };
+
+mod alias;
 
 const NAME: PCWSTR = w!("NekoStatusDesktopRust");
 const APPROVAL: &[PCWSTR] = &[w!("Explorer"), w!("StartupApproved"), w!("Run")];
@@ -140,13 +145,22 @@ impl Key {
         }
     }
 
-    fn state(&self, expected: &[u8]) -> Result<State, Error> {
-        match self.read() {
-            Ok(None) => Ok(State::Off),
-            Ok(Some((REG_SZ, data))) if data == expected => Ok(State::Registered),
-            Ok(Some(_)) | Err(Error::Other) => Ok(State::Other),
-            Err(error) => Err(error),
-        }
+    fn state(&self, expected: &[u8]) -> Result<(State, Vec<File>), Error> {
+        let state = match self.read() {
+            Ok(None) => State::Off,
+            Ok(Some((REG_SZ, data))) if data == expected => State::Registered,
+            Ok(Some((REG_SZ, data))) => {
+                if let Some(held) = alias::lock(expected, &data)
+                    && self.read()? == Some((REG_SZ, data))
+                {
+                    return Ok((State::Registered, held));
+                }
+                State::Other
+            }
+            Ok(Some(_)) | Err(Error::Other) => State::Other,
+            Err(error) => return Err(error),
+        };
+        Ok((state, Vec::new()))
     }
 }
 
@@ -154,7 +168,8 @@ fn item(version: HKEY, expected: &[u8], action: Option<bool>) -> Result<State, E
     let Some(run) = open(version, &[w!("Run")], action)? else {
         return Ok(State::Off);
     };
-    let state = apply(run.state(expected)?, action, |enable| {
+    let (current, _held) = run.state(expected)?;
+    let state = apply(current, action, |enable| {
         // SAFETY: inspect, edit and verify the same open key and fixed name.
         // The exact REG_SZ command is bounded and includes its UTF-16 terminator.
         let code = unsafe {
@@ -174,7 +189,11 @@ fn item(version: HKEY, expected: &[u8], action: Option<bool>) -> Result<State, E
         if code != ERROR_SUCCESS {
             return Err(Error::Save);
         }
-        run.state(expected).map_err(|_| Error::Save)
+        match run.read() {
+            Ok(Some((REG_SZ, data))) if enable && data == expected => Ok(State::Registered),
+            Ok(None) if !enable => Ok(State::Off),
+            _ => Err(Error::Save),
+        }
     })?;
     if !state.registered() {
         return Ok(state);
