@@ -38,7 +38,8 @@ impl Desktop {
             || self.host.borrow().startup_close_unconfirmed
             || self.host.borrow().narrowing_startup()
             || self.host.borrow().scope_unconfirmed()
-            || self.host.borrow().pending_pair();
+            || self.host.borrow().pending_pair()
+            || self.profile.submitted();
         match self.prefs.close {
             CloseAction::Tray if self.tray => true,
             action if action == CloseAction::Ask || pending => {
@@ -136,6 +137,8 @@ impl Desktop {
                     "尚未确认下次启动的上报范围。现在退出可能保留原来的分享选择。"
                 } else if self.host.borrow().pending_pair() {
                     "配对尚未确认。现在退出可能留下设备密钥。请等清理完成后再退出。"
+                } else if self.profile.submitted() {
+                    "设置已提交，尚未确认保存结果。现在退出，请在下次打开时核对。"
                 } else if active && self.fixed.is_some() {
                     "最小化后继续模拟，不会向服务器发送数据。"
                 } else if active {

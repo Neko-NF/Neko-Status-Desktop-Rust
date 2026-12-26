@@ -160,22 +160,22 @@ impl Desktop {
             cx.notify();
             return;
         };
+        let prefs = self.prefs;
         self.with_settings_edit(
             seconds != self.profile.interval,
             id,
             None,
             w,
             cx,
-            move |s, check, w, cx| {
-                let valid = match check {
-                    Ok(valid) => valid,
-                    Err(reason) => {
-                        s.period_error = Some(reason);
-                        return;
-                    }
-                };
-                if s.persist && !s.profile.save_if(s.prefs, seconds, valid) {
-                    s.period_error = Some("无法确认上报间隔已保存。请重新打开窗口核对。");
+            move |profile, live| {
+                profile
+                    .save_if(prefs, seconds, live)
+                    .then_some(())
+                    .ok_or("无法确认上报间隔已保存。请重新打开窗口核对。")
+            },
+            move |s, result, w, cx| {
+                if let Err(reason) = result {
+                    s.period_error = Some(reason);
                 } else {
                     s.interval = seconds;
                     s.sync_period(w, cx);
@@ -374,7 +374,7 @@ impl Desktop {
                 )
             }
         } else {
-            if !self.profile.current() || self.save_failed || self.profile.prefs != self.prefs {
+            if !self.profile.available() || self.save_failed || self.profile.prefs != self.prefs {
                 return Err("本机设置尚未保存或已更改，请重新打开窗口核对。");
             }
             if let Some((prefs, period, count)) = self.profile.rollback_settings() {
@@ -473,83 +473,85 @@ impl Desktop {
                     resident::notifications::configure(false, false);
                 }
                 let source = (review.epoch, review.since + TIMEOUT);
-                self.with_settings_edit(real, Back, Some(source), w, cx, move |s, check, w, cx| {
-                    let live = match check {
-                        Ok(live) => live,
-                        Err(reason) => {
+                let undo = review.reverting();
+                if !real {
+                    if flag("--demo") && !self.persist && review.live() {
+                        self.transfer.sample_before = (!undo).then_some((
+                            self.prefs,
+                            self.interval,
+                            self.profile.rules.len(),
+                        ));
+                        self.profile.rules = review.rules;
+                        self.profile.prefs = review.next;
+                        self.profile.interval = review.seconds;
+                        self.sync_saved_settings(w, cx);
+                        self.transfer.notice = Some(if undo {
+                            "已还原示例设置，仅影响当前演示窗口。"
+                        } else {
+                            "已应用示例，仅影响当前演示窗口。"
+                        });
+                    } else {
+                        self.transfer.notice = Some(EXPIRED);
+                    }
+                    cx.notify();
+                    return;
+                }
+                #[cfg(windows)]
+                let change_notices =
+                    review.selected(self.prefs).notifications != self.prefs.notifications;
+                self.with_settings_edit(
+                    true,
+                    Back,
+                    Some(source),
+                    w,
+                    cx,
+                    move |profile, live| {
+                        let valid = || review.live() && live();
+                        match &review.source {
+                            Source::File(file) => {
+                                profile.import(file, review.approve_notifications, valid)
+                            }
+                            Source::Revert => profile.undo(review.approve_notifications, valid),
+                            _ => Err(EXPIRED),
+                        }
+                    },
+                    move |s, result, w, cx| {
+                        if let Err(reason) = result {
                             s.transfer.notice = Some(reason);
                             return;
                         }
-                    };
-                    s.commit_transfer(review, live, w, cx);
-                });
+                        #[cfg(windows)]
+                        if change_notices {
+                            s.profile.set_notices_muted(false);
+                            notice_view::sync(&s.profile);
+                        }
+                        s.sync_saved_settings(w, cx);
+                        s.transfer.notice = Some(if undo {
+                            "已还原导入前设置。保留配对，未恢复上报授权。"
+                        } else {
+                            "设置已导入。旧文件未改动，上报仍需单独授权。"
+                        });
+                    },
+                );
             }
             _ => return,
         }
         cx.notify();
     }
 
-    fn commit_transfer(
-        &mut self,
-        review: Review,
-        live: &dyn Fn() -> bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let valid = || review.live() && live();
-        if !valid() {
-            self.transfer.notice = Some(EXPIRED);
-            return;
-        }
-        #[cfg(windows)]
-        let change_notices =
-            self.persist && review.selected(self.prefs).notifications != self.prefs.notifications;
-        let result = match &review.source {
-            Source::File(file) => self
-                .profile
-                .import(file, review.approve_notifications, valid),
-            Source::Revert => self.profile.undo(review.approve_notifications, valid),
-            Source::Sample | Source::RevertSample if flag("--demo") && !self.persist => {
-                self.transfer.sample_before = (!review.reverting()).then_some((
-                    self.prefs,
-                    self.interval,
-                    self.profile.rules.len(),
-                ));
-                self.profile.rules = review.rules.clone();
-                self.profile.prefs = review.next;
-                self.profile.interval = review.seconds;
-                Ok(())
-            }
-            _ => Err(EXPIRED),
-        };
-        #[cfg(windows)]
-        if change_notices && result.is_ok() {
-            self.profile.set_notices_muted(false);
-            notice_view::sync(&self.profile);
-        }
-        self.transfer.notice = Some(match result {
-            Ok(()) => {
-                self.prefs = self.profile.prefs;
-                self.pending_page = None;
-                self.interval = self.profile.interval;
-                self.sync_period(w, cx);
-                self.image_time.sync(self.prefs.screenshot.seconds, w, cx);
-                self.sync_night(w, cx);
-                self.save_failed = false;
-                self.invalid = false;
-                self.field.update(cx, |field, cx| {
-                    field.set_value(self.prefs.color_input(), w, cx)
-                });
-                self.refresh_theme(w, cx, false);
-                match review.source {
-                    Source::Sample => "已应用示例，仅影响当前演示窗口。",
-                    Source::RevertSample => "已还原示例设置，仅影响当前演示窗口。",
-                    Source::Revert => "已还原导入前设置。保留配对，未恢复上报授权。",
-                    Source::File(_) => "设置已导入。旧文件未改动，上报仍需单独授权。",
-                }
-            }
-            Err(message) => message,
+    pub(crate) fn sync_saved_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.prefs = self.profile.prefs;
+        self.pending_page = None;
+        self.interval = self.profile.interval;
+        self.sync_period(w, cx);
+        self.image_time.sync(self.prefs.screenshot.seconds, w, cx);
+        self.sync_night(w, cx);
+        self.save_failed = false;
+        self.invalid = false;
+        self.field.update(cx, |field, cx| {
+            field.set_value(self.prefs.color_input(), w, cx)
         });
+        self.refresh_theme(w, cx, false);
     }
 
     pub(super) fn import_review(&self, panel: Div, w: &Window, cx: &Context<Self>) -> Div {

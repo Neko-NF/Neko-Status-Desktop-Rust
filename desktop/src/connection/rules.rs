@@ -189,44 +189,73 @@ impl Desktop {
         }
         let focus = if sharing { Privacy } else { EditRules };
         self.keys[focus as usize].focus(w, cx);
+        if !privacy::valid_rules(&names)
+            || (sharing
+                && !preview
+                && !verified
+                    .as_ref()
+                    .is_some_and(|v| v.current(&self.host.borrow(), epoch)))
+        {
+            self.connect.fail("请重新核对排除名单。未开始上报。");
+            cx.notify();
+            return;
+        }
+        if preview {
+            self.transfer.edit_sample(&self.profile.rules, &mut names);
+            self.profile.rules = names;
+            if sharing {
+                self.checked_action(StartShare, verified, w, cx);
+            } else {
+                self.connect.error = None;
+            }
+            cx.notify();
+            return;
+        }
         let source = verified.as_ref().map(|v| (epoch, v.deadline()));
-        self.with_settings_edit(changed, focus, source, w, cx, move |s, check, w, cx| {
-            let valid = || {
-                (preview || window.valid())
-                    && epoch == guard::generation()
-                    && check.is_ok_and(|live| live())
-                    && (!sharing
-                        || preview
-                        || verified
+        self.with_settings_edit(
+            changed,
+            focus,
+            source,
+            w,
+            cx,
+            move |profile, live| {
+                if changed {
+                    profile.save_rules(names, live)
+                } else if profile.current() && live() {
+                    Ok(())
+                } else {
+                    Err("本机名单已变化。请重新核对。")
+                }
+            },
+            move |s, result, w, cx| {
+                if result.is_err()
+                    || !window.valid()
+                    || epoch != guard::generation()
+                    || (sharing
+                        && !verified
                             .as_ref()
                             .is_some_and(|v| v.current(&s.host.borrow(), epoch)))
-            };
-            let saved = if !valid() || !privacy::valid_rules(&names) {
-                false
-            } else if preview {
-                s.transfer.edit_sample(&s.profile.rules, &mut names);
-                s.profile.rules = names;
-                true
-            } else if changed {
-                s.profile.save_rules(names, valid).is_ok()
-            } else {
-                s.profile.current() && valid()
-            };
-            if !saved {
-                s.connect
-                    .fail(if check.is_err() && s.automatic.configured() {
-                        "请先核对并清除本机启动授权，再保存排除名单。未开始上报。"
-                    } else if sharing {
-                        "无法确认名单已保存。未开始上报，请重新核对。"
-                    } else {
-                        "保存未完成。请重开窗口核对本机名单，补全后重新保存。"
-                    });
-            } else if sharing {
-                s.checked_action(StartShare, verified, w, cx);
-            } else {
-                s.connect.error = None;
-            }
-        });
+                {
+                    s.connect
+                        .fail(if result.is_err() && s.automatic.configured() {
+                            "请先核对并清除本机启动授权，再保存排除名单。未开始上报。"
+                        } else if sharing {
+                            "无法确认名单已保存。未开始上报，请重新核对。"
+                        } else {
+                            "保存未完成。请重开窗口核对本机名单，补全后重新保存。"
+                        });
+                    return;
+                }
+                if changed {
+                    s.profile.confirm_rules();
+                }
+                if sharing {
+                    s.checked_action(StartShare, verified, w, cx);
+                } else {
+                    s.connect.error = None;
+                }
+            },
+        );
     }
 
     pub(crate) fn rule_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {

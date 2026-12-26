@@ -338,6 +338,8 @@ struct Desktop {
     invalid: bool,
     persist: bool,
     save_failed: bool,
+    recovering: Option<Task<()>>,
+    save_notice: Option<&'static str>,
     pending_page: Option<Reopen>,
     page: Page,
     history: History,
@@ -433,7 +435,7 @@ impl Desktop {
             && (cfg!(windows)
                 || (cfg!(target_os = "linux") && std::env::var_os("XDG_STATE_HOME").is_some()));
         let profile = if persist {
-            preferences::Profile::load(host.borrow().revisions.clone())
+            preferences::Profile::for_window(host.borrow().revisions.clone())
         } else {
             preferences::Profile::default()
         };
@@ -610,6 +612,8 @@ impl Desktop {
             field,
             invalid: false,
             save_failed: profile.missed_page(),
+            recovering: None,
+            save_notice: None,
             scheme,
             system_contrast: forced.is_some(),
             pending_page: None,
@@ -776,6 +780,9 @@ impl Desktop {
             ToggleTheme if self.system_contrast => Settings,
             other => other,
         };
+        if !self.profile.saving() {
+            self.save_notice = None;
+        }
         self.host.borrow_mut().skip_launch();
         if matches!(id, QuickStart | SkipSetup | SetupServer | SetupImport) && !self.can_welcome() {
             return;
@@ -1642,6 +1649,11 @@ impl Desktop {
         if self.automatic.editing() {
             return self.editing_settings(body, cx);
         }
+        if self.recovering.is_some()
+            && matches!(self.page, Page::Settings | Page::Privacy | Page::Notices)
+        {
+            return body.child(text("核对完成后可继续更改设置。", 14., p.quiet));
+        }
         let box_area = col()
             .w_full()
             .bg(rgb(p.surface))
@@ -1749,6 +1761,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.recover_settings(w, cx);
         self.sync_system(w, w.is_visible(), cx);
         scale_window(w, self.prefs.scale);
         self.sync_updates(w, cx);
@@ -1775,9 +1788,15 @@ impl Render for Desktop {
             };
         let report = self.host.borrow().snapshot();
         let banner = report.active && self.page != Page::Overview && !self.picture.sending();
-        let unsaved = self.save_failed && self.page != Page::Settings && !self.automatic.busy();
+        let feedback = if self.recovering.is_some() {
+            Some(self.save_notice.unwrap_or("正在核对上次保存…"))
+        } else if self.save_failed && self.page != Page::Settings && !self.automatic.busy() {
+            Some("更改未保存。请打开「设置」核对。")
+        } else {
+            self.save_notice
+        };
         let tall = if banner { tall - 52. } else { tall };
-        let tall = if unsaved { tall - 36. } else { tall };
+        let tall = if feedback.is_some() { tall - 36. } else { tall };
         let body = if self.page == Page::Overview {
             self.overview(
                 area,
@@ -1819,7 +1838,7 @@ impl Render for Desktop {
                     .id(("startup-stage", self.automatic.scroll_step()))
                     .min_h_0()
                     .flex_1()
-                    .when(unsaved, |e| {
+                    .when_some(feedback, |e, message| {
                         e.child(
                             row()
                                 .flex_none()
@@ -1830,7 +1849,7 @@ impl Render for Desktop {
                                 .child(
                                     gpui_kit::component::live_region::LiveRegion::new(
                                         "unsaved-settings",
-                                        "更改未保存。请打开「设置」核对。",
+                                        message,
                                     )
                                     .text_size(dp(13.))
                                     .line_height(dp(19.))

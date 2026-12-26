@@ -86,6 +86,13 @@ impl SettingsCheck {
             && !self.stop.load(Ordering::Acquire)
     }
 
+    pub(crate) fn current(&self, device: &Device) -> bool {
+        self.snapshot.validate(device).is_ok()
+            && self.live()
+            && !device.closing_startup()
+            && !device.narrowing_startup()
+    }
+
     pub(crate) fn poll(&self, device: &Device) -> Option<Result<Edit, &'static str>> {
         if let Err(reason) = self.snapshot.validate(device) {
             return Some(Err(reason));

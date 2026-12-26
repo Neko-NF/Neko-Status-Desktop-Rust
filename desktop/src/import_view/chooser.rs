@@ -214,6 +214,9 @@ impl Desktop {
         self.transfer.notice = None;
         self.transfer.reading = true;
         let fonts = self.fonts.families.clone();
+        let revision = self.profile.settings_source();
+        let local =
+            (!demo && !matches!(request, Request::Discover)).then(|| self.profile.snapshot());
         let started = Instant::now();
         self.keys[CancelImport as usize].focus(w, cx);
         self.transfer.task = Some(cx.spawn_in(w, async move |weak, cx| {
@@ -233,7 +236,13 @@ impl Desktop {
                     if !live() {
                         return Err(EXPIRED);
                     }
-                    request.run(demo, &fonts, live)
+                    let found = request.run(demo, &fonts, &live)?;
+                    if let Some(profile) = local
+                        && (!live() || !profile.current())
+                    {
+                        return Err("本机设置尚未保存或已更改，请重新打开窗口核对。");
+                    }
+                    Ok(found)
                 })
                 .await;
             drop(reading);
@@ -255,6 +264,9 @@ impl Desktop {
                                 s.transfer.choices = Some(Choices::new(list, epoch, cx))
                             }
                             Found::Preview(file, backup) => {
+                                if !demo && !revision.matches(&s.profile) {
+                                    return Err(EXPIRED);
+                                }
                                 let review = s.make_review(file, backup, epoch)?;
                                 s.transfer.choices = None;
                                 s.transfer.review = Some(review);

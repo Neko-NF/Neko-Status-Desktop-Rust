@@ -124,26 +124,26 @@ impl Desktop {
                 timing.seconds = *sec;
             }
         }
+        let next = Preferences {
+            screenshot: timing,
+            ..self.prefs
+        };
+        let interval = self.interval;
         self.with_settings_edit(
             timing != self.profile.prefs.screenshot,
             id,
             None,
             w,
             cx,
-            move |s, check, w, cx| {
-                let valid = match check {
-                    Ok(valid) => valid,
-                    Err(reason) => {
-                        s.image_time.error = Some(reason);
-                        return;
-                    }
-                };
-                let next = Preferences {
-                    screenshot: timing,
-                    ..s.prefs
-                };
-                if s.persist && !s.profile.save_if(next, s.interval, valid) {
-                    s.image_time.error = Some("无法确认截图间隔已保存。请重新打开窗口核对。");
+            move |profile, live| {
+                profile
+                    .save_if(next, interval, live)
+                    .then_some(())
+                    .ok_or("无法确认截图间隔已保存。请重新打开窗口核对。")
+            },
+            move |s, result, w, cx| {
+                if let Err(reason) = result {
+                    s.image_time.error = Some(reason);
                 } else {
                     s.prefs = next;
                     s.save_failed = false;
