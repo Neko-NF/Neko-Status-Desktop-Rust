@@ -17,6 +17,40 @@ NOTICE = re.compile(
 )
 
 
+# The locked archives below contain third-party terms in source files in
+# addition to their LICENSE files. Keep the original text and the source range.
+SOURCE_SECTIONS = {
+    ("color_quant", "1.1.0"): {"src/lib.rs": (1, 51)},
+    ("futures-channel", "0.3.34"): {"src/mpsc/queue.rs": (1, 26)},
+    ("harfrust", "0.12.0"): {"src/hb/unicode_emoji_table.rs": (2, 19)},
+    ("image", "0.25.10"): {
+        "src/codecs/jpeg/transform.rs": (1, 52),
+        "src/lib.rs": (293, 298),
+    },
+    ("libm", "0.2.16"): {
+        "src/math/cbrt.rs": (1, 5),
+        "src/math/exp2.rs": (3, 25),
+        "src/math/exp2f.rs": (3, 25),
+        "src/math/expm1.rs": (2, 11),
+        "src/math/k_tanf.rs": (2, 10),
+        "src/math/pow.rs": (2, 10),
+    },
+    ("ryu", "1.0.23"): {"src/f2s.rs": (1, 19)},
+    ("schemars", "1.2.3"): {"src/_private/regex_syntax.rs": (3, 30)},
+}
+# These files share the crate's license but name additional copyright holders
+# or years in their headers. Retain one source location for each distinct line.
+SOURCE_CREDITS = {
+    ("moxcms", "0.8.2"): 9,
+    ("pxfm", "0.2.4"): 6,
+    ("resvg", "0.49.0"): 5,
+    ("tiny-skia", "0.12.0"): 8,
+    ("tiny-skia-path", "0.12.0"): 4,
+    ("usvg", "0.49.0"): 7,
+}
+APACHE = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+
 # Some workspaces keep notices only at the repository root. The following
 # terms were checked against each published crate's .cargo_vcs_info revision.
 # Deduplicate the identical MIT grant (line wrapping varies upstream).
@@ -151,6 +185,12 @@ def texts(package, checksum):
     # or trusting the contents of previously built dependency directories.
     base = Path(package["manifest_path"]).parent
     name = f'{package["name"]}-{package["version"]}'
+    key = package["name"], package["version"]
+    sections = SOURCE_SECTIONS.get(key, {})
+    expected = SOURCE_CREDITS.get(key, 0)
+    if not sections and not expected and any(key[0] == k[0] for k in SOURCE_SECTIONS | SOURCE_CREDITS):
+        raise ValueError(f"Recheck source notices for {name}")
+    excerpts, credits = {}, {}
     archive = base.parents[2] / "cache" / base.parent.name / f"{name}.crate"
     with archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
@@ -164,12 +204,30 @@ def texts(package, checksum):
                     continue
                 if str(path) == ".cargo_vcs_info.json" and member.size < 4096:
                     revision = json.load(crate.extractfile(member)).get("git", {}).get("sha1")
+                if expected and path.parts[0] == "src" and path.suffix == ".rs":
+                    header = crate.extractfile(member).read(2048).splitlines()[:8]
+                    for line, value in enumerate(header, 1):
+                        if match := re.fullmatch(rb"[/ *]+(Copyright .+)", value):
+                            credits.setdefault(match[1].decode("utf-8"), f"{path}#L{line}")
+                if str(path) in sections:
+                    first, last = sections[str(path)]
+                    lines = crate.extractfile(member).read(16384).splitlines(keepends=True)
+                    text = b"".join(lines[first - 1:last]).decode("utf-8")
+                    if len(lines) <= last or not ("copyright" in text.lower() or "©" in text):
+                        raise ValueError(f"Invalid source notice in {name}/{path}")
+                    excerpts[f"{path}#L{first}-L{last}"] = text
                 if not (NOTICE.fullmatch(path.name) or str(path) == package["license_file"]):
                     continue
                 if member.size > 2_000_000:
                     raise ValueError(f"Oversized notice in {name}")
                 result[str(path)] = crate.extractfile(member).read().decode("utf-8")
-            return result, revision
+            if len(excerpts) != len(sections) or len(credits) != expected:
+                raise ValueError(f"Incomplete source notices in {name}")
+            if credits:
+                excerpts["src/ · 版权声明"] = "\n".join(
+                    f"{text}    ({path})" for text, path in sorted(credits.items())
+                )
+            return result, revision, excerpts
 
 
 def supplement(package, checksum, revision, records, entries):
@@ -183,15 +241,14 @@ def supplement(package, checksum, revision, records, entries):
                 or revision is not None or package["license"] != "MIT/Apache-2.0"):
             raise ValueError("Recheck mac 0.1.1 license declaration")
         upstream = "https://github.com/reem/rust-mac/blob/66afc663b68a65633ea165c742b5a9c6734581c2"
-        apache = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         records.extend([
             "本包选用 Apache-2.0。以下为 0.1.1 发行提交的许可声明与 ASF 原文来源。",
             f"{upstream}/Cargo.toml",
             f"{upstream}/README.md#license",
             "MIT/Apache-2.0, like rust itself",
-            f"https://www.apache.org/licenses/LICENSE-2.0.txt    SHA-256 {apache}",
+            f"https://www.apache.org/licenses/LICENSE-2.0.txt    SHA-256 {APACHE}",
         ])
-        entries["Apache License 2.0 (ASF)"] = local_notice("Apache-2.0.txt", apache)
+        entries["Apache License 2.0 (ASF)"] = local_notice("Apache-2.0.txt", APACHE)
         return True
 
     records.append("No notice file in crate. Review upstream attribution before distribution.")
@@ -217,7 +274,12 @@ def supplement(package, checksum, revision, records, entries):
             f"https://github.com/redox-os/tfs/blob/{tfs}/LICENSE    SHA-256 {original}",
             f"https://github.com/redox-os/tfs/tree/{tfs}/seahash",
             f"{mirror}/compare/{first}...{revision}",
-            "后续合并 !8 仅补入 MIT 正文。两份镜像一致，未列版权人。",
+            "以下为发布前参与修改源码的部分账号与提交，仅作溯源，不能代替版权声明。",
+            f"pantsman0    {mirror}/commit/8f0cfcf9337b2fe9e39a8b962108a87855694103",
+            f"jRimbault    {mirror}/commit/90751ff1a0cb9c702c0a9aa637d8f0e324dbd655",
+            f"koivunej    {mirror}/commit/27ec8280237487d659287b5010860a242985f52c",
+            "从 4.1.0 到合并 !8 的两次提交只增加了 LICENSE，未列出版权人。",
+            f"{mirror}/compare/{revision}...{merged}",
             "同一原包的 Debian 发行归属与 MIT 正文作为补充。年份由下游维护者整理，仍需独立核对。",
             "https://deb.debian.org/debian/pool/main/r/rust-seahash/rust-seahash_4.1.0-1.dsc",
             "https://metadata.ftp-master.debian.org/changelogs/main/r/rust-seahash/"
@@ -236,6 +298,44 @@ def supplement(package, checksum, revision, records, entries):
     return False
 
 
+def index_texts(records, documents, entries):
+    for filename, content in sorted(entries.items()):
+        number = documents.setdefault(content, len(documents) + 1)
+        records.append(f"    [{number}] {filename}")
+
+
+def runtime_notices(records, documents):
+    # Source references, not a claim about the installed Windows compiler.
+    rust = "https://github.com/rust-lang/rust/blob/4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25/"
+    records.extend([
+        "\nRust 标准库及 Unicode 数据",
+        "标准库参考 Rust 1.101.0 的 COPYRIGHT-library.html。具体构建所用工具链需另审。",
+        rust + "LICENSE-MIT",
+        rust + "LICENSES/LLVM-exception.txt",
+        "The Rust Project Developers (https://thanks.rust-lang.org)",
+        "Copyright 2014 Alex Crichton (library/backtrace)",
+        "Copyright 2019 The Crossbeam Project Developers (library/std/src/sync/mpmc)",
+        "Copyright 2003-2019 University of Illinois at Urbana-Champaign (Apache-2.0 WITH LLVM-exception)",
+        "Unicode 数据包括标准库的字符表和 HarfRust 的 Emoji 数据。",
+        "https://www.unicode.org/license.txt",
+    ])
+    index_texts(records, documents, {
+        "Rust LICENSE-MIT": "Copyright (c) The Rust Project Contributors\n\n" + MIT,
+        "Apache License 2.0 (ASF)": local_notice("Apache-2.0.txt", APACHE),
+        "LLVM exception": local_notice(
+            "LLVM-exception.txt", "e34c58338bd89d43e709e226610d8f32b3e3c47f4ad9a99a8dc1d4ac7842488e"
+        ),
+        "Unicode License V3": local_notice(
+            "Unicode-3.0.txt", "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
+        ),
+    })
+    records.extend([
+        "\n铃铛图标 · PulsoIcon，声明原文见同目录 PulsoIcon-LICENSE.txt。",
+        "https://github.com/CityPulso/PulsoIcon-Package/blob/"
+        "5179997995a71c227167196116367ece7c078b7e/packages/core/src/icons/bell.ts",
+    ])
+
+
 def main(destination):
     with open("desktop/Cargo.lock", "rb") as file:
         checksums = {(p["name"], p["version"]): p["checksum"]
@@ -250,7 +350,7 @@ def main(destination):
         if package["source"] != REGISTRY:
             raise ValueError(f"Review non-registry dependency {name} before packaging")
         checksum = checksums[name, version]
-        entries, revision = texts(package, checksum)
+        entries, revision, excerpts = texts(package, checksum)
         records.append(f"\n{name} {version}    {package['license'] or 'SEE LICENSE FILE'}\n"
                        f"https://crates.io/crates/{name}/{version}    SHA-256 {checksum}")
         if not entries and revision in ROOT_MIT:
@@ -261,7 +361,7 @@ def main(destination):
             records.append(f"{package['repository']}/tree/{revision}")
         if name in {"gpui-kit", "gpui-kit-assets"} and "LICENSE-APACHE" not in entries and revision == "69b14e8f8481e4e675b179c38dfff33e29b304f5":
             key = "gpui-base", version
-            sibling, commit = texts(by_id[key], checksums[key])
+            sibling, commit, _ = texts(by_id[key], checksums[key])
             apache = sibling["LICENSE-APACHE"]
             if commit == revision and hashlib.sha256(apache.encode()).hexdigest() == (
                 "d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811"
@@ -270,18 +370,21 @@ def main(destination):
                 records.append(f"{package['repository']}/tree/{revision}")
         if not entries and not supplement(package, checksum, revision, records, entries):
             unresolved.append(f"{name} {version}")
+        # A source credit must never mask a missing crate license.
+        entries.update(excerpts)
         embedded_notices(name, revision, records, entries)
-        for filename, content in sorted(entries.items()):
-            number = documents.setdefault(content, len(documents) + 1)
-            records.append(f"    [{number}] {filename}")
+        index_texts(records, documents, entries)
 
     if not documents:
         raise ValueError("No dependency license texts found")
+    runtime_notices(records, documents)
     header = [
         "Neko Desktop / 第三方声明 / 仅供开发验证，未经公开分发审核",
-        f"Cargo {TARGET}，含构建依赖。相同原文仅附一次，编号见各依赖。",
+        f"Cargo {TARGET}，包括构建和间接依赖，部分组件可能未编入程序。",
+        "先搜索组件名，再按编号查找下方原文。相同文本只收录一次。",
+        "This software is based in part on the work of the Independent JPEG Group.",
         "未附单独声明的包列出 Cargo 作者供追溯，发布前须核对原始版权和使用条件。",
-        "代码内声明、工具链、系统运行库及品牌资产需另审。Bell 另见 PulsoIcon-LICENSE.txt。",
+        "已收录部分源码内声明。其他源码、系统运行库及品牌资产需另审。",
         "", "缺少独立许可文件，需回查上游", *unresolved,
         "", "依赖索引",
     ]
