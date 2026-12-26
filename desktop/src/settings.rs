@@ -357,7 +357,7 @@ impl Desktop {
                 let message = if self.profile.notices_muted() {
                     format!("{message} 本次运行已静音，重启后将使用上次保存的通知设置。")
                 } else {
-                    message.to_owned()
+                    message
                 };
                 e.child(
                     text(message, 14., p.text)

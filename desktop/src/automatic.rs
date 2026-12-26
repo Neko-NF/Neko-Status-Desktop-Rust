@@ -8,9 +8,10 @@ use crate::{
         automatic::{CHANGED, Check, ColdStart, Saving, Status},
     },
     privacy::Scope,
-    vault::startup::{Countdown, Edit, Plan, Ticket},
+    vault::startup::{Countdown, Plan, Ticket},
 };
 use std::{cell::Cell, rc::Rc};
+mod edit;
 mod monitor;
 mod restore;
 mod view;
@@ -60,6 +61,7 @@ enum Phase {
 pub(super) struct Panel {
     stored: Stored,
     phase: Phase,
+    edit: Option<edit::PendingEdit>,
     visible: Rc<Cell<Option<guard::PaintedArea>>>,
     task: Option<Task<()>>,
     note: Option<(&'static str, bool)>,
@@ -67,7 +69,7 @@ pub(super) struct Panel {
 
 impl Panel {
     pub fn busy(&self) -> bool {
-        !matches!(self.phase, Phase::Idle)
+        self.editing() || !matches!(self.phase, Phase::Idle)
     }
     pub fn scroll_step(&self) -> usize {
         match self.phase {
@@ -152,6 +154,9 @@ impl Desktop {
     }
 
     fn read_status(&mut self, warn_scope: bool, cx: &mut Context<Self>) {
+        if self.automatic.editing() {
+            return;
+        }
         self.automatic.note = None;
         if !self.persist
             || self.rehearse
@@ -248,39 +253,6 @@ impl Desktop {
             && self.host.borrow().snapshot().start_issue.is_none()
     }
 
-    pub(super) fn invalidate_automatic(&mut self) -> Result<Option<Edit>, &'static str> {
-        if !self.persist || self.host.borrow().preview() {
-            return Ok(None);
-        }
-        match self.host.borrow().state() {
-            State::Reading => return Err("正在核对设备配对，请稍后再试。"),
-            State::ReadFailed(_) => return Err("尚未读到配对信息。请在概览重新读取后再试。"),
-            _ => (),
-        }
-        if self.host.borrow().closing_startup() {
-            return Err("正在关闭启动上报。完成后请重试。");
-        }
-        if self.host.borrow().narrowing_startup() {
-            return Err("正在更新启动上报范围。完成后请重试。");
-        }
-        let edit = self.host.borrow().invalidate_automatic();
-        match &edit {
-            Ok(_) => {
-                self.host.borrow_mut().cleared_startup();
-                if self.automatic.configured() {
-                    self.automatic
-                        .end("启动上报已关闭。核对本机设置后可重新授权。", false);
-                }
-                self.automatic.stored = Stored::Off;
-            }
-            Err(reason) => {
-                self.automatic.stored = Stored::Unknown(reason);
-                self.automatic.end(reason, true);
-            }
-        }
-        edit
-    }
-
     pub(super) fn check_automatic(
         &mut self,
         scope: Scope,
@@ -313,6 +285,17 @@ impl Desktop {
     }
 
     pub(super) fn cancel_automatic(&mut self) {
+        if self.automatic.edit.take().is_some() {
+            if self.page == Page::Settings {
+                self.transfer.startup_note =
+                    Some("已取消保存。请在「上报与隐私」中核对启动上报是否已关闭。");
+            }
+            self.automatic.task = None;
+            self.automatic.note = None;
+            self.automatic.stored = Stored::Unknown("已取消保存。请核对启动上报是否已关闭。");
+            self.connect.abandon();
+            return;
+        }
         match &mut self.automatic.phase {
             Phase::Idle => (),
             Phase::Saving(save) => {

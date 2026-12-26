@@ -2,6 +2,8 @@
 //! must not retain a password, a form, or the ability to start a request.
 use super::*;
 use crate::vault::startup::Ticket;
+mod edit;
+pub(crate) use edit::SettingsCheck;
 
 const WAIT: Duration = Duration::from_secs(8);
 pub(crate) const BUSY: &str = "正在核对本机凭据，请稍后重试。";
@@ -21,6 +23,27 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn new(
+        device: &Device,
+        vault: &Arc<Mutex<Vault>>,
+        epoch: u64,
+        startup: Option<Arc<Ticket>>,
+    ) -> Self {
+        Self {
+            vault: Arc::downgrade(vault),
+            startup,
+            started: Instant::now(),
+            wall: SystemTime::now(),
+            epoch,
+            identity: device.identity.as_ref().map(|id| id.id),
+            state: device.state,
+        }
+    }
+
+    fn timely(&self) -> bool {
+        self.started.elapsed() < WAIT && self.wall.elapsed().is_ok_and(|age| age < WAIT)
+    }
+
     fn validate(&self, device: &Device) -> Result<(), &'static str> {
         if self.epoch != guard::generation()
             || self.state != device.state
@@ -33,7 +56,7 @@ impl Snapshot {
         {
             return Err(INTERRUPTED);
         }
-        if self.started.elapsed() >= WAIT || !self.wall.elapsed().is_ok_and(|age| age < WAIT) {
+        if !self.timely() {
             return Err(UNAVAILABLE);
         }
         Ok(())
@@ -44,8 +67,16 @@ impl Snapshot {
 pub(crate) struct Verified(Snapshot);
 
 impl Verified {
-    pub(crate) fn consume(self, device: &Device, epoch: u64) -> bool {
+    pub(crate) fn deadline(&self) -> Instant {
+        self.0.started + WAIT
+    }
+
+    pub(crate) fn current(&self, device: &Device, epoch: u64) -> bool {
         self.0.startup.is_none() && self.0.epoch == epoch && self.0.validate(device).is_ok()
+    }
+
+    pub(crate) fn consume(self, device: &Device, epoch: u64) -> bool {
+        self.current(device, epoch)
     }
 
     pub(super) fn consume_startup(self, device: &Device, epoch: u64, ticket: &Ticket) -> bool {
@@ -82,15 +113,7 @@ impl Preflight {
         }
         let (send, reply) = mpsc::sync_channel(1);
         let startup = ticket.cloned().map(Arc::new);
-        let snapshot = Snapshot {
-            vault: Arc::downgrade(&vault),
-            startup: startup.clone(),
-            started: Instant::now(),
-            wall: SystemTime::now(),
-            epoch,
-            identity: device.identity.as_ref().map(|id| id.id),
-            state: device.state,
-        };
+        let snapshot = Snapshot::new(device, &vault, epoch, startup.clone());
         std::thread::Builder::new()
             .name("device-preflight".into())
             .spawn(move || {
