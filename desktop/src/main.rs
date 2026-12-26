@@ -1649,7 +1649,9 @@ impl Desktop {
         if self.automatic.editing() {
             return self.editing_settings(body, cx);
         }
-        if self.recovering.is_some() && matches!(self.page, Page::Settings | Page::Privacy | Page::Notices) {
+        if self.recovering.is_some()
+            && matches!(self.page, Page::Settings | Page::Privacy | Page::Notices)
+        {
             return body.child(text("核对完成后可继续更改设置。", 14., p.quiet));
         }
         let box_area = col()

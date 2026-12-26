@@ -215,8 +215,8 @@ impl Desktop {
         self.transfer.reading = true;
         let fonts = self.fonts.families.clone();
         let revision = self.profile.settings_source();
-        let local = (!demo && !matches!(request, Request::Discover))
-            .then(|| self.profile.snapshot());
+        let local =
+            (!demo && !matches!(request, Request::Discover)).then(|| self.profile.snapshot());
         let started = Instant::now();
         self.keys[CancelImport as usize].focus(w, cx);
         self.transfer.task = Some(cx.spawn_in(w, async move |weak, cx| {

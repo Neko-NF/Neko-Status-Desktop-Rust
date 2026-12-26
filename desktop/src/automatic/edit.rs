@@ -23,7 +23,10 @@ impl Lease {
         (self.preview || self.window.valid())
             && self.epoch == guard::generation()
             && Instant::now() < self.deadline
-            && self.wall.elapsed().is_ok_and(|t| t < Duration::from_secs(8))
+            && self
+                .wall
+                .elapsed()
+                .is_ok_and(|t| t < Duration::from_secs(8))
     }
 }
 
@@ -177,7 +180,10 @@ impl Desktop {
         if let Some(save) = &edit.writing {
             if !edit.lease.live()
                 || self.host.borrow().snapshot().active
-                || edit.check.as_ref().is_some_and(|c| !c.current(&self.host.borrow()))
+                || edit
+                    .check
+                    .as_ref()
+                    .is_some_and(|c| !c.current(&self.host.borrow()))
             {
                 self.dismiss_settings_edit(w, cx);
                 return false;
@@ -233,10 +239,13 @@ impl Desktop {
         }
         let work = edit.work.take().unwrap();
         let lease = edit.lease;
-        let writing = self.profile.save_in_background(move || lease.live(), move |profile, live| {
-            let _gate = gate;
-            work(profile, live)
-        });
+        let writing = self.profile.save_in_background(
+            move || lease.live(),
+            move |profile, live| {
+                let _gate = gate;
+                work(profile, live)
+            },
+        );
         cx.notify();
         match writing {
             Ok(writing) => {
@@ -253,7 +262,12 @@ impl Desktop {
     }
 
     pub(crate) fn editing_settings(&self, body: Div, cx: &Context<Self>) -> Div {
-        let (message, button) = match self.automatic.edit.as_ref().and_then(|e| e.writing.as_ref()) {
+        let (message, button) = match self
+            .automatic
+            .edit
+            .as_ref()
+            .and_then(|e| e.writing.as_ref())
+        {
             Some(save) if save.committed() => ("正在核对保存结果…", "停止等待"),
             Some(_) => ("正在保存设置…", "取消保存"),
             None => ("正在核对启动上报…", "取消保存"),
@@ -278,8 +292,12 @@ impl Desktop {
         }
         self.recovering = Some(cx.spawn_in(w, async move |weak, cx| {
             let read = loop {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
-                let Ok(read) = weak.update_in(cx, |s, _, _| s.profile.recovery()) else { return };
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let Ok(read) = weak.update_in(cx, |s, _, _| s.profile.recovery()) else {
+                    return;
+                };
                 if let Some(read) = read {
                     break read;
                 }

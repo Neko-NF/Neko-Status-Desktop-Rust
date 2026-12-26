@@ -136,7 +136,8 @@ impl Desktop {
             w,
             cx,
             move |profile, live| {
-                profile.save_if(next, interval, live)
+                profile
+                    .save_if(next, interval, live)
                     .then_some(())
                     .ok_or("无法确认截图间隔已保存。请重新打开窗口核对。")
             },

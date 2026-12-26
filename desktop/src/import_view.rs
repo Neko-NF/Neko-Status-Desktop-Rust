@@ -168,7 +168,8 @@ impl Desktop {
             w,
             cx,
             move |profile, live| {
-                profile.save_if(prefs, seconds, live)
+                profile
+                    .save_if(prefs, seconds, live)
                     .then_some(())
                     .ok_or("无法确认上报间隔已保存。请重新打开窗口核对。")
             },
@@ -496,7 +497,8 @@ impl Desktop {
                     return;
                 }
                 #[cfg(windows)]
-                let change_notices = review.selected(self.prefs).notifications != self.prefs.notifications;
+                let change_notices =
+                    review.selected(self.prefs).notifications != self.prefs.notifications;
                 self.with_settings_edit(
                     true,
                     Back,
@@ -506,7 +508,9 @@ impl Desktop {
                     move |profile, live| {
                         let valid = || review.live() && live();
                         match &review.source {
-                            Source::File(file) => profile.import(file, review.approve_notifications, valid),
+                            Source::File(file) => {
+                                profile.import(file, review.approve_notifications, valid)
+                            }
                             Source::Revert => profile.undo(review.approve_notifications, valid),
                             _ => Err(EXPIRED),
                         }

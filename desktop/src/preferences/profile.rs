@@ -261,7 +261,8 @@ impl Profile {
     }
 
     pub fn matches_grant(&self) -> bool {
-        !self.saving() && matches!(&self.storage, Some((_, Revision::Saved(stamp)))
+        !self.saving()
+            && matches!(&self.storage, Some((_, Revision::Saved(stamp)))
             if self.revisions.0.expected.lock().is_ok_and(|s| *s == Some(*stamp)))
     }
 

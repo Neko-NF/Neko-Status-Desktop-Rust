@@ -190,7 +190,11 @@ impl Desktop {
         let focus = if sharing { Privacy } else { EditRules };
         self.keys[focus as usize].focus(w, cx);
         if !privacy::valid_rules(&names)
-            || (sharing && !preview && !verified.as_ref().is_some_and(|v| v.current(&self.host.borrow(), epoch)))
+            || (sharing
+                && !preview
+                && !verified
+                    .as_ref()
+                    .is_some_and(|v| v.current(&self.host.borrow(), epoch)))
         {
             self.connect.fail("请重新核对排除名单。未开始上报。");
             cx.notify();
@@ -227,15 +231,19 @@ impl Desktop {
                 if result.is_err()
                     || !window.valid()
                     || epoch != guard::generation()
-                    || (sharing && !verified.as_ref().is_some_and(|v| v.current(&s.host.borrow(), epoch)))
+                    || (sharing
+                        && !verified
+                            .as_ref()
+                            .is_some_and(|v| v.current(&s.host.borrow(), epoch)))
                 {
-                    s.connect.fail(if result.is_err() && s.automatic.configured() {
-                        "请先核对并清除本机启动授权，再保存排除名单。未开始上报。"
-                    } else if sharing {
-                        "无法确认名单已保存。未开始上报，请重新核对。"
-                    } else {
-                        "保存未完成。请重开窗口核对本机名单，补全后重新保存。"
-                    });
+                    s.connect
+                        .fail(if result.is_err() && s.automatic.configured() {
+                            "请先核对并清除本机启动授权，再保存排除名单。未开始上报。"
+                        } else if sharing {
+                            "无法确认名单已保存。未开始上报，请重新核对。"
+                        } else {
+                            "保存未完成。请重开窗口核对本机名单，补全后重新保存。"
+                        });
                     return;
                 }
                 if changed {

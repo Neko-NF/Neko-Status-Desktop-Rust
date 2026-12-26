@@ -49,7 +49,9 @@ impl Writer {
     pub(super) fn confirm(&self) -> Result<()> {
         let (send, reply) = mpsc::sync_channel(1);
         self.ask.send(send).map_err(|_| INTERRUPTED)?;
-        reply.recv_timeout(Duration::from_secs(8)).map_err(|_| INTERRUPTED)
+        reply
+            .recv_timeout(Duration::from_secs(8))
+            .map_err(|_| INTERRUPTED)
     }
 
     pub(super) fn replacing(&self) -> Result<()> {
@@ -104,8 +106,10 @@ impl Saving {
     }
 
     pub(crate) fn committed(&self) -> bool {
-        matches!(*self.progress.lock().unwrap_or_else(|e| e.into_inner()),
-            Phase::Replacing | Phase::Finished(_) | Phase::Uncertain)
+        matches!(
+            *self.progress.lock().unwrap_or_else(|e| e.into_inner()),
+            Phase::Replacing | Phase::Finished(_) | Phase::Uncertain
+        )
     }
 
     // Only the original, still-eligible window may consume this reply.
@@ -115,7 +119,10 @@ impl Saving {
         }
         match self.reply.try_recv() {
             Ok((saved, result)) => {
-                if matches!(*self.progress.lock().unwrap_or_else(|e| e.into_inner()), Phase::Uncertain) {
+                if matches!(
+                    *self.progress.lock().unwrap_or_else(|e| e.into_inner()),
+                    Phase::Uncertain
+                ) {
                     return Some(Err("请核对重新读取的设置。"));
                 }
                 if !profile.revisions.0.saving.acknowledge(&self.progress) {
@@ -171,14 +178,19 @@ impl Profile {
 
     pub(crate) fn submitted(&self) -> bool {
         self.revisions.0.saving.current().is_some_and(|progress| {
-            matches!(*progress.lock().unwrap_or_else(|e| e.into_inner()),
-                Phase::Replacing | Phase::Finished(_) | Phase::Uncertain)
+            matches!(
+                *progress.lock().unwrap_or_else(|e| e.into_inner()),
+                Phase::Replacing | Phase::Finished(_) | Phase::Uncertain
+            )
         })
     }
 
     pub(crate) fn for_window(revisions: Revisions) -> Self {
         if revisions.0.saving.current().is_some() {
-            return Self { revisions, ..Self::default() };
+            return Self {
+                revisions,
+                ..Self::default()
+            };
         }
         Self::load(revisions)
     }
@@ -188,11 +200,18 @@ impl Profile {
     pub(crate) fn recovery(&self) -> Option<impl FnOnce() -> Recovered + Send + use<>> {
         let progress = self.revisions.0.saving.current()?;
         let phase = *progress.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(phase, Phase::Preparing | Phase::Cancelled | Phase::Replacing) {
+        if matches!(
+            phase,
+            Phase::Preparing | Phase::Cancelled | Phase::Replacing
+        ) {
             return None;
         }
         let revisions = self.revisions.clone();
-        Some(move || Recovered { progress, phase, fresh: Self::load(revisions) })
+        Some(move || Recovered {
+            progress,
+            phase,
+            fresh: Self::load(revisions),
+        })
     }
 
     pub(crate) fn snapshot(&self) -> Self {
@@ -225,20 +244,33 @@ impl Profile {
         let (ask, approval) = mpsc::sync_channel(1);
         let (send, reply) = mpsc::sync_channel(1);
         let mut staged = self.snapshot();
-        staged.writer = Some(Writer { progress: progress.clone(), ask });
-        let signal = progress.clone();
-        let worker = std::thread::Builder::new().name("save-settings".into()).spawn(move || {
-            let live = || valid() && matches!(signal.lock().as_deref(), Ok(Phase::Preparing));
-            let result = if live() { work(&mut staged, &live) } else { Err(INTERRUPTED) };
-            if let Some(writer) = staged.writer.take() {
-                writer.finish(&staged, result.is_ok());
-            }
-            let _ = send.send((staged, result));
+        staged.writer = Some(Writer {
+            progress: progress.clone(),
+            ask,
         });
+        let signal = progress.clone();
+        let worker = std::thread::Builder::new()
+            .name("save-settings".into())
+            .spawn(move || {
+                let live = || valid() && matches!(signal.lock().as_deref(), Ok(Phase::Preparing));
+                let result = if live() {
+                    work(&mut staged, &live)
+                } else {
+                    Err(INTERRUPTED)
+                };
+                if let Some(writer) = staged.writer.take() {
+                    writer.finish(&staged, result.is_ok());
+                }
+                let _ = send.send((staged, result));
+            });
         if worker.is_err() {
             slot.acknowledge(&progress);
             return Err("无法开始保存，请稍后重试。");
         }
-        Ok(Saving { progress, reply, approval })
+        Ok(Saving {
+            progress,
+            reply,
+            approval,
+        })
     }
 }
