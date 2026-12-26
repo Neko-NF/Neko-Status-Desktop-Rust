@@ -177,6 +177,9 @@ impl Desktop {
             }
             return surface;
         }
+        if self.welcome && self.can_welcome() {
+            return self.welcome_panel(width, height, split, cx);
+        }
         let show_art = self.scheme != Scheme::Contrast
             && (split && height >= width * 0.45 + 346. || !split && width >= 640. && !compact);
         let mut hero = col()
@@ -228,7 +231,16 @@ impl Desktop {
             .child(
                 row()
                     .gap(dp(12.))
-                    .child(bold(title, if compact { 17. } else { 26. }, p.text)),
+                    .child(bold(title, if compact { 17. } else { 26. }, p.text))
+                    .when(self.can_welcome(), |e| {
+                        e.child(
+                            self.button(QuickStart, "快速开始，F1", false, cx)
+                                .h(dp(28.))
+                                .px(dp(8.))
+                                .child(text("快速开始", 13., p.accent))
+                                .a11y_disabled(false),
+                        )
+                    }),
             )
             .child(text(
                 if self.storage_unavailable() {
@@ -656,7 +668,13 @@ impl Desktop {
         } else {
             width
         };
-        let h = if split { height } else { hero_h };
+        let h = if split {
+            height
+        } else if self.welcome {
+            hero_h.max(if width < 420. { 174. } else { 132. })
+        } else {
+            hero_h
+        };
         let chart_w = if split { width - hero_w - gap } else { width };
         let chart_h = if split {
             height

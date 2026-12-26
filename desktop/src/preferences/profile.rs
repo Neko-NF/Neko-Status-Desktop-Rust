@@ -150,6 +150,7 @@ pub struct Revisions(Arc<Resident>);
 #[derive(Default)]
 struct Resident {
     seen_settings: AtomicBool,
+    welcome_seen: AtomicBool,
     missed_page: AtomicBool,
     #[cfg(any(windows, test))]
     notices_muted: AtomicBool,
@@ -186,6 +187,20 @@ impl Default for Profile {
 impl Profile {
     pub(crate) fn settings_source(&self) -> SettingsSource {
         SettingsSource(self.storage.clone())
+    }
+
+    // Reuse the existing window record. Showing or skipping first-use help
+    // must never save default settings over an unconfirmed set of exclusions.
+    pub(crate) fn first_window(&self) -> bool {
+        if self.revisions.0.welcome_seen.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let Some((dir, Revision::Initial(None))) = &self.storage else {
+            return false;
+        };
+        dir.join(crate::placement::WINDOW_FILE)
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     }
 
     pub(crate) fn saved(&self) -> bool {
