@@ -12,7 +12,7 @@ pub(super) enum Browser {
     Idle,
     Pending {
         _task: Task<()>,
-        _view: Arc<()>,
+        view: Option<Arc<()>>,
     },
     Slow,
     Inactive,
@@ -20,6 +20,12 @@ pub(super) enum Browser {
 }
 
 impl Browser {
+    pub(super) fn stop_handoff(&mut self) {
+        if let Self::Pending { view, .. } = self {
+            view.take();
+        }
+    }
+
     pub(super) fn message(&self) -> Option<&'static str> {
         match self {
             Self::Idle => None,
@@ -98,7 +104,7 @@ impl Desktop {
             });
             self.updates.browser = Browser::Pending {
                 _task: task,
-                _view: view,
+                view: Some(view),
             };
         }
         cx.notify();

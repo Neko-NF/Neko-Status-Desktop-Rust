@@ -77,6 +77,7 @@ impl Panel {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.browser.stop_handoff();
         if let Some(job) = &self.pending {
             if job.progress.cancel() {
                 self.complete(job.failure(Failure::Cancelled));
@@ -224,6 +225,7 @@ impl Desktop {
             return;
         }
         if matches!(id, ThirdParty | IconLicense | FindLicense) {
+            self.updates.browser.stop_handoff();
             return self.license_action(id, w, cx);
         }
         if self.updates.reading() {

@@ -745,7 +745,7 @@ impl Desktop {
     }
 
     fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.updates.checking() {
+        if self.page == Page::Updates || self.updates.checking() {
             self.updates.cancel();
             cx.notify();
         }
@@ -844,7 +844,13 @@ impl Desktop {
         if self.page == Page::Settings
             && matches!(
                 id,
-                Privacy | Details | UpdateCenter | ManageNotices | QuickStart | PreviewSettings
+                Privacy
+                    | Details
+                    | UpdateCenter
+                    | ManageNotices
+                    | QuickStart
+                    | PreviewSettings
+                    | Pause
             )
         {
             self.stop_startup_edit();
