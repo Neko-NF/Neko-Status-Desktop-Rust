@@ -19,6 +19,11 @@ mod migration;
 mod monitor;
 mod motion;
 mod network_info;
+#[cfg(windows)]
+mod notice_view;
+#[cfg(all(test, not(windows)))]
+#[path = "resident/notifications.rs"]
+mod notifications;
 mod overview;
 mod pairing;
 mod palette;
@@ -254,6 +259,8 @@ enum Intent {
     RefreshStartup,
     #[cfg(windows)]
     SystemStartup,
+    #[cfg(windows)]
+    ManageNotices,
     ServiceHealth,
     RefreshHealth,
     CopyHealth,
@@ -405,6 +412,10 @@ impl Desktop {
         } else {
             preferences::Profile::default()
         };
+        #[cfg(windows)]
+        if persist {
+            notice_view::sync(&profile);
+        }
         // A long reporting interval may leave the worker asleep. A visible
         // settings failure must stop that grant even if the file is repaired
         // before the next attempt.
@@ -791,6 +802,14 @@ impl Desktop {
             return;
         }
         match id {
+            #[cfg(windows)]
+            ManageNotices => {
+                if self.page == Page::Settings && self.persist {
+                    self.act(Notices, w, cx);
+                    self.keys[Back as usize].focus(w, cx);
+                }
+                return;
+            }
             ServiceHealth | RefreshHealth | CopyHealth | HealthSettings | HealthPrivacy => {
                 return self.health_action(id, w, cx);
             }
@@ -1076,6 +1095,7 @@ impl Desktop {
             (true, "2") => Privacy,
             (true, "3") => AccountPage,
             (true, "4") if self.page == Page::Overview => SystemInfo,
+            (true, "5") => Notices,
             (false, "escape") if self.connect.servers_open() => CancelDevice,
             (false, "escape") if self.page == Page::Account && self.user.testing() => StopTest,
             (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
@@ -1258,7 +1278,7 @@ impl Desktop {
                         | CancelImport
                         | CommitImport
                         | AccountPage
-                ) || matches!(s.page, Page::Account | Page::Health)
+                ) || matches!(s.page, Page::Account | Page::Health | Page::Notices)
                 {
                     s.clicks.protect(event);
                 }
@@ -1489,26 +1509,35 @@ impl Desktop {
                     }
                     Some(_) => ("本次采样正常", "CPU 和内存趋势只在本机显示。"),
                 };
-                body = body
-                    .child(
-                        box_area
-                            .gap(dp(10.))
-                            .child(bold(heading, 18., p.text))
-                            .child(text(reason, 14., p.quiet))
-                            .child(line("上报状态", report.status))
-                            .child(
-                                row().child(
+                body = body.child(
+                    box_area
+                        .gap(dp(10.))
+                        .child(bold(heading, 18., p.text))
+                        .child(text(reason, 14., p.quiet))
+                        .child(line("上报状态", report.status))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .gap(dp(8.))
+                                .child(
                                     self.button(ServiceHealth, "一键体检", false, cx)
                                         .child("一键体检")
                                         .a11y_disabled(false),
-                                ),
-                            ),
-                    )
-                    .child(text(
-                        "此处仅显示本机采样提醒，不会发送系统通知。",
-                        13.,
-                        p.quiet,
-                    ));
+                                )
+                                .when(report.has_session, |e| {
+                                    e.child(
+                                        self.button(HealthPrivacy, "上报与隐私", false, cx)
+                                            .child("上报与隐私")
+                                            .a11y_disabled(false),
+                                    )
+                                }),
+                        ),
+                );
+                #[cfg(windows)]
+                if self.persist {
+                    return self.notice_panel(body, w, cx);
+                }
+                body = body.child(text("仅应用内提醒。", 13., p.quiet));
             }
             _ => return self.privacy_body(body, area, w, cx),
         }

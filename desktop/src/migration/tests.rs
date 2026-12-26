@@ -549,3 +549,48 @@ fn only_explicit_v1_page_restore_maps_known_local_destinations() {
         assert_eq!(!preview.ignored.is_empty(), skipped);
     }
 }
+
+#[test]
+fn only_literal_v1_notification_flags_migrate_and_missing_fields_preserve_local_choices() {
+    use crate::preferences::Notifications;
+    let fixture = Fixture::new();
+    let current = Preferences {
+        notifications: Notifications {
+            enabled: true,
+            quiet: true,
+        },
+        ..Preferences::default()
+    };
+    fixture.put(
+        V1,
+        r#"{"themeMode":"dark","enableNotification":1,"doNotDisturb":"false","notificationsEnabled":true}"#,
+    );
+    let review = inspect(&fixture.0).unwrap();
+    assert_eq!(review.ignored, ["系统推送通知", "勿扰模式"]);
+    assert_eq!(
+        review.portable.apply(current).notifications,
+        current.notifications
+    );
+
+    fixture.put(V1, r#"{"enableNotification":false}"#);
+    let changed = inspect(&fixture.0).unwrap().portable.apply(current);
+    assert!(!changed.notifications.enabled);
+    assert!(changed.notifications.quiet);
+    fixture.put(V1, r#"{"doNotDisturb":false}"#);
+    let proposed = inspect(&fixture.0).unwrap().portable.apply(current);
+    assert!(proposed.notifications.allowed());
+    assert!(
+        !proposed
+            .notifications
+            .reviewed(current.notifications, false)
+            .allowed()
+    );
+
+    let other = Fixture::new();
+    other.put(V2, V2_DATA);
+    let review = inspect(&other.0).unwrap();
+    assert_eq!(
+        review.portable.apply(current).notifications,
+        current.notifications
+    );
+}

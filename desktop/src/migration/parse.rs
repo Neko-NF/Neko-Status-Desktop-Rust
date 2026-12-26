@@ -235,6 +235,8 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     };
     let portable = Portable {
         reopen,
+        notifications: value(row, "enableNotification").and_then(|s| from_str(s).ok()),
+        quiet: value(row, "doNotDisturb").and_then(|s| from_str(s).ok()),
         font: value(row, "uiFont")
             .filter(|s| s.len() <= crate::preferences::UiFont::MAX_JSON_BYTES)
             .and_then(|s| from_str(s).ok()),
@@ -249,6 +251,14 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     };
     let interval = interval(row, "reportInterval");
     let ignored = [
+        (
+            row.contains_key("enableNotification") && portable.notifications.is_none(),
+            "系统推送通知",
+        ),
+        (
+            row.contains_key("doNotDisturb") && portable.quiet.is_none(),
+            "勿扰模式",
+        ),
         (
             row.contains_key("restoreLastState") && reopen.is_none(),
             "启动时恢复上次页面",
@@ -313,7 +323,7 @@ fn v1(row: &Object<'_>) -> Result<Option<Settings>> {
     if portable == Portable::default() && interval.is_none() && rules.is_empty() {
         // A recognized config with no portable values is authoritative. Do
         // not revive older exclusions or preferences from a different copy.
-        return Err("旧配置没有可导入的外观、窗口、间隔或排除项。");
+        return Err("旧配置没有可导入的偏好或排除项。");
     }
     Ok(Some(Settings {
         portable,

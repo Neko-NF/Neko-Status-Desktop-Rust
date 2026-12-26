@@ -76,6 +76,19 @@ impl Desktop {
         let machine = panel("本机环境", HealthSettings, "打开设置")
             .children(results.local.iter().map(|line| line.render(p)))
             .child(results.legacy.render(p));
+        #[cfg(windows)]
+        let machine = machine.when(local, |e| {
+            let warning = self.storage_unavailable()
+                || self.profile.notices_muted()
+                || resident::notifications::changed();
+            let line = Line {
+                name: "系统推送通知",
+                value: self.notice_status(),
+                tone: if warning { Tone::Warn } else { Tone::Quiet },
+                note: None,
+            };
+            e.child(line.render(p))
+        });
         let host = self.host.borrow();
         let site = host.origin().filter(|_| {
             local

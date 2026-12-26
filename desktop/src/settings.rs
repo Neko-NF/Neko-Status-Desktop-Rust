@@ -46,6 +46,7 @@ impl Desktop {
                     close: self.prefs.close,
                     layout: self.prefs.layout,
                     reopen: self.prefs.reopen,
+                    notifications: self.prefs.notifications,
                     screenshot: self.prefs.screenshot,
                     ..Preferences::default()
                 };
@@ -139,7 +140,7 @@ impl Desktop {
             modes = modes.child(option(id, label, prefs.mode == mode));
         }
         if self.transfer.busy() {
-            return body.child(self.import_review(section(), cx));
+            return body.child(self.import_review(section(), w, cx));
         }
         let choices = responsive("主题模式").child(modes);
         let divider = || div().h(px(1.)).bg(rgb(p.line)).w_full().flex_none();
@@ -352,6 +353,12 @@ impl Desktop {
         let transfer = self.import_options(section(), cx);
         let body = body
             .when_some(self.transfer.feedback(), |e, message| {
+                #[cfg(windows)]
+                let message = if self.profile.notices_muted() {
+                    format!("{message} 本次运行已静音，重启后将使用上次保存的通知设置。")
+                } else {
+                    message.to_owned()
+                };
                 e.child(
                     text(message, 14., p.text)
                         .bg(rgb(p.banner))

@@ -22,6 +22,7 @@ use windows_sys::{
     core::w,
 };
 
+pub mod notifications;
 #[path = "../../src/win/tray.rs"]
 mod tray;
 
@@ -61,6 +62,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 pub enum Event {
     Open,
+    Notice(notifications::Click),
     Exit,
     TrayExit(Option<crate::sharing::ExitWait>),
     Paused,
@@ -277,6 +279,7 @@ impl Drop for Owner {
 #[derive(Clone, Copy, Default)]
 struct Pending {
     open: bool,
+    notice: bool,
     exit: bool,
     tick: bool,
     tray_changed: bool,
@@ -301,6 +304,9 @@ fn sample(tx: &Sender<Event>) {
     HISTORY.with(|history| {
         if let Ok(mut history) = history.try_borrow_mut() {
             sensors::sample(&mut history);
+            if let Some(sample) = history.current(sensors::now()) {
+                notifications::observe(sample);
+            }
             // Preserve ongoing observations while the UI is busy. Later snapshots
             // contain the entire rolling history. Reserve space for commands.
             if tx.len() < 2 {
@@ -331,6 +337,7 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         SHOW => pending.open = true,
         WM_NULL => {}
         _ if msg != 0 && msg == TASKBAR.get() => pending.restore = true,
+        tray::NOTIFY if notifications::clicked(lp) => pending.notice = true,
         tray::NOTIFY if tray::is_action(lp) && !MENU.get() => pending.menu = Some((wp, lp)),
         // SAFETY: forward the unchanged message on its owning thread.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -347,7 +354,14 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         }
         tx.is_closed()
     });
-    if (closed || pending.exit || pending.open || pending.restore || msg == REFRESH)
+    if (closed
+        || pending.exit
+        || pending.open
+        || pending.notice
+        || pending.restore
+        || msg == WM_WTSSESSION_CHANGE
+        || (msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND as usize)
+        || msg == REFRESH)
         && MENU.replace(false)
     {
         // SAFETY: only cancel the active popup here. Its owner drops it after return.
@@ -383,6 +397,8 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
     let sink = owner.sink;
     let mut msg = MSG::default();
     let mut open = false;
+    let mut notifications = notifications::Shell::default();
+    let mut clicked = None;
     let mut active = tray.active;
     let mut tray_retries = 6;
     let mut display_retries = 6;
@@ -448,19 +464,29 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
                 report_tray(sink, tx, active);
             }
             open |= pending.open;
+            if pending.restore {
+                notifications.restart();
+                clicked = None;
+            } else if !active {
+                notifications.disconnect();
+                clicked = None;
+            } else if pending.notice && clicked.is_none() && !DEMO.get() {
+                clicked = notifications.click();
+            }
             if let Some((wp, lp)) = pending.menu {
                 MENU.set(true);
                 let action = tray.event(wp, lp);
                 MENU.set(false);
                 match action {
                     Some(QUIT) => {
+                        notifications::shutdown();
                         let wait = crate::sharing::begin_tray_exit();
                         let _ = tx.force_send(Event::TrayExit(wait));
                         closing = true;
                         break;
                     }
                     Some(PAUSE) => {
-                        crate::desktop_guard::interrupt();
+                        notifications::pause_from_tray();
                         let _ = tx.force_send(Event::Paused);
                         let mut pending = PENDING.get();
                         pending.tick = true;
@@ -470,6 +496,15 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
                     _ => {}
                 }
                 continue;
+            }
+            if !DEMO.get() {
+                notifications.pump(sink, active);
+            }
+            if tx.len() < 6
+                && let Some(click) = clicked.take().filter(|click| click.valid())
+            {
+                let _ = tx.try_send(Event::Notice(click));
+                open = false;
             }
             if open && tx.len() < 6 {
                 let _ = tx.try_send(Event::Open);

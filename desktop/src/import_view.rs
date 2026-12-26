@@ -27,6 +27,7 @@ struct Review {
     backup: bool,
     label: &'static str,
     next: Preferences,
+    approve_notifications: bool,
     seconds: u32,
     rules: Vec<String>,
     since: Instant,
@@ -34,6 +35,23 @@ struct Review {
 }
 
 impl Review {
+    fn selected(&self, current: Preferences) -> Preferences {
+        Preferences {
+            notifications: self
+                .next
+                .notifications
+                .reviewed(current.notifications, self.approve_notifications),
+            ..self.next
+        }
+    }
+
+    fn actionable(&self, current: Preferences, seconds: u32, rules: &[String]) -> bool {
+        self.reverting()
+            || self.selected(current) != current
+            || self.seconds != seconds
+            || self.rules != rules
+    }
+
     fn live(&self) -> bool {
         self.epoch == guard::generation() && self.since.elapsed() < TIMEOUT
     }
@@ -274,9 +292,9 @@ impl Desktop {
         } else if demo {
             "可预览示例，原设置不受影响。"
         } else if undo {
-            "可还原外观、窗口偏好、上报与截图间隔，移除导入的排除项。"
+            "可还原外观、窗口与通知偏好、上报与截图间隔，移除导入的排除项。"
         } else {
-            "导入外观、窗口偏好、上报与截图间隔和排除名单，保留原文件。"
+            "导入外观、窗口与通知偏好、上报与截图间隔和排除名单，保留原文件。"
         };
         panel
             .child(
@@ -380,6 +398,7 @@ impl Desktop {
             backup,
             label,
             next,
+            approve_notifications: false,
             seconds,
             rules,
             epoch,
@@ -418,7 +437,12 @@ impl Desktop {
                 self.transfer.dismiss();
                 self.keys[Back as usize].focus(w, cx);
             }
-            CommitImport if self.transfer.review.as_ref().is_some_and(Review::ready) => {
+            CommitImport
+                if self.transfer.review.as_ref().is_some_and(|review| {
+                    review.ready()
+                        && review.actionable(self.prefs, self.interval, &self.profile.rules)
+                }) =>
+            {
                 let Some(review) = self.transfer.review.take() else {
                     return;
                 };
@@ -426,6 +450,14 @@ impl Desktop {
                 self.keys[Back as usize].focus(w, cx);
                 let window = guard::Foreground::read(w);
                 let valid = || review.live() && window.valid();
+                #[cfg(windows)]
+                let change_notices = self.persist
+                    && review.selected(self.prefs).notifications != self.prefs.notifications;
+                #[cfg(windows)]
+                if change_notices {
+                    self.profile.set_notices_muted(true);
+                    resident::notifications::configure(false, false);
+                }
                 let _edit = if matches!(review.source, Source::File(_) | Source::Revert) {
                     if !valid() {
                         self.transfer.notice = Some(EXPIRED);
@@ -444,8 +476,11 @@ impl Desktop {
                     None
                 };
                 let result = match &review.source {
-                    Source::File(file) => self.profile.import(file, valid),
-                    Source::Revert => self.profile.undo(valid),
+                    Source::File(file) => {
+                        self.profile
+                            .import(file, review.approve_notifications, valid)
+                    }
+                    Source::Revert => self.profile.undo(review.approve_notifications, valid),
                     Source::Sample | Source::RevertSample if flag("--demo") && !self.persist => {
                         self.transfer.sample_before = (!review.reverting()).then_some((
                             self.prefs,
@@ -459,6 +494,11 @@ impl Desktop {
                     }
                     _ => Err(EXPIRED),
                 };
+                #[cfg(windows)]
+                if change_notices && result.is_ok() {
+                    self.profile.set_notices_muted(false);
+                    notice_view::sync(&self.profile);
+                }
                 self.transfer.notice = Some(match result {
                     Ok(()) => {
                         self.prefs = self.profile.prefs;
@@ -488,7 +528,7 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn import_review(&self, panel: Div, cx: &Context<Self>) -> Div {
+    pub(super) fn import_review(&self, panel: Div, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let cancel = self
             .button(CancelImport, "取消预览", false, cx)
@@ -503,6 +543,13 @@ impl Desktop {
                 .child(cancel);
         };
         let undo = review.reverting();
+        let next = review.selected(self.prefs);
+        let approval = review
+            .next
+            .notifications
+            .reviewed(self.prefs.notifications, false)
+            != review.next.notifications;
+        let actionable = review.actionable(self.prefs, self.interval, &self.profile.rules);
         let panel = panel
             .child(
                 row()
@@ -581,12 +628,12 @@ impl Desktop {
                 ))
             })
             .when(
-                undo && self.prefs == review.next
+                undo && self.prefs == next
                     && self.interval == review.seconds
                     && self.profile.rules == review.rules,
                 |e| {
                     e.child(text(
-                        "当前设置和导入前相同。确认还原后将清除这次导入记录。",
+                        "按当前选择，设置不会改变。确认还原后将清除这次导入记录。",
                         14.,
                         p.text,
                     ))
@@ -648,6 +695,32 @@ impl Desktop {
                 ))
                 .child(text("仅恢复概览或网络与系统信息。", 13., p.quiet))
             })
+            .when(
+                self.prefs.notifications.enabled != next.notifications.enabled,
+                |e| {
+                    e.child(line(
+                        "系统推送通知",
+                        format!(
+                            "{}  →  {}",
+                            toggle(self.prefs.notifications.enabled),
+                            toggle(next.notifications.enabled)
+                        ),
+                    ))
+                },
+            )
+            .when(
+                self.prefs.notifications.quiet != next.notifications.quiet,
+                |e| {
+                    e.child(line(
+                        "勿扰模式",
+                        format!(
+                            "{}  →  {}",
+                            toggle(self.prefs.notifications.quiet),
+                            toggle(next.notifications.quiet)
+                        ),
+                    ))
+                },
+            )
             .when(self.prefs.layout != review.next.layout, |e| {
                 e.child(line(
                     "概览布局",
@@ -794,6 +867,51 @@ impl Desktop {
             }
             panel = panel.child(list);
         }
+        if approval {
+            let label = if review.next.notifications.allowed() {
+                if self.prefs.notifications.quiet {
+                    "同时关闭勿扰，开启系统通知"
+                } else {
+                    "同时开启系统推送通知"
+                }
+            } else {
+                "同时启用系统推送通知，先保持静音"
+            };
+            panel = panel
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap(dp(9.))
+                        .child(text(label, 14., p.text).flex_1())
+                        .child(
+                            toggle_switch("review-notifications", w)
+                                .accessibility_label(label)
+                                .checked(review.approve_notifications)
+                                .color(rgb(p.accent))
+                                .on_change(cx.listener(|s, checked: &bool, w, cx| {
+                                    if s.page == Page::Settings
+                                        && !s.ask_close
+                                        && w.is_visible()
+                                        && w.is_window_active()
+                                        && let Some(review) = s.transfer.review.as_mut()
+                                        && review.live()
+                                    {
+                                        review.approve_notifications = *checked;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .child(text(
+                    "Windows 可显示系统负载和上报状态提醒。开启勿扰时，仅在应用内提醒。",
+                    13.,
+                    p.quiet,
+                ));
+            if !actionable {
+                panel = panel.child(text("其余设置与本机相同。", 13., p.quiet));
+            }
+        }
         let action = if undo { "确认还原" } else { "确认导入" };
         panel
             .child(text(
@@ -806,7 +924,7 @@ impl Desktop {
                 p.quiet,
             ))
             .child(row().gap(dp(8.)).child(cancel).when_else(
-                review.ready(),
+                review.ready() && actionable,
                 |e| {
                     e.child(
                         // Include the focus ring when the Kit scrolls to this action.

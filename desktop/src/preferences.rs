@@ -3,8 +3,10 @@ use crate::palette::{Accent, PRESETS, Scheme};
 use gpui_kit::WindowAppearance;
 use std::path::PathBuf;
 mod font;
+mod notifications;
 mod profile;
 pub use font::UiFont;
+pub use notifications::Notifications;
 mod scale;
 pub(crate) use profile::{FileStatus, SettingsSource};
 pub use profile::{Profile, Revisions};
@@ -176,6 +178,7 @@ impl Reopen {
 pub struct Preferences {
     pub layout: Layout,
     pub reopen: Reopen,
+    pub notifications: Notifications,
     pub font: UiFont,
     pub scale: UiScale,
     pub close: CloseAction,
@@ -194,6 +197,7 @@ impl Default for Preferences {
         Self {
             layout: Layout::default(),
             reopen: Reopen::default(),
+            notifications: Notifications::default(),
             font: UiFont::default(),
             scale: UiScale::default(),
             close: CloseAction::default(),
@@ -342,6 +346,7 @@ impl Preferences {
         let prefs = Self {
             layout: Layout::default(),
             reopen: Reopen::default(),
+            notifications: Notifications::default(),
             font: UiFont::default(),
             scale: UiScale::default(),
             close: CloseAction::default(),
@@ -396,6 +401,7 @@ mod tests {
                 let prefs = Preferences {
                     layout: Layout::default(),
                     reopen: Reopen::default(),
+                    notifications: Notifications::default(),
                     font: UiFont::default(),
                     scale: UiScale::default(),
                     close: CloseAction::default(),

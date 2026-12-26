@@ -46,16 +46,16 @@ fn importing_paths_leaves_only_names_and_undo_keeps_later_manual_ones() {
     fs::write(dir.old(), raw).unwrap();
     let review = inspect(&dir.0).unwrap();
     assert_eq!(review.rules, ["Notes.exe", "Writer.exe"]);
-    assert!(profile.import(&review, || false).is_err());
+    assert!(profile.import(&review, false, || false).is_err());
     assert!(!dir.0.join(SETTINGS).exists());
-    profile.import(&review, || true).unwrap();
+    profile.import(&review, false, || true).unwrap();
     let mut next = dir.open();
     assert_eq!(next.rules, ["Notes.exe", "Writer.exe"]);
     let stored = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
     assert!(!stored.contains("PrivateFolder") && !stored.contains("enableScreenshot"));
     next.save_rules(vec!["Notes.exe".into(), "Editor.exe".into()], || true)
         .unwrap();
-    dir.open().undo(|| true).unwrap();
+    dir.open().undo(false, || true).unwrap();
     assert_eq!(dir.open().rules, ["Editor.exe"]);
     assert_eq!(fs::read_to_string(dir.old()).unwrap(), raw);
 }
@@ -80,9 +80,9 @@ fn imported_font_and_scale_reopen_and_undo_together_without_importing_grants() {
     let predicted = preview.portable.apply(prior);
     assert_eq!(predicted.font, font);
     assert_eq!(predicted.scale.percent(), 125);
-    assert!(profile.import(&preview, || false).is_err());
+    assert!(profile.import(&preview, false, || false).is_err());
     assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), before);
-    profile.import(&preview, || true).unwrap();
+    profile.import(&preview, false, || true).unwrap();
     let mut next = dir.open();
     assert_eq!(next.prefs, predicted);
     assert!(
@@ -91,7 +91,7 @@ fn imported_font_and_scale_reopen_and_undo_together_without_importing_grants() {
             .contains("enable")
     );
     assert_eq!(next.rollback_settings().unwrap().0, prior);
-    next.undo(|| true).unwrap();
+    next.undo(false, || true).unwrap();
     assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), before);
     assert_eq!(fs::read_to_string(dir.old()).unwrap(), old);
 }
@@ -111,13 +111,13 @@ fn zoom_import_reopens_at_the_selected_stop_and_undo_restores_the_entire_profile
     fs::write(dir.old(), old).unwrap();
     let preview = inspect(&dir.0).unwrap();
     assert_eq!(preview.portable.apply(prior).scale.percent(), 175);
-    assert!(profile.import(&preview, || false).is_err());
+    assert!(profile.import(&preview, false, || false).is_err());
     assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), before);
-    profile.import(&preview, || true).unwrap();
+    profile.import(&preview, false, || true).unwrap();
     let mut next = dir.open();
     assert_eq!(next.prefs.scale.percent(), 175);
     assert_eq!(next.rollback_settings().unwrap().0.scale.percent(), 90);
-    next.undo(|| true).unwrap();
+    next.undo(false, || true).unwrap();
     assert_eq!(dir.open().prefs, prior);
     assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), before);
     assert_eq!(fs::read_to_string(dir.old()).unwrap(), old);
@@ -179,13 +179,13 @@ fn window_choice_import_reopen_and_undo_never_touch_launch_or_grants() {
         fs::write(dir.old(), &legacy).unwrap();
         let preview = inspect(&dir.0).unwrap();
         assert_eq!(preview.portable.apply(prior).close, expected);
-        assert!(profile.import(&preview, || false).is_err());
+        assert!(profile.import(&preview, false, || false).is_err());
         assert_eq!(fs::read_to_string(dir.0.join(SETTINGS)).unwrap(), before);
-        profile.import(&preview, || true).unwrap();
+        profile.import(&preview, false, || true).unwrap();
         assert_eq!(dir.open().prefs.close, expected);
         let after = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
         assert!(!after.contains("autoStart") && !after.contains("enableReport"));
-        dir.open().undo(|| true).unwrap();
+        dir.open().undo(false, || true).unwrap();
         assert_eq!(dir.open().prefs.close, prior.close);
         assert_eq!(fs::read_to_string(dir.old()).unwrap(), legacy);
     }
@@ -205,8 +205,8 @@ fn import_merge_save_reopen_and_undo_use_one_file() {
     profile.commit(local, None, || true, || true).unwrap();
 
     let preview = dir.preview();
-    profile.import(&preview, || true).unwrap();
-    assert!(profile.import(&preview, || true).is_err());
+    profile.import(&preview, false, || true).unwrap();
+    assert!(profile.import(&preview, false, || true).is_err());
     assert_eq!(profile.interval, 60);
     assert_eq!(profile.prefs.mode, Mode::Light);
     assert_eq!(profile.prefs.accent, prior.accent);
@@ -219,7 +219,7 @@ fn import_merge_save_reopen_and_undo_use_one_file() {
     let mut restored = dir.open();
     assert!(restored.can_undo());
     assert_eq!(restored.rollback_settings(), Some((prior, 15, 1)));
-    restored.undo(|| true).unwrap();
+    restored.undo(false, || true).unwrap();
     let restored = dir.open();
     assert_eq!(restored.interval, 15);
     assert_eq!(restored.prefs, prior);
@@ -243,7 +243,7 @@ fn timed_theme_two_colors_and_custom_interval_survive_grant_reopen_and_rollback(
     let mut profile = dir.open();
     let original = profile.prefs;
     let predicted = review.portable.apply(original);
-    profile.import(&review, || true).unwrap();
+    profile.import(&review, false, || true).unwrap();
     let mut reopened = dir.open();
     assert_eq!(reopened.prefs, predicted);
     assert_eq!(reopened.prefs.mode, Mode::Scheduled);
@@ -260,7 +260,7 @@ fn timed_theme_two_colors_and_custom_interval_survive_grant_reopen_and_rollback(
     assert_eq!(reopened.share_reader().unwrap()().unwrap().interval, 47);
     let data = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
     assert!(!data.contains("forbidden") && !data.contains("enable"));
-    reopened.undo(|| true).unwrap();
+    reopened.undo(false, || true).unwrap();
     assert_eq!(dir.open().prefs, original);
     assert_eq!(dir.open().interval, 10);
     assert_eq!(fs::read_to_string(dir.old()).unwrap(), legacy);
@@ -281,9 +281,9 @@ fn screenshot_preference_survives_import_restart_and_undo_without_capabilities()
         preview.portable.apply(before).screenshot.interval(),
         Some(283)
     );
-    assert!(p.import(&preview, || false).is_err());
+    assert!(p.import(&preview, false, || false).is_err());
     assert_eq!(dir.open().prefs, before);
-    p.import(&preview, || true).unwrap();
+    p.import(&preview, false, || true).unwrap();
     let mut reopened = dir.open();
     assert_eq!(reopened.interval, 21);
     assert!(reopened.prepare_grant(|| true));
@@ -297,7 +297,7 @@ fn screenshot_preference_survives_import_restart_and_undo_without_capabilities()
     );
     let data = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
     assert!(!data.contains("enableScreenshot") && !data.contains("screenshotBlur"));
-    reopened.undo(|| true).unwrap();
+    reopened.undo(false, || true).unwrap();
     assert_eq!(dir.open().prefs, before);
     assert_eq!(fs::read_to_string(dir.old()).unwrap(), old);
     let mut invalid = before;
@@ -316,7 +316,7 @@ fn v2_motion_preference_is_applied_and_reversible_without_importing_identity() {
         "endpoint":"https://never.invalid","protectedKey":"never","migration":null,"excluded":[]}"#;
     fs::write(&file, legacy).unwrap();
     dir.open()
-        .import(&inspect(&dir.0).unwrap(), || true)
+        .import(&inspect(&dir.0).unwrap(), false, || true)
         .unwrap();
     assert!(dir.open().prefs.still);
     assert!(
@@ -324,7 +324,7 @@ fn v2_motion_preference_is_applied_and_reversible_without_importing_identity() {
             .unwrap()
             .contains("never")
     );
-    dir.open().undo(|| true).unwrap();
+    dir.open().undo(false, || true).unwrap();
     assert!(!dir.open().prefs.still);
     fs::write(&file, legacy.replace("\"interval\":10", "\"interval\":47")).unwrap();
     assert!(inspect(&dir.0).is_err());
@@ -342,16 +342,16 @@ fn stale_review_or_late_cancellation_does_not_commit() {
             .flatten()
             .any(|p| p.path().extension().is_some_and(|s| s == "tmp"))
     };
-    assert!(profile.import(&preview, || !pending()).is_err());
+    assert!(profile.import(&preview, false, || !pending()).is_err());
     assert!(!pending());
     assert!(!dir.0.join(SETTINGS).exists());
     assert!(!profile.imported);
     fs::write(dir.old(), "{}").unwrap();
-    assert!(profile.import(&preview, || true).is_err());
+    assert!(profile.import(&preview, false, || true).is_err());
     let preview = dir.preview();
     assert!(dir.open().save(Preferences::default(), 120));
     assert!(!profile.current());
-    assert!(profile.import(&preview, || true).is_err());
+    assert!(profile.import(&preview, false, || true).is_err());
     assert!(!profile.save(profile.prefs, 5));
     assert_eq!(dir.open().interval, 120);
 }
@@ -507,9 +507,9 @@ fn only_an_explicit_verified_save_clears_the_resident_warning() {
     assert!(other.prepare_grant(|| true));
     let reader = other.share_reader().unwrap();
     assert!(reader().unwrap().rules_pending());
-    other.import(&dir.preview(), || true).unwrap();
+    other.import(&dir.preview(), false, || true).unwrap();
     assert!(other.rules_pending());
-    other.undo(|| true).unwrap();
+    other.undo(false, || true).unwrap();
     assert!(other.rules_pending());
     other.save_rules(other.rules.clone(), || true).unwrap();
     assert!(!other.rules_pending());
@@ -537,7 +537,7 @@ fn editing_an_existing_v1_import_updates_rollback_without_resurrecting_rules() {
     // Removing an imported rule and adding it again later makes it local.
     edit(&mut profile, &["Local.exe", "ς.exe", "Σ.exe"]);
     edit(&mut profile, &["Local.exe", "ς.exe", "Σ.exe", "Reader.exe"]);
-    dir.open().undo(|| true).unwrap();
+    dir.open().undo(false, || true).unwrap();
     let restored = dir.open();
     assert_eq!(restored.rules, ["Local.exe", "ς.exe", "Reader.exe"]);
     assert_eq!(restored.interval, 15);
@@ -609,11 +609,11 @@ fn a_restored_settings_file_cannot_resurrect_a_revoked_startup_choice() {
     let preview = dir.preview();
     {
         let _edit = v.invalidate_startup().unwrap();
-        p.import(&preview, || true).unwrap();
+        p.import(&preview, false, || true).unwrap();
     }
     {
         let _edit = v.invalidate_startup().unwrap();
-        p.undo(|| true).unwrap();
+        p.undo(false, || true).unwrap();
     }
     assert!(p.remember_page(crate::preferences::Reopen::Overview));
     assert!(v.startup().unwrap().is_none());
@@ -653,9 +653,9 @@ fn navigation_keeps_canonical_v1_bytes_and_round_trips_import_and_undo() {
     fs::write(dir.old(), old).unwrap();
     let preview = inspect(&dir.0).unwrap();
     assert_eq!(preview.ignored, ["旧版卡片排列"]);
-    assert!(profile.import(&preview, || false).is_err());
+    assert!(profile.import(&preview, false, || false).is_err());
     assert_eq!(read(), before);
-    profile.import(&preview, || true).unwrap();
+    profile.import(&preview, false, || true).unwrap();
     let mut after = dir.open();
     assert_eq!(
         after.prefs,
@@ -687,7 +687,7 @@ fn navigation_keeps_canonical_v1_bytes_and_round_trips_import_and_undo() {
     let mut reopened = dir.open();
     assert_eq!(reopened.prefs.layout, Layout::Workbench);
     assert_eq!(reopened.prefs.reopen, Reopen::Overview);
-    reopened.undo(|| true).unwrap();
+    reopened.undo(false, || true).unwrap();
     assert_eq!(before, read());
     assert!(reopened.save(Preferences::default(), 10));
     assert_eq!(initial, read());
@@ -733,4 +733,90 @@ fn page_flush_skips_busy_readers_and_preserves_newer_privacy_rules() {
     assert!(reopened.save_rules(vec![], || false).is_err());
     assert!(!reopened.remember_page(Reopen::Overview));
     assert_eq!(fs::read(dir.0.join(SETTINGS)).unwrap(), changed);
+}
+
+#[test]
+fn notification_import_and_rollback_require_independent_approval_to_enable() {
+    use crate::preferences::Notifications;
+    let dir = Fixture::new();
+    let mut profile = dir.open();
+    assert!(!profile.prefs.notifications.allowed());
+    assert!(profile.save(profile.prefs, 10));
+    let original = fs::read_to_string(dir.0.join(SETTINGS)).unwrap();
+    assert!(!original.contains("notifications"));
+    fs::create_dir_all(dir.old().parent().unwrap()).unwrap();
+    let data = r#"{"reportInterval":25,"enableNotification":true,"doNotDisturb":false}"#;
+    fs::write(dir.old(), data).unwrap();
+    let preview = inspect(&dir.0).unwrap();
+    assert!(profile.import(&preview, true, || false).is_err());
+    assert_eq!(fs::read_to_string(dir.0.join(SETTINGS)).unwrap(), original);
+    profile.import(&preview, false, || true).unwrap();
+    let mut profile = dir.open();
+    assert_eq!(profile.interval, 25);
+    assert!(!profile.prefs.notifications.enabled);
+    profile.undo(false, || true).unwrap();
+    profile.import(&preview, true, || true).unwrap();
+    let mut profile = dir.open();
+    assert!(profile.prefs.notifications.allowed());
+    profile.undo(false, || true).unwrap();
+    assert_eq!(fs::read_to_string(dir.0.join(SETTINGS)).unwrap(), original);
+    assert_eq!(fs::read_to_string(dir.old()).unwrap(), data);
+
+    let active = Notifications {
+        enabled: true,
+        quiet: false,
+    };
+    let quiet = Notifications {
+        quiet: true,
+        ..active
+    };
+    assert!(profile.save_notifications(active, || true));
+    fs::write(dir.old(), r#"{"doNotDisturb":true,"reportInterval":30}"#).unwrap();
+    assert!(profile.import(&preview, true, || true).is_err());
+    let preview = inspect(&dir.0).unwrap();
+    profile.import(&preview, false, || true).unwrap();
+    assert_eq!(dir.open().prefs.notifications, quiet);
+    assert!(profile.undo(true, || false).is_err());
+    assert_eq!(dir.open().prefs.notifications, quiet);
+    profile.undo(false, || true).unwrap();
+    assert_eq!(profile.interval, 10);
+    assert_eq!(dir.open().prefs.notifications, quiet);
+    assert!(profile.save_notifications(active, || true));
+    profile.import(&preview, false, || true).unwrap();
+    dir.open().undo(true, || true).unwrap();
+    assert_eq!(dir.open().prefs.notifications, active);
+}
+
+#[test]
+fn failed_notification_changes_hold_across_tray_reopen_without_clobbering_other_sessions() {
+    use crate::preferences::Notifications;
+    let dir = Fixture::new();
+    let mut p = dir.open();
+    let quiet = Notifications {
+        enabled: true,
+        quiet: true,
+    };
+    let active = Notifications {
+        quiet: false,
+        ..quiet
+    };
+    assert!(p.save_notifications(quiet, || true));
+    let read = p.share_reader().unwrap();
+    assert!(p.save_notifications(active, || true));
+    assert!(read().unwrap().prefs.notifications.allowed());
+    assert!(!p.save_notifications(quiet, || false));
+    assert!(p.notices_muted());
+    assert_eq!(dir.open().prefs.notifications, active);
+    assert!(p.save(p.prefs, 15));
+    assert!(p.notices_muted());
+    let mut reopened = dir.open();
+    reopened.revisions = p.revisions.clone();
+    assert!(reopened.notices_muted());
+    assert!(reopened.save_notifications(quiet, || true));
+    assert!(!reopened.notices_muted());
+    assert!(!read().unwrap().prefs.notifications.allowed());
+    assert!(!p.save_notifications(active, || true));
+    assert!(reopened.notices_muted());
+    assert_eq!(dir.open().prefs.notifications, quiet);
+    assert_eq!(dir.open().interval, 15);
 }

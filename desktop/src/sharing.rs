@@ -374,12 +374,16 @@ impl Sharing {
 
     pub fn clear(&mut self) {
         lock(&self.state).clear();
+        #[cfg(windows)]
+        crate::resident::notifications::forget();
     }
 
     /// User-requested exit only. Keep the original clocks and epoch, cancel the
     /// report first, then bound both preflight and the event to one total budget.
     pub fn exit(&mut self, tray: bool) {
         let started = Instant::now();
+        #[cfg(windows)]
+        crate::resident::notifications::shutdown();
         let Some(grant) = lock(&self.state).pause() else {
             return;
         };
