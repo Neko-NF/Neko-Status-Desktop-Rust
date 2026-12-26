@@ -26,10 +26,6 @@ impl Resume {
         }
     }
 
-    pub(super) fn device_id(&self) -> i32 {
-        self.device_id
-    }
-
     pub(super) fn current(&self, vault: &Vault) -> bool {
         self.ticket.lock().is_ok_and(|t| vault.startup_current(&t))
     }
@@ -83,15 +79,15 @@ impl Grant {
         self: &Arc<Self>,
         state: &Mutex<Ledger>,
         checked: impl FnOnce() -> bool,
-    ) -> Result<(), Error> {
+    ) -> Result<i32, Error> {
         let Some(resume) = &self.startup else {
             return protocol::validate(&self.origin, &self.key, &self.stop, checked);
         };
         let result = protocol::bound::validate(&self.origin, &self.key, &self.stop, checked)
             .and_then(|id| {
                 (id == resume.device_id)
-                    .then_some(())
-                    .ok_or(Error::Conflict)
+                    .then_some(id)
+                    .ok_or(Error::Unconfirmed)
             });
         if let Err(reason) = &result {
             // Lock only after the request. Never let a late result affect a
@@ -108,13 +104,13 @@ impl Grant {
                 let mut ledger = lock(state);
                 if ledger.current(self) {
                     ledger.finish(result.map(|_| ImageStatus::None));
-                    ledger.halt(Stage::Blocked(if unsafe_binding {
-                        "设备绑定未确认。未发送本次状态，请核对设备。"
-                    } else if matches!(reason, Error::Limited(_)) {
-                        "验证过于频繁，未启动上报。请稍后手动上报。"
-                    } else {
-                        "未能完成启动验证，请检查连接后手动上报。"
-                    }));
+                    if !unsafe_binding {
+                        ledger.halt(Stage::Blocked(if matches!(reason, Error::Limited(_)) {
+                            "验证过于频繁，未启动上报。请稍后手动上报。"
+                        } else {
+                            "未能完成启动验证，请检查连接后手动上报。"
+                        }));
+                    }
                 }
             }
         }
