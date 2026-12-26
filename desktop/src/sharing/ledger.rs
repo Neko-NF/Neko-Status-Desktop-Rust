@@ -16,6 +16,7 @@ pub(super) enum Stage {
     Confirmed,
     Single(&'static str),
     Reduced,
+    ScopeFailure,
     Waiting(&'static str),
     Limited,
     Paused,
@@ -47,6 +48,9 @@ struct Receipt {
 #[derive(Default)]
 pub(super) struct Ledger {
     grant: Option<Arc<Grant>>,
+    pub(super) narrowing: Option<super::withdrawal::Batch>,
+    pub(super) scope_unconfirmed: bool,
+    pub(super) manual_ticket: Option<crate::vault::startup::Ticket>,
     checked_device: Option<i32>,
     stage: Stage,
     next: Option<Instant>,
@@ -61,6 +65,7 @@ pub(super) struct Ledger {
 
 impl Ledger {
     pub(super) fn active(&mut self) -> bool {
+        self.expire_narrowing();
         if let Some(grant) = &self.grant
             && !grant.live(&grant.stop)
         {
@@ -98,6 +103,9 @@ impl Ledger {
     }
 
     pub(super) fn start_issue(&self) -> Option<&'static str> {
+        if self.grant.is_none() && self.narrowing.is_some() {
+            return Some("正在更新下次启动的上报范围。请稍后再试。");
+        }
         match self.stage {
             Stage::Denied => Some("设备验证未通过。请核对绑定，移除本机配对后重新连接。"),
             Stage::Storage => Some("本机凭据有变化。请退出并重开程序，核对设备后再上报。"),
@@ -113,6 +121,13 @@ impl Ledger {
                 .any(|(site, until)| site == origin && *until > Instant::now())
     }
 
+    pub(super) fn cleared_startup(&mut self) {
+        self.scope_unconfirmed = false;
+        if self.stage == Stage::ScopeFailure {
+            self.stage = Stage::Paused;
+        }
+    }
+
     pub(super) fn begin(&mut self, grant: Arc<Grant>) -> bool {
         if self.active()
             || self.start_issue().is_some()
@@ -120,6 +135,7 @@ impl Ledger {
         {
             return false;
         }
+        self.manual_ticket = None;
         self.prior = self.last_ack.is_some();
         self.before_report = true;
         self.limits.retain(|(_, until)| *until > Instant::now());
@@ -157,9 +173,11 @@ impl Ledger {
                 Stage::Paused => Some(Notice::Paused),
                 Stage::Expired => Some(Notice::Expired),
                 Stage::Denied => Some(Notice::Denied),
-                Stage::Legacy(_) | Stage::Blocked(_) | Stage::Profile | Stage::Storage => {
-                    Some(Notice::Interrupted)
-                }
+                Stage::Legacy(_)
+                | Stage::Blocked(_)
+                | Stage::Profile
+                | Stage::Storage
+                | Stage::ScopeFailure => Some(Notice::Interrupted),
                 _ => None,
             }
         {
@@ -200,7 +218,7 @@ impl Ledger {
     /// A click only advances the next validation. The scheduler still owns
     /// preflight and the fresh base-only report after a failed attempt.
     pub(super) fn retry(&mut self, id: uuid::Uuid) -> bool {
-        if !self.active() || !matches!(self.stage, Stage::Waiting(_)) {
+        if !self.active() || self.narrowing.is_some() || !matches!(self.stage, Stage::Waiting(_)) {
             return false;
         }
         let Some(grant) = self
@@ -413,6 +431,9 @@ impl Ledger {
             .as_ref()
             .is_some_and(|grant| grant.single.is_some());
         let (status, detail) = match self.stage {
+            _ if active && self.narrowing.is_some() => {
+                ("正在更新上报范围", format!("确认前暂停发送 · {period}"))
+            }
             Stage::Checking if once => ("正在验证", "清晰截图尚未发出".into()),
             Stage::Sending if once => ("等待确认", "清晰截图 · 仅发送这一次".into()),
             Stage::Idle => ("未授权", "仅本机".into()),
@@ -434,6 +455,10 @@ impl Ledger {
                 ),
             ),
             Stage::Limited => ("服务限流", retry()),
+            Stage::ScopeFailure => (
+                "已暂停",
+                "未能确认下次启动的上报范围。请核对并关闭启动上报。".into(),
+            ),
             Stage::Paused => ("已暂停", "继续前需重新授权".into()),
             Stage::Expired => ("授权已到期", "继续前需重新授权".into()),
             Stage::Denied => ("设备绑定异常", "请核对设备并重新配对".into()),
@@ -459,7 +484,9 @@ impl Ledger {
             has_session: !matches!(self.stage, Stage::Idle),
             active,
             start_issue: self.start_issue(),
-            can_retry: active && matches!(self.stage, Stage::Waiting(_)),
+            can_retry: active
+                && self.narrowing.is_none()
+                && matches!(self.stage, Stage::Waiting(_)),
             status,
             detail,
             receipt: self.receipt(active, interval),

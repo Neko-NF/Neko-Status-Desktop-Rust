@@ -159,9 +159,11 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     break;
                 }
                 Event::TrayExit(wait) => {
+                    let started = std::time::Instant::now();
                     if let Some(wait) = wait {
                         wait.finish();
                     }
+                    host.borrow_mut().finish_withdrawals(started);
                     break;
                 }
                 Event::Paused => {
@@ -221,6 +223,7 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     // registration failure must never leave an invisible host.
                 }
                 Event::Sample(latest) => {
+                    host.borrow().sync_startup_menu();
                     history = latest;
                     if let Some((window, weak)) = &view
                         && let Some(v) = weak.upgrade()

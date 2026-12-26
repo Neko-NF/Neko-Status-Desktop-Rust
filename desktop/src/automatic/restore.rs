@@ -79,7 +79,10 @@ impl Desktop {
             };
             self.keys[fallback as usize].focus(w, cx);
         }
-        if self.host.borrow().startup_close_unconfirmed {
+        if self.host.borrow().startup_close_unconfirmed
+            || self.host.borrow().narrowing_startup()
+            || self.host.borrow().scope_unconfirmed()
+        {
             self.pending_page = None;
             if launch {
                 self.page = Page::Privacy;

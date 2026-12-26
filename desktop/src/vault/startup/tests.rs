@@ -610,3 +610,37 @@ fn a_stale_user_action_cannot_erase_a_replacement_during_an_incomplete_read() {
         assert!(slots.open().startup_current(&new));
     }
 }
+
+#[test]
+fn an_expired_withdrawal_must_not_republish_the_remaining_choices() {
+    let mut vault = paired();
+    let ticket = vault.create_startup(choice(&vault), || true).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let result = vault.reduce_startup(&ticket, &[Withdrawal::Title], || {
+        calls.set(calls.get() + 1);
+        calls.get() <= 2
+    });
+    assert!(matches!(result, Err(Error::Interrupted)));
+    assert!(vault.startup().unwrap().is_none());
+    assert!(vault.unchanged());
+}
+
+#[test]
+fn a_timeout_during_final_readback_withdraws_the_intermediate_scope() {
+    let slots = Pair::default();
+    let mut v = slots.pair();
+    let ticket = v.create_startup(choice(&v), || true).unwrap();
+    let published = Cell::new(false);
+    let result = v.reduce_startup(&ticket, &[Withdrawal::Title], || {
+        if let Some(bytes) = slots.approval.read().unwrap()
+            && !ticket.approved_by(&bytes)
+        {
+            return !published.replace(true);
+        }
+        true
+    });
+    assert!(published.get());
+    assert!(matches!(result, Err(Error::Interrupted)));
+    assert!(slots.open().startup().unwrap().is_none());
+    assert!(v.unchanged());
+}

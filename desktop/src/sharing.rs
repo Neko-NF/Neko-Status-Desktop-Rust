@@ -2,6 +2,7 @@
 //! ledger lock covers only state transitions, so pause does not wait for I/O.
 mod ledger;
 mod resume;
+mod withdrawal;
 use resume::Resume;
 pub(crate) mod single;
 #[cfg(test)]
@@ -31,7 +32,7 @@ use zeroize::Zeroizing;
 
 use crate::preferences::SCREENSHOT_SECONDS;
 
-const EXIT_WAIT: Duration = Duration::from_millis(1200);
+pub(crate) const EXIT_WAIT: Duration = Duration::from_millis(1200);
 
 /// In-memory display text only. No service response, credential or sampled
 /// content is copied into a history item.
@@ -62,6 +63,7 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct Sharing {
     state: Arc<Mutex<Ledger>>,
+    withdrawal_done: Option<mpsc::Receiver<()>>,
 }
 
 #[cfg(any(windows, test))]
@@ -102,6 +104,16 @@ pub(crate) fn begin_tray_exit() -> Option<ExitWait> {
         return None;
     }
     ExitWait::begin(grant, true, exit, started)
+}
+
+fn publish_scope(_grant: &Arc<Grant>) -> bool {
+    #[cfg(windows)]
+    if let Ok(mut slot) = TRAY.lock() {
+        *slot = Arc::downgrade(_grant);
+    } else {
+        return false;
+    }
+    true
 }
 
 struct Grant {
@@ -304,34 +316,11 @@ impl Sharing {
         self.launch(grant)
     }
 
-    pub fn revoke(&mut self, id: uuid::Uuid, remove: Withdrawal) -> bool {
-        let Some(reduced) = lock(&self.state).narrow(id, remove) else {
-            return false;
-        };
-        if !reduced.narrow_startup(remove) {
-            let mut data = lock(&self.state);
-            if data.current(&reduced) {
-                data.halt(Stage::Blocked(
-                    "本次已暂停。未确认下次启动的范围，请重试关闭启动上报。",
-                ));
-            }
-            return false;
-        }
-        if !guard::watch(&reduced.stop, reduced.epoch) {
-            self.pause();
-            return false;
-        }
-        self.launch(reduced)
-    }
-
     fn launch(&mut self, grant: Arc<Grant>) -> bool {
         if grant.single.is_some() {
             return false;
         }
-        #[cfg(windows)]
-        if let Ok(mut slot) = TRAY.lock() {
-            *slot = Arc::downgrade(&grant);
-        } else {
+        if !publish_scope(&grant) {
             self.pause();
             return false;
         }

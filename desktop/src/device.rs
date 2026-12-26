@@ -536,7 +536,44 @@ impl Device {
         self.sharing.retry(id)
     }
 
-    pub fn revoke(&mut self, id: uuid::Uuid, remove: crate::privacy::Withdrawal) -> bool {
+    pub(crate) fn narrowing_startup(&self) -> bool {
+        self.sharing.narrowing()
+    }
+
+    pub(crate) fn scope_unconfirmed(&self) -> bool {
+        self.sharing.scope_unconfirmed()
+    }
+
+    // Only status flags cross to the native menu. Never touch WinCred
+    // from the shell thread, even when the app has no open windows.
+    pub(crate) fn sync_startup_menu(&self) -> bool {
+        let updating = self.narrowing_startup();
+        #[cfg(all(windows, not(test)))]
+        crate::resident::startup_menu(
+            updating,
+            self.startup_close_unconfirmed || self.scope_unconfirmed(),
+            self.removal_unconfirmed(),
+        );
+        updating
+    }
+
+    pub(crate) fn unconfirmed_close(&mut self) {
+        self.startup_close_unconfirmed = true;
+        self.sync_startup_menu();
+    }
+
+    pub(crate) fn cleared_startup(&mut self) {
+        self.startup_close_unconfirmed = false;
+        self.sharing.cleared_startup();
+        self.sync_startup_menu();
+    }
+
+    pub fn revoke(
+        &mut self,
+        id: uuid::Uuid,
+        remove: crate::privacy::Withdrawal,
+        expected: Option<crate::vault::startup::Ticket>,
+    ) -> bool {
         if let Some(sim) = &mut self.rehearsal {
             if sim.id != id || sim.paused {
                 return false;
@@ -544,7 +581,7 @@ impl Device {
             sim.scope = sim.scope.without(remove);
             return true;
         }
-        let narrowed = self.sharing.revoke(id, remove);
+        let narrowed = self.sharing.revoke(id, remove, expected);
         #[cfg(all(windows, not(test)))]
         crate::resident::refresh();
         narrowed
@@ -568,8 +605,10 @@ impl Device {
     }
 
     pub fn exit(&mut self, tray: bool) {
+        let started = Instant::now();
         self.cancel_restore();
         self.sharing.exit(tray);
+        self.finish_withdrawals(started);
     }
 
     fn clear_identity(&mut self) {
@@ -592,6 +631,7 @@ impl Device {
         } else {
             State::Local
         };
+        self.sync_startup_menu();
     }
 }
 
@@ -674,12 +714,15 @@ mod tests {
         drop(held);
         assert!(host.recheck());
         let held = vault.lock().unwrap();
+        host.unconfirmed_close();
         assert!(host.remove().is_none());
         assert!(host.identity.is_none());
         assert_eq!(host.state(), State::RemovalFailed);
+        assert!(host.removal_unconfirmed());
         drop(held);
         host.remove_and_wait();
         assert_eq!(host.state(), State::Local);
+        assert!(!host.removal_unconfirmed());
     }
 
     #[test]
