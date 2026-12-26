@@ -21,6 +21,7 @@ pub(super) struct Form {
     paired: Option<probe::Paired>,
     editor: Option<rules::Editor>,
     reviewed: Option<Vec<String>>,
+    discarded_review: bool,
     epoch: u64,
     task: Option<Task<()>>,
     error: Option<&'static str>,
@@ -225,7 +226,7 @@ impl Form {
 
     fn fail(&mut self, message: &'static str) {
         self.editor = None;
-        self.reviewed = None;
+        self.discarded_review = self.reviewed.take().is_some();
         self.stage = Step::Closed;
         self.error = Some(message);
     }
@@ -293,19 +294,14 @@ impl Desktop {
             return;
         };
         self.automatic = Default::default();
+        self.read_automatic(cx);
         let host = self.host.clone();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn(async move |_, cx| {
             while !removal.done(&mut host.borrow_mut()) {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
             }
-            let _ = weak.update(cx, |s, cx| {
-                if matches!(s.page, Page::Privacy | Page::Settings) {
-                    s.read_automatic(cx);
-                }
-                cx.notify();
-            });
             // The task outlives the window that requested removal.
             cx.update(|cx| cx.refresh_windows());
         })
@@ -488,6 +484,7 @@ impl Desktop {
         let window = guard::Foreground::read(w);
         let epoch = guard::generation();
         self.connect.error = None;
+        self.connect.discarded_review = false;
         if self.connect.busy() && epoch != self.connect.epoch {
             self.connect.abandon();
             cx.notify();
@@ -897,11 +894,14 @@ impl Desktop {
                     },
                     None => Credentials::Key(secret.to_string()),
                 };
-                match self
-                    .host
-                    .borrow_mut()
-                    .begin_checked(site, credentials, *remember, epoch, window, verified)
-                {
+                match self.host.borrow_mut().begin_checked(
+                    site,
+                    credentials,
+                    *remember,
+                    epoch,
+                    window,
+                    verified,
+                ) {
                     Ok(op) => {
                         self.connect.stage = Step::Checking(op, None, method);
                         focus = CancelDevice;

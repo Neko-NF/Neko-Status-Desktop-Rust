@@ -328,6 +328,9 @@ impl Desktop {
         }
         if let Some(error) = self.connect.error {
             panel = panel.child(text(error, 14., p.danger));
+            if self.connect.discarded_review {
+                panel = panel.child(text("排除名单草稿未保存，请重新核对。", 13., p.warning));
+            }
         } else if matches!(self.connect.stage, Step::Closed) && host.registration_pending {
             panel = panel.child(text(registration::UNKNOWN, 14., p.warning));
         }
@@ -445,7 +448,7 @@ impl Desktop {
                     State::RemovalFailed if self.automatic.configured() => {
                         "本次已停发。启动上报仍可能开启，请先关闭启动上报，再重试移除配对。"
                     }
-                    State::RemovalFailed => "本次已停发。请重试移除本机配对。",
+                    State::RemovalFailed => "本次已停发。本机密钥可能仍在，请重试移除配对。",
                     State::Paired { remembered: true } => "当前 Windows 账户已记住这台设备。",
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };

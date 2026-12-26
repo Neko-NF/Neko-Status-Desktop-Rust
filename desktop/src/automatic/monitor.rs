@@ -116,11 +116,21 @@ impl Desktop {
                     }
                     return true;
                 }
-                let Some(area) = area.filter(|_| pending.cold.fresh()) else {
-                    self.cancel_automatic();
+                if !pending.cold.fresh() {
+                    self.read_automatic(cx);
+                    self.automatic
+                        .end("启动授权核对超时。本次未启动上报。", true);
+                    return true;
+                }
+                let Some(area) = area else {
+                    self.automatic
+                        .end("未能完整显示倒计时。本次未启动上报。", true);
                     return true;
                 };
-                let reply = pending.preflight.as_ref().and_then(|check| check.poll(&mut self.host.borrow_mut()));
+                let reply = pending
+                    .preflight
+                    .as_ref()
+                    .and_then(|check| check.poll(&mut self.host.borrow_mut()));
                 let verified = match reply {
                     Some(Ok(permit)) => permit,
                     Some(Err(reason)) => {
@@ -144,7 +154,11 @@ impl Desktop {
                         .interval()
                         .filter(|_| plan.scope.screen),
                 };
-                if self.host.borrow_mut().start(consent, &self.profile, Some(verified)) {
+                if self
+                    .host
+                    .borrow_mut()
+                    .start(consent, &self.profile, Some(verified))
+                {
                     self.automatic.phase = Phase::Idle;
                     self.automatic.note = None;
                     self.retry_motion = None;

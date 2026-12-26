@@ -29,14 +29,18 @@ impl Desktop {
         self.updates.cancel();
         self.clear_picture(w);
         self.leave_lab(cx);
+        let pending = matches!(
+            self.host.borrow().state(),
+            device::State::Removing | device::State::RemovalFailed
+        );
         match self.prefs.close {
-            CloseAction::Ask => {
+            CloseAction::Tray if self.tray => true,
+            action if action == CloseAction::Ask || pending => {
                 self.ask_close = true;
                 self.keys[CancelClose as usize].focus(w, cx);
                 cx.notify();
                 false
             }
-            CloseAction::Tray if self.tray => true,
             _ => {
                 self.host.borrow_mut().exit(false);
                 cx.set_quit_mode(QuitMode::LastWindowClosed);
@@ -116,7 +120,12 @@ impl Desktop {
                     .child(bold("关闭窗口", 20., p.text)),
             )
             .child(text(
-                if active && self.fixed.is_some() {
+                if matches!(
+                    self.host.borrow().state(),
+                    device::State::Removing | device::State::RemovalFailed
+                ) {
+                    "尚未确认移除配对。现在退出可能保留本机密钥和启动上报授权。"
+                } else if active && self.fixed.is_some() {
                     "最小化后继续模拟，不会向服务器发送数据。"
                 } else if active {
                     "最小化后会继续上报。退出程序会停止上报。"

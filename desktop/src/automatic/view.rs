@@ -38,7 +38,7 @@ impl Desktop {
             .child(bold("启动后上报", 17., p.text));
         panel = panel.child(title);
         match &self.automatic.stored {
-            Stored::Reading(_) => {
+            Stored::Removing | Stored::Reading(_) => {
                 panel = panel.child(text("正在核对启动上报状态…", 13., p.quiet));
             }
             Stored::Off => {
