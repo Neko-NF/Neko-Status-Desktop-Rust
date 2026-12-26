@@ -31,6 +31,10 @@ impl Desktop {
         !report.has_session && !report.active && report.start_issue.is_none() && !report.can_retry
     }
 
+    fn can_welcome_import(&self) -> bool {
+        cfg!(windows) && !self.profile.can_undo()
+    }
+
     pub(crate) fn offer_welcome(&mut self) {
         if std::mem::take(&mut self.offer_pending) && self.can_welcome() {
             self.welcome = true;
@@ -56,7 +60,7 @@ impl Desktop {
                 self.connection_action(LoginMethod, w, cx);
                 return;
             }
-            SetupImport if self.welcome && !self.profile.can_undo() => {
+            SetupImport if self.welcome && self.can_welcome_import() => {
                 self.act(Settings, w, cx);
                 self.transfer_action(PreviewSettings, w, cx);
                 return;
@@ -88,7 +92,7 @@ impl Desktop {
         }
         .gap(dp(6.))
         .child(action(SetupServer, "连接服务器"));
-        if !self.profile.can_undo() {
+        if self.can_welcome_import() {
             actions = actions.child(action(SetupImport, "预览旧版配置"));
         }
         actions = actions.child(action(SkipSetup, "跳过，稍后配置"));

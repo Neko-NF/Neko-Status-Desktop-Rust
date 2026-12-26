@@ -15,8 +15,13 @@ impl UiScale {
 impl Desktop {
     pub(crate) fn change_scale(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(scale) = self.prefs.scale.target(id) {
+            let was_failed = self.save_failed;
             self.prefs.scale = scale;
             self.refresh_theme(w, cx, true);
+            if self.page == Page::Overview && self.save_failed != was_failed {
+                self.welcome = false;
+                self.keys[Home as usize].focus(w, cx);
+            }
         }
     }
 

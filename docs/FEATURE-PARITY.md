@@ -83,4 +83,4 @@
 - N1　[提醒](../desktop/src/notice_view.rs)、[Windows 投递](../desktop/src/resident/notifications/shell.rs)、[接收与唤起](../desktop/src/session.rs)。隔离 GPUI 使用合成会话与内存提醒，Ctrl+5 开关、勿扰、重启、另一窗口更新、会话不可用和导入还原。Wine 单独运行 8 项 Windows 通知测试，另以替代系统调用区分静音、不可用、拒绝和提交。没有向个人桌面推送。Windows 实际策略、显示、点击和锁屏仍待验。
 - V1　[凭据核对](../desktop/src/device/preflight.rs)、[移除与复读](../desktop/src/device/removal.rs)。隔离 GPUI 和临时凭据复现慢读取。核对中取消、退出、凭据更换、锁屏信号均无迟到请求。确认移除后销毁窗口再用同一宿主重开，删除完成、超时或被另一配对替换后均重新核对启动授权。未接真实 WinCred 或 Windows 托盘。
 - V2　[配对读取](../desktop/src/device/restore.rs)、[恢复入口](../desktop/src/automatic/restore.rs)、[后台登录](../desktop/src/session.rs)。独立 GPUI 进程用临时凭据、合成桌面及回环响应。慢读可取消、退出和重试。Ctrl+Enter 进入隐私再返回，原按钮消失时焦点回到概览。取消、失焦、重开或再次唤起后，晚到的授权不跳转。正常恢复从可见倒计时到验证超过 15 秒，首条只有基础状态。未实测 Windows 开机、WinCred 和锁屏。
-- W1　[首次使用](../desktop/src/welcome.rs)。隔离 GPUI 结合冷启动复测跳过、F1、重开、连接、取消预览与确认、匿名测试、已配对、倒计时优先、后台启动、无会话及配置异常。只用合成数据，不替代 Windows 键盘、读屏和真实安装验收。
+- W1　[首次使用](../desktop/src/welcome.rs)。隔离 GPUI 结合冷启动复测跳过、F1、重开、连接、取消预览与确认、匿名测试、已配对、倒计时优先、后台启动、无会话及配置异常。缩放时遇到其他会话变更不覆盖已有设置，焦点回到概览，可用 Ctrl+, 打开设置。只用合成数据，不替代 Windows 键盘、读屏和真实安装验收。
