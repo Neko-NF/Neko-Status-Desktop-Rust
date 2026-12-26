@@ -249,7 +249,7 @@ impl Desktop {
                     false,
                 )
             }
-            None if self.user.follows_open() => (Operation::Follows.seconds(who.site), false),
+            None if self.user.follows_open() => (Operation::Follows.seconds(who.site), self.user.follow_ready()),
             None => (Operation::Me.seconds(who.site), false),
         };
         Deadlines {

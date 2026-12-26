@@ -7,6 +7,7 @@ use super::{
     identity::instance,
     origin,
 };
+use super::account::follows::manage::{self, Call, Query};
 use bytes::Bytes;
 use reqwest::{
     Client, RequestBuilder, Url,
@@ -69,6 +70,7 @@ pub(super) enum Request<'a> {
     },
     Me(&'a str),
     Follows(&'a str),
+    Manage(&'a str, &'a Call<'a>),
     EditProfile {
         access: &'a str,
         username: Option<&'a str>,
@@ -194,6 +196,7 @@ fn report_form(key: &str, basic: Basic, extra: ReportContent) -> Result<Form, Er
 enum Received {
     Standard(Reply),
     Follows(follows::Listing),
+    Managed(manage::Response),
 }
 
 impl Request<'_> {
@@ -202,6 +205,7 @@ impl Request<'_> {
             Self::SignIn { .. } => Some(Operation::Login),
             Self::Me(_) => Some(Operation::Me),
             Self::Follows(_) => Some(Operation::Follows),
+            Self::Manage(_, call) => Some(if call.writes() { Operation::FollowChange } else { Operation::FollowLookup }),
             Self::EditProfile { .. } | Self::EditAvatar { .. } => Some(Operation::Edit),
             Self::ChangePassword { .. } => Some(Operation::Password),
             Self::Refresh { .. } => Some(Operation::Refresh),
@@ -236,6 +240,30 @@ impl Request<'_> {
                         ("clientVersion", env!("CARGO_PKG_VERSION")),
                     ],
                 )?
+            }
+            Self::Manage(access, call) => {
+                let route = |path: &str| format!("{target}/api/activity/{path}");
+                let request = match call {
+                    Call::Search(query) => {
+                        let search = client.get(route("users/search"));
+                        match query {
+                            Query::Name(name) => search.query(&[("q", name.as_str())]),
+                            Query::Uid(uid) => search.query(&[("uid", uid)]),
+                        }
+                    }
+                    Call::Catalog(uid) => client.get(route("me/apps")).query(&[("targetUserId", uid)]),
+                    Call::Rules(id) => client.get(route("rules")).query(&[("followId", id)]),
+                    Call::Follow(uid) => client.post(route("follows"))
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(Bytes::from_owner(Zeroizing::new(format!(r#"{{"targetUserId":{uid}}}"#).into_bytes()))),
+                    Call::Unfollow(id) => client.delete(route(&format!("follows/{id}"))),
+                    Call::Add(id, key) => post(client.post(route("rules")), [("followId", *id), ("appKey", *key)])?,
+                    Call::Toggle(id, enable) => client.patch(route(&format!("rules/{id}")))
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(if *enable { r#"{"enabled":true}"# } else { r#"{"enabled":false}"# }),
+                    Call::Remove(id) => client.delete(route(&format!("rules/{id}"))),
+                };
+                request.bearer_auth(access)
             }
             Self::Follows(access) => client
                 .get(format!("{target}/api/activity/follows"))
@@ -348,7 +376,7 @@ impl Request<'_> {
     ) -> Result<Reply, Error> {
         match self.exchange(target, stop, on_dispatch)? {
             Received::Standard(reply) => Ok(reply),
-            Received::Follows(_) => Err(Error::Invalid),
+            Received::Follows(_) | Received::Managed(_) => Err(Error::Invalid),
         }
     }
 
@@ -360,7 +388,22 @@ impl Request<'_> {
     ) -> follows::Listing {
         match Request::Follows(access).exchange(target, stop, on_dispatch) {
             Ok(Received::Follows(list)) => list,
-            Ok(Received::Standard(_)) => Err(follows::Problem::Invalid),
+            Ok(Received::Standard(_) | Received::Managed(_)) => Err(follows::Problem::Invalid),
+            Err(error) => Err(follows::Problem::Transport(error)),
+        }
+    }
+
+    pub(super) fn manage(
+        access: &str,
+        target: &str,
+        call: &Call<'_>,
+        stop: &AtomicBool,
+        on_dispatch: impl FnOnce() -> bool,
+    ) -> Result<manage::Response, follows::Problem> {
+        match Request::Manage(access, call).exchange(target, stop, on_dispatch) {
+            Ok(Received::Managed(response)) => Ok(response),
+            Ok(Received::Follows(Err(problem))) => Err(problem),
+            Ok(_) => Err(follows::Problem::Invalid),
             Err(error) => Err(follows::Problem::Transport(error)),
         }
     }
@@ -558,6 +601,21 @@ async fn read(
     if response.url() != url || (300..400).contains(&status) {
         return Err(Error::Unconfirmed);
     }
+    let management = matches!(kind, ResponseKind::Account(Operation::FollowLookup | Operation::FollowChange));
+    if management && matches!(status, 200 | 201 | 400 | 401 | 403 | 404 | 405 | 409 | 410) {
+        let limit = match (status, &kind) {
+            (200, ResponseKind::Account(Operation::FollowLookup)) => follows::MAX_BYTES,
+            (200 | 201, _) => MAX_SESSION_REPLY,
+            _ => 4096,
+        };
+        let body = match read_body(response, limit, Error::Invalid).await {
+            Ok(body) => body,
+            Err(Error::Invalid) => return Ok(Received::Follows(Err(follows::Problem::TooLarge))),
+            Err(_) if matches!(status, 403 | 404 | 405 | 410) => Zeroizing::new(Vec::new()),
+            Err(_) => return Err(Error::Unconfirmed),
+        };
+        return Ok(Received::Managed(manage::Response { status, body }));
+    }
     let listing = kind == ResponseKind::Account(Operation::Follows);
     if listing && matches!(status, 200 | 401 | 403 | 404 | 405 | 410) {
         use follows::Problem;
@@ -602,8 +660,7 @@ async fn read(
         if status != 429 {
             let reason = Error::Unavailable(wait.unwrap_or(0));
             *observed = Some(reason);
-            if listing
-                && status == 503
+            if (listing || management) && status == 503
                 && let Ok(body) = read_body(response, 4096, Error::Unconfirmed).await
                 && let Err(follows::Problem::Disabled) = follows::decode(status, &body)
             {

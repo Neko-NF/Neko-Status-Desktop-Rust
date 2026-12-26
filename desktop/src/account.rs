@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use zeroize::Zeroizing;
+use crate::protocol::account::follows::manage;
 
 mod session;
 
@@ -33,6 +34,7 @@ pub enum Action {
     },
     Profile,
     Follows(mpsc::Sender<Listing>),
+    Manage(manage::Task, mpsc::Sender<manage::Delivery>),
     EditProfile {
         site: String,
         change: Edit,
@@ -62,6 +64,8 @@ impl Action {
             Self::Register { .. } => return Job::Register,
             Self::Profile => Operation::Me,
             Self::Follows(_) => Operation::Follows,
+            Self::Manage(manage::Task::Confirm(_), _) => Operation::FollowChange,
+            Self::Manage(_, _) => Operation::FollowLookup,
             Self::EditProfile { .. } => Operation::Edit,
             Self::Refresh => Operation::Refresh,
             Self::Password { .. } => Operation::Password,
@@ -194,7 +198,7 @@ impl Pending {
         // move. Give that reply a short chance to preserve a temporary login.
         matches!(
             self.job,
-            Job::Remote(Operation::Me | Operation::Edit | Operation::Password | Operation::Follows)
+            Job::Remote(Operation::Me | Operation::Edit | Operation::Password | Operation::Follows | Operation::FollowLookup | Operation::FollowChange)
         ) && self.stopping.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(500)
     }
 }
@@ -217,6 +221,7 @@ enum Delivery {
     LocalRead,
     Profile(Profile),
     Follows(mpsc::Sender<Listing>, Listing),
+    Managed(mpsc::Sender<manage::Delivery>, manage::Delivery),
 }
 
 #[derive(Default)]
