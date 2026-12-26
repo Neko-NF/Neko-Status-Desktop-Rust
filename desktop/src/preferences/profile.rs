@@ -340,6 +340,14 @@ impl Profile {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn set_notices_muted(&self, muted: bool) {
+        self.revisions
+            .0
+            .notices_muted
+            .store(muted, Ordering::Release);
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn save_notifications(
         &mut self,
         notifications: super::Notifications,
@@ -354,10 +362,7 @@ impl Profile {
             .is_ok();
         // Keep failed opt-outs silent until the user successfully saves a
         // notification choice. Reopening a tray window must not undo this.
-        self.revisions
-            .0
-            .notices_muted
-            .store(!saved, Ordering::Release);
+        self.set_notices_muted(!saved);
         saved
     }
 

@@ -48,7 +48,12 @@ pub fn forget() {
 }
 
 pub fn service(notice: Notice, epoch: u64) {
-    feed().post(Instant::now(), epoch, notice);
+    feed().transition(Instant::now(), epoch, guard::generation(), notice);
+}
+
+pub fn pause_from_tray() {
+    feed().tray_pause = Some((guard::generation(), Instant::now()));
+    guard::interrupt();
 }
 
 fn wake() {
@@ -182,33 +187,31 @@ impl Shell {
         }
         if let Some(check) = self.check.take() {
             let req = check.request;
-            let current = feed().current(req, Instant::now(), guard::generation(), FRESH);
+            let current = feed().can_check(req, Instant::now(), guard::generation());
             let result = match check.done.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
                     self.check = Some(check);
-                    if current && tray {
-                        return;
-                    }
-                    // Never spawn an unbounded queue if the profile disk hangs.
+                    // One read and at most one waiting event. A newer service
+                    // error gets its own check once this worker returns.
                     let mut feed = feed();
-                    feed.result(req, Delivery::Local);
-                    if let Some(next) = feed.take(Instant::now(), guard::generation()) {
-                        feed.result(next, Delivery::Unknown);
+                    if !current || !tray {
+                        feed.result(req, Delivery::Local);
                     }
+                    feed.expire(Instant::now(), guard::generation());
                     return;
                 }
                 _ if !current => Delivery::Local,
                 _ if !tray => Delivery::Unavailable,
-                Ok(Some(true)) => self.request(sink, req),
                 result => {
-                    let mut state = feed();
-                    if state.current(req, Instant::now(), guard::generation(), FRESH) {
-                        state.hold();
-                    }
-                    if matches!(result, Ok(Some(false))) {
-                        Delivery::Local
-                    } else {
-                        Delivery::Unknown
+                    let decision = feed().review(
+                        req,
+                        Instant::now(),
+                        guard::generation(),
+                        result.ok().flatten(),
+                    );
+                    match decision {
+                        Ok(()) => self.request(sink, req),
+                        Err(reason) => reason,
                     }
                 }
             };

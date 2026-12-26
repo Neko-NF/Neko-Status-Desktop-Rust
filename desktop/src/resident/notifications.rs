@@ -9,7 +9,8 @@ use std::{
 mod shell;
 #[cfg(windows)]
 pub use shell::{
-    Click, Shell, changed, clicked, configure, forget, hold, observe, recent, service, shutdown,
+    Click, Shell, changed, clicked, configure, forget, hold, observe, pause_from_tray, recent,
+    service, shutdown,
 };
 
 const COOLDOWN: Duration = Duration::from_secs(180);
@@ -39,7 +40,7 @@ impl Notice {
             Self::Paused => ("服务状态变更", "上报已暂停。"),
             Self::Expired => ("授权已到期", "上报已停止。如需继续，请重新授权。"),
             Self::Denied => ("设备绑定异常", "上报已停止，请核对设备配对。"),
-            Self::Limited => ("请求限流", "已放慢上报，将自动重试。"),
+            Self::Limited => ("请求限流", "上报已限流，请到「上报与隐私」查看状态。"),
             Self::Interrupted => ("上报已暂停", "请在「上报与隐私」中查看原因。"),
         }
     }
@@ -90,6 +91,9 @@ struct Request {
 }
 
 struct Feed {
+    // A hidden startup has no window to supply preferences. Its first
+    // event may ask the worker, but only a positive result permits delivery.
+    unread: bool,
     allowed: bool,
     changed: bool,
     version: u64,
@@ -97,12 +101,14 @@ struct Feed {
     memory: Option<Instant>,
     services: Vec<(Notice, Instant)>,
     pending: Option<Request>,
+    tray_pause: Option<(u64, Instant)>,
     items: VecDeque<Entry>,
 }
 
 impl Feed {
     const fn new() -> Self {
         Self {
+            unread: true,
             allowed: false,
             changed: false,
             version: 0,
@@ -110,6 +116,7 @@ impl Feed {
             memory: None,
             services: Vec::new(),
             pending: None,
+            tray_pause: None,
             items: VecDeque::new(),
         }
     }
@@ -124,21 +131,24 @@ impl Feed {
     fn configure(&mut self, enabled: bool, quiet: bool) -> bool {
         self.changed = false;
         let allowed = enabled && !quiet;
-        if self.allowed == allowed {
+        if !self.unread && self.allowed == allowed {
             return false;
         }
+        self.unread = false;
         self.invalidate();
         self.allowed = allowed;
         true
     }
 
     fn hold(&mut self) {
+        self.unread = false;
         self.invalidate();
         self.allowed = false;
         self.changed = true;
     }
 
     fn forget(&mut self) {
+        self.tray_pause = None;
         self.invalidate();
         self.items.retain(|entry| entry.notice.resource());
         self.services.clear();
@@ -176,6 +186,18 @@ impl Feed {
         self.post(now, epoch, notice);
     }
 
+    fn transition(&mut self, now: Instant, epoch: u64, current: u64, notice: Notice) {
+        // A tray pause interrupts the old grant immediately. Only the matching
+        // pause receipt may follow it into the next epoch, never an old click.
+        let requested = notice == Notice::Paused
+            && self.tray_pause.take().is_some_and(|(prior, at)| {
+                prior == epoch
+                    && current == epoch.wrapping_add(1)
+                    && now.saturating_duration_since(at) < FRESH
+            });
+        self.post(now, if requested { current } else { epoch }, notice);
+    }
+
     fn post(&mut self, now: Instant, epoch: u64, notice: Notice) {
         // A newer transition supersedes an unsent service message. A resource
         // warning must never replace a pending service failure.
@@ -198,7 +220,7 @@ impl Feed {
                 self.services.push((notice, now));
             }
         }
-        let queue = self.allowed && !repeated && self.pending.is_none();
+        let queue = (self.unread || self.allowed) && !repeated && self.pending.is_none();
         self.items.truncate(5);
         self.items.push_front(Entry {
             at: now,
@@ -219,21 +241,63 @@ impl Feed {
         }
     }
 
-    fn current(&self, req: Request, now: Instant, epoch: u64, max: Duration) -> bool {
-        self.allowed
-            && self.version == req.version
+    fn matches(&self, req: Request, now: Instant, epoch: u64, max: Duration) -> bool {
+        self.version == req.version
             && epoch == req.epoch
             && now.saturating_duration_since(req.at) < max
     }
 
-    fn take(&mut self, now: Instant, epoch: u64) -> Option<Request> {
-        let req = self.pending.take()?;
-        if self.current(req, now, epoch, FRESH) {
-            Some(req)
-        } else {
-            self.result(req, Delivery::Local);
-            None
+    fn current(&self, req: Request, now: Instant, epoch: u64, max: Duration) -> bool {
+        self.allowed && self.matches(req, now, epoch, max)
+    }
+
+    fn can_check(&self, req: Request, now: Instant, epoch: u64) -> bool {
+        (self.unread || self.allowed) && self.matches(req, now, epoch, FRESH)
+    }
+
+    fn review(
+        &mut self,
+        req: Request,
+        now: Instant,
+        epoch: u64,
+        saved: Option<bool>,
+    ) -> Result<(), Delivery> {
+        if !self.can_check(req, now, epoch) {
+            return Err(Delivery::Local);
         }
+        let first = std::mem::take(&mut self.unread);
+        match saved {
+            Some(true) => {
+                self.allowed = true;
+                Ok(())
+            }
+            Some(false) if first => {
+                self.invalidate();
+                Err(Delivery::Local)
+            }
+            other => {
+                self.hold();
+                Err(if other.is_some() {
+                    Delivery::Local
+                } else {
+                    Delivery::Unknown
+                })
+            }
+        }
+    }
+
+    fn expire(&mut self, now: Instant, epoch: u64) {
+        if let Some(req) = self.pending
+            && !self.can_check(req, now, epoch)
+        {
+            self.pending = None;
+            self.result(req, Delivery::Local);
+        }
+    }
+
+    fn take(&mut self, now: Instant, epoch: u64) -> Option<Request> {
+        self.expire(now, epoch);
+        self.pending.take()
     }
 
     fn result(&mut self, req: Request, delivery: Delivery) {

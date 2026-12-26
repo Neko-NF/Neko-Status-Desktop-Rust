@@ -450,6 +450,14 @@ impl Desktop {
                 self.keys[Back as usize].focus(w, cx);
                 let window = guard::Foreground::read(w);
                 let valid = || review.live() && window.valid();
+                #[cfg(windows)]
+                let change_notices = self.persist
+                    && review.selected(self.prefs).notifications != self.prefs.notifications;
+                #[cfg(windows)]
+                if change_notices {
+                    self.profile.set_notices_muted(true);
+                    resident::notifications::configure(false, false);
+                }
                 let _edit = if matches!(review.source, Source::File(_) | Source::Revert) {
                     if !valid() {
                         self.transfer.notice = Some(EXPIRED);
@@ -467,13 +475,6 @@ impl Desktop {
                 } else {
                     None
                 };
-                #[cfg(windows)]
-                let change_notices = self.persist
-                    && review.selected(self.prefs).notifications != self.prefs.notifications;
-                #[cfg(windows)]
-                if change_notices {
-                    resident::notifications::configure(false, false);
-                }
                 let result = match &review.source {
                     Source::File(file) => {
                         self.profile
@@ -494,7 +495,8 @@ impl Desktop {
                     _ => Err(EXPIRED),
                 };
                 #[cfg(windows)]
-                if change_notices {
+                if change_notices && result.is_ok() {
+                    self.profile.set_notices_muted(false);
                     notice_view::sync(&self.profile);
                 }
                 self.transfer.notice = Some(match result {

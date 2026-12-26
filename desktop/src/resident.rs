@@ -130,12 +130,6 @@ pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), Star
                 no_tray,
                 (!demo).then_some((PAUSE, crate::sharing::tray_scope)),
             );
-            if !demo {
-                notifications::configure(
-                    crate::preferences::Profile::notifications_allowed() == Some(true),
-                    false,
-                );
-            }
             sample(&tx);
             report_tray(owner.sink, &tx, tray.active);
             if ready.send(Ok(owner.sink as usize)).is_ok() {
@@ -492,7 +486,7 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
                         break;
                     }
                     Some(PAUSE) => {
-                        crate::desktop_guard::interrupt();
+                        notifications::pause_from_tray();
                         let _ = tx.force_send(Event::Paused);
                         let mut pending = PENDING.get();
                         pending.tick = true;

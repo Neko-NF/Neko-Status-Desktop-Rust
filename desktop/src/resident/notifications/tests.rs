@@ -156,3 +156,79 @@ fn settings_changed_while_closed_cancels_delivery_until_a_new_local_review() {
     feed.post(now, 1, Notice::Expired);
     assert!(feed.take(now, 1).is_some());
 }
+
+#[test]
+fn hidden_startup_needs_a_fresh_positive_preference_before_delivery() {
+    let now = Instant::now();
+    for saved in [Some(true), Some(false), None] {
+        let mut feed = Feed::new();
+        feed.post(now, 7, Notice::Started);
+        let req = feed.take(now, 7).unwrap();
+        assert!(!feed.current(req, now, 7, FRESH));
+        assert_eq!(feed.review(req, now, 7, saved).is_ok(), saved == Some(true));
+        assert_eq!(feed.current(req, now, 7, FRESH), saved == Some(true));
+        assert_eq!(feed.changed, saved.is_none());
+        feed.post(now, 7, Notice::Denied);
+        assert_eq!(feed.take(now, 7).is_some(), saved == Some(true));
+    }
+}
+
+#[test]
+fn late_reads_cannot_override_quiet_mode_session_changes_or_expiry() {
+    let now = Instant::now();
+    for (mute, at, session) in [(true, now, 1), (false, now, 2), (false, now + FRESH, 1)] {
+        let mut feed = Feed::new();
+        feed.post(now, 1, Notice::Started);
+        let req = feed.take(now, 1).unwrap();
+        if mute {
+            feed.configure(true, true);
+        }
+        assert_eq!(
+            feed.review(req, at, session, Some(true)),
+            Err(Delivery::Local)
+        );
+        assert!(!feed.allowed);
+    }
+}
+
+#[test]
+fn waiting_failure_keeps_its_own_deadline_and_needs_its_own_read() {
+    let mut feed = Feed::new();
+    let now = Instant::now();
+    feed.post(now, 1, Notice::Started);
+    let old = feed.take(now, 1).unwrap();
+    let later = now + Duration::from_secs(3);
+    feed.post(later, 1, Notice::Denied);
+    feed.expire(now + FRESH, 1);
+    assert_eq!(feed.review(old, now + FRESH, 1, None), Err(Delivery::Local));
+    let fresh = feed.take(now + FRESH, 1).unwrap();
+    assert_eq!(fresh.notice, Notice::Denied);
+    assert!(!feed.current(fresh, now + FRESH, 1, FRESH));
+    assert_eq!(feed.review(fresh, now + FRESH, 1, Some(true)), Ok(()));
+    feed.post(later, 1, Notice::Expired);
+    feed.expire(later + FRESH, 1);
+    assert_eq!(feed.recent(later + FRESH)[0].delivery, Delivery::Local);
+    assert!(feed.take(later + FRESH, 1).is_none());
+}
+
+#[test]
+fn only_the_requested_tray_pause_may_cross_one_interruption() {
+    let now = Instant::now();
+    for (request, epoch, at, notice, expected) in [
+        (Some(2), 3, now, Notice::Paused, true),
+        (None, 3, now, Notice::Paused, false),
+        (Some(1), 3, now, Notice::Paused, false),
+        (Some(2), 4, now, Notice::Paused, false),
+        (Some(2), 3, now + FRESH, Notice::Paused, false),
+        (Some(2), 3, now, Notice::Denied, false),
+    ] {
+        let mut feed = Feed::new();
+        feed.configure(true, false);
+        feed.post(now, 2, Notice::Started);
+        let click = feed.take(now, 2).unwrap();
+        feed.tray_pause = request.map(|prior| (prior, now));
+        feed.transition(at, 2, epoch, notice);
+        assert!(!feed.current(click, at, epoch, KEEP));
+        assert_eq!(feed.take(at, epoch).is_some(), expected);
+    }
+}
