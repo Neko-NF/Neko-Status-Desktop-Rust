@@ -87,6 +87,7 @@ impl Desktop {
             }
             if launch {
                 self.restore_page(w, cx);
+                self.offer_welcome();
             } else if self.page == Page::Settings && !self.transfer.busy() && !self.ask_close {
                 self.flush_page();
             }

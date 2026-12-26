@@ -12,6 +12,7 @@ use std::{
     rc::Rc,
 };
 
+pub(crate) const WINDOW_FILE: &str = "window-v1";
 const MIN: (f32, f32) = (320., 360.);
 type Rect = Bounds<Pixels>;
 type Origin = (i32, i32);
@@ -106,7 +107,7 @@ fn path() -> Option<PathBuf> {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
         })?;
     base.is_absolute()
-        .then(|| base.join("NekoStatusDesktopRust/window-v1"))
+        .then(|| base.join("NekoStatusDesktopRust").join(WINDOW_FILE))
 }
 
 // Leave room for the native title bar and resize frame, even at high DPI.

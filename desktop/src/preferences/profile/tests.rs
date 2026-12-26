@@ -38,6 +38,32 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn first_window_is_local_once_and_never_an_implicit_settings_write() {
+    let dir = Fixture::new();
+    let profile = dir.open();
+    assert!(profile.first_window());
+    let mut reopened = dir.open();
+    reopened.revisions = profile.revisions.clone();
+    assert!(!reopened.first_window());
+    assert!(!dir.0.join(SETTINGS).exists());
+
+    let window = dir.0.join(crate::placement::WINDOW_FILE);
+    fs::write(&window, "0 0 100 100 1200 720 0").unwrap();
+    assert!(!dir.open().first_window());
+    fs::write(&window, "damaged").unwrap();
+    assert!(!dir.open().first_window());
+    fs::remove_file(window).unwrap();
+
+    let legacy = dir.0.join("appearance-v1");
+    fs::write(&legacy, "system 0 false false\n").unwrap();
+    assert!(!dir.open().first_window());
+    fs::remove_file(legacy).unwrap();
+    assert!(dir.open().save(Preferences::default(), 10));
+    assert!(!dir.open().first_window());
+    assert!(!Profile::default().first_window());
+}
+
+#[test]
 fn importing_paths_leaves_only_names_and_undo_keeps_later_manual_ones() {
     let dir = Fixture::new();
     let mut profile = dir.open();

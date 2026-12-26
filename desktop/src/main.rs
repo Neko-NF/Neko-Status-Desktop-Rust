@@ -51,6 +51,7 @@ mod system_view;
 mod update;
 mod update_view;
 mod vault;
+mod welcome;
 
 use design::*;
 use gpui_kit::base::A11yDisabledExt;
@@ -86,6 +87,10 @@ enum Page {
 #[derive(Clone, Copy, PartialEq)]
 enum Intent {
     Home,
+    QuickStart,
+    SkipSetup,
+    SetupServer,
+    SetupImport,
     Privacy,
     Settings,
     Notices,
@@ -303,6 +308,8 @@ impl ClickGuard {
 
 struct Desktop {
     clicks: ClickGuard,
+    offer_pending: bool,
+    welcome: bool,
     health: health::Panel,
     user: account_view::Panel,
     picture: picture::Panel,
@@ -558,6 +565,8 @@ impl Desktop {
         });
         let mut app = Self {
             clicks: ClickGuard::default(),
+            offer_pending: persist && !demo && !flag("--background") && profile.first_window(),
+            welcome: false,
             health: Default::default(),
             user: Default::default(),
             picture: Default::default(),
@@ -733,6 +742,9 @@ impl Desktop {
 
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         self.host.borrow_mut().skip_launch();
+        if matches!(id, QuickStart | SkipSetup | SetupServer | SetupImport) && !self.can_welcome() {
+            return;
+        }
         if self.automatic.busy() && !matches!(id, CancelStartup | SaveStartup | ForgetStartup) {
             self.cancel_automatic();
             if matches!(id, Back | Pause) {
@@ -819,7 +831,23 @@ impl Desktop {
         if self.ask_close && !matches!(id, CancelClose | KeepRunning | QuitNow | Pause) {
             return;
         }
+        if matches!(
+            id,
+            Home | Privacy
+                | Settings
+                | RecoverSettings
+                | Notices
+                | AccountPage
+                | Details
+                | SystemInfo
+        ) {
+            self.offer_pending = false;
+            self.welcome = false;
+        }
         match id {
+            QuickStart | SkipSetup | SetupServer | SetupImport => {
+                return self.welcome_action(id, w, cx);
+            }
             #[cfg(windows)]
             ManageNotices => {
                 if self.page == Page::Settings && self.persist {
@@ -1025,6 +1053,10 @@ impl Desktop {
             self.act(RecoverSettings, w, cx);
             return;
         }
+        if self.welcome && self.can_welcome() {
+            self.act(SetupServer, w, cx);
+            return;
+        }
         self.act(Details, w, cx);
         if self.host.borrow().snapshot().has_session
             && matches!(self.host.borrow().state(), device::State::Paired { .. })
@@ -1105,6 +1137,8 @@ impl Desktop {
                 }
                 return;
             }
+            (false, "f1") if self.can_welcome() => QuickStart,
+            (false, "escape") if self.welcome && self.can_welcome() => SkipSetup,
             (false, "escape") if self.page == Page::Overview => {
                 self.leave_lab(cx);
                 cx.stop_propagation();
@@ -1167,6 +1201,7 @@ impl Desktop {
         let primary = matches!(
             id,
             Details
+                | SetupServer
                 | ServiceHealth
                 | RefreshHealth
                 | DownloadUpdate
@@ -1268,6 +1303,10 @@ impl Desktop {
                 if matches!(
                     id,
                     OpenPicture
+                        | QuickStart
+                        | SkipSetup
+                        | SetupServer
+                        | SetupImport
                         | ServiceHealth
                         | ServerList
                         | AddServer
@@ -1594,6 +1633,7 @@ impl Desktop {
                 + self.transfer.scroll_step()
                 + self.user.scroll_step())
             + 512 * self.picture.scroll_step()
+            + 4_096 * usize::from(self.welcome && self.page == Page::Overview)
             + 16 * usize::from(self.page == Page::Privacy && active)
             + 8 * usize::from(self.transfer.busy() || self.connect.editing());
         content
