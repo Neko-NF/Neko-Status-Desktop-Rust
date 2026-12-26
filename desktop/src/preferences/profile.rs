@@ -18,6 +18,9 @@ use std::{
     },
 };
 
+mod saving;
+pub(crate) use saving::Saving;
+
 type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: usize = 128 * 1024;
 const SETTINGS: &str = "settings-v1";
@@ -149,6 +152,7 @@ pub struct Revisions(Arc<Resident>);
 
 #[derive(Default)]
 struct Resident {
+    saving: saving::Slot,
     seen_settings: AtomicBool,
     welcome_seen: AtomicBool,
     missed_page: AtomicBool,
@@ -161,6 +165,7 @@ struct Resident {
 }
 
 pub struct Profile {
+    writer: Option<saving::Writer>,
     revisions: Revisions,
     pub prefs: Preferences,
     pub interval: u32,
@@ -180,6 +185,7 @@ impl Default for Profile {
             undo: None,
             storage: None,
             revisions: Default::default(),
+            writer: None,
         }
     }
 }
@@ -230,7 +236,7 @@ impl Profile {
     }
 
     pub fn available(&self) -> bool {
-        self.storage.is_some()
+        self.storage.is_some() && !self.saving()
     }
 
     pub fn load(revisions: Revisions) -> Self {
@@ -255,7 +261,7 @@ impl Profile {
     }
 
     pub fn matches_grant(&self) -> bool {
-        matches!(&self.storage, Some((_, Revision::Saved(stamp)))
+        !self.saving() && matches!(&self.storage, Some((_, Revision::Saved(stamp)))
             if self.revisions.0.expected.lock().is_ok_and(|s| *s == Some(*stamp)))
     }
 
@@ -289,6 +295,7 @@ impl Profile {
             imported: settings.undo.is_some(),
             undo: settings.undo,
             revisions: Default::default(),
+            writer: None,
             storage: Some((dir, Revision::Saved(Sha256::digest(&*bytes).into()))),
         })
     }
@@ -328,6 +335,9 @@ impl Profile {
     }
 
     pub fn current(&self) -> bool {
+        if self.saving() {
+            return false;
+        }
         let Some((dir, revision)) = &self.storage else {
             return false;
         };
@@ -402,6 +412,12 @@ impl Profile {
         }
     }
 
+    pub(crate) fn confirm_rules(&self) {
+        if let Ok(mut pending) = self.revisions.0.rules_pending.try_lock() {
+            *pending = false;
+        }
+    }
+
     pub fn rules_pending(&self) -> bool {
         let resident = &self.revisions.0;
         resident.expected.is_poisoned() || resident.rules_pending.try_lock().map_or(true, |v| *v)
@@ -446,7 +462,9 @@ impl Profile {
                 err
             }
         })?;
-        *pending = false;
+        if self.writer.is_none() {
+            *pending = false;
+        }
         Ok(())
     }
 
@@ -511,6 +529,9 @@ impl Profile {
         valid: impl Fn() -> bool,
         skip_busy_reader: bool,
     ) -> Result<()> {
+        if self.saving() {
+            return Err(CHANGED);
+        }
         let (dir, _) = self.storage.as_ref().ok_or(CHANGED)?;
         let verify = || {
             if !valid() || !source() {
@@ -557,7 +578,13 @@ impl Profile {
             if !matches_bytes(&tmp, &bytes) {
                 return Err(FAILED);
             }
+            if let Some(writer) = &self.writer {
+                writer.confirm()?;
+            }
             verify()?;
+            if let Some(writer) = &self.writer {
+                writer.replacing()?;
+            }
             fs::rename(&tmp, &target).map_err(|_| FAILED)
         })();
         if result.is_err() {

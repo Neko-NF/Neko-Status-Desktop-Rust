@@ -62,6 +62,7 @@ pub(super) struct Panel {
     stored: Stored,
     phase: Phase,
     edit: Option<edit::PendingEdit>,
+    edit_task: Option<Task<()>>,
     visible: Rc<Cell<Option<guard::PaintedArea>>>,
     task: Option<Task<()>>,
     note: Option<(&'static str, bool)>,
@@ -285,15 +286,7 @@ impl Desktop {
     }
 
     pub(super) fn cancel_automatic(&mut self) {
-        if self.automatic.edit.take().is_some() {
-            if self.page == Page::Settings {
-                self.transfer.startup_note =
-                    Some("已取消保存。请在「上报与隐私」中核对启动上报是否已关闭。");
-            }
-            self.automatic.task = None;
-            self.automatic.note = None;
-            self.automatic.stored = Stored::Unknown("已取消保存。请核对启动上报是否已关闭。");
-            self.connect.abandon();
+        if self.cancel_edit() {
             return;
         }
         match &mut self.automatic.phase {

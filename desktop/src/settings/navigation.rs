@@ -13,6 +13,7 @@ impl Desktop {
         if !self.persist
             || self.rehearse
             || self.save_failed
+            || self.profile.saving()
             || !self.profile.saved()
             || self.profile.rules_pending()
             || self.automatic.busy()
