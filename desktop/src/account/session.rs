@@ -223,9 +223,9 @@ fn install(
     }
     let renewal_until = renewal.expires();
     let material = if let Some(mut vault) = vault {
-        if let Err(error) = permit.storage(|| {
-            vault.save_while(&renewal, || permit.valid(), || permit.current())
-        }) {
+        if let Err(error) =
+            permit.storage(|| vault.save_while(&renewal, || permit.valid(), || permit.current()))
+        {
             // Never keep another usable copy if a write might have succeeded.
             if operation == Operation::Password {
                 return State::Unopened
@@ -274,9 +274,8 @@ impl Material {
         match self {
             Self::Temporary(value) => Ok((value, None)),
             Self::Saved(mut vault) => {
-                let value = permit.storage(|| {
-                    vault.take_while(|| permit.valid(), || permit.current())
-                })?;
+                let value =
+                    permit.storage(|| vault.take_while(|| permit.valid(), || permit.current()))?;
                 Ok((value, Some(vault)))
             }
         }
@@ -298,7 +297,8 @@ impl Member {
                 let Some(access) = active else {
                     return State::Known(self).finish(Problem("请重新验证登录。"));
                 };
-                let result = access.me(stop, || valid() && self.material.current(permit) && valid());
+                let result =
+                    access.me(stop, || valid() && self.material.current(permit) && valid());
                 if valid() && !self.material.current(permit) {
                     return State::Unopened.finish(Problem(RECHECK));
                 }
