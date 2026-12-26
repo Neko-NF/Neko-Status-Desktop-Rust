@@ -151,8 +151,10 @@ if ((Get-Item -LiteralPath "$zip.partial").Length -ge 127MB -or
     @(Get-ChildItem -LiteralPath $out -Force).Count -ne 3 -or
     (Get-Digest "$out/NOTES.md") -ne $hashes['NOTES.md']) { throw 'Unexpected candidate output.' }
 [IO.File]::Move("$zip.partial", $zip)
+$zipSha256 = Get-Digest $zip
 if ($env:GITHUB_OUTPUT) {
     "publishable=$((!$internal).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+    if ($internal) { "zip_sha256=$zipSha256" >> $env:GITHUB_OUTPUT }
 }
-Write-Host "$tag unsigned. EXE SHA-256 $($hashes['neko-desktop.exe']). ZIP SHA-256 $(Get-Digest $zip)"
+Write-Host "$tag unsigned. EXE SHA-256 $($hashes['neko-desktop.exe']). ZIP SHA-256 $zipSha256"
 if ($internal) { Write-Host 'Development rehearsal only. Do not publish.' }

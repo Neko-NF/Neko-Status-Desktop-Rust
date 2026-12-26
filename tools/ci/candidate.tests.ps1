@@ -31,8 +31,15 @@ function Invoke-Example([string]$Name, [string]$Expect, [string]$From = $bin) {
         if ($Expect -eq 'reject' -and !(Test-Path -LiteralPath $env:GITHUB_OUTPUT)) { return }
         throw
     }
-    $record = Get-Content -LiteralPath $env:GITHUB_OUTPUT
-    if ($Expect -eq 'reject' -or $record -cne "publishable=$Expect" -or
+    $record = @(Get-Content -LiteralPath $env:GITHUB_OUTPUT)
+    $expected = @("publishable=$Expect")
+    if ($Expect -ceq 'false') {
+        $zip = Join-Path $out 'Neko-Status-Desktop-Rust-windows-x64.zip'
+        $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $expected += "zip_sha256=$hash"
+    }
+    if ($Expect -eq 'reject' -or $record.Count -ne $expected.Count -or
+        ($record -join "`n") -cne ($expected -join "`n") -or
         @(Get-ChildItem -LiteralPath $out -Force).Count -ne 3 -or
         @(Get-ChildItem -LiteralPath "$out.clean" -Force).Count -ne 6 -or
         (Test-Path -LiteralPath "$out.clean/private")) { throw "Unexpected candidate result for $Name." }

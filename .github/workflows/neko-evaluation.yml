@@ -9,6 +9,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/neko-evaluation.yml
+      - .cargo/**
+      - tools/installer/**
+      - tools/ci/check-runtime.ps1
       - tools/ci/desktop-*.ps1
       - tools/ci/candidate*.ps1
       - tools/ci/desktop_notices.py
@@ -21,6 +24,7 @@ on:
       - desktop/**
       - src/**
       - tools/ci/**
+      - tools/installer/**
 permissions:
   contents: read
 concurrency:
@@ -92,6 +96,11 @@ jobs:
           path: out/distribution/*
           if-no-files-found: error
           retention-days: 14
+      - name: Verify a local-only unsigned development MSI
+        if: steps.distribution.outputs.publishable == 'false' && !inputs.candidate
+        env:
+          ZIP_SHA256: ${{ steps.distribution.outputs.zip_sha256 }}
+        run: ./tools/installer/check.ps1 -ZipSha256 $env:ZIP_SHA256
       - name: Require a release version on the candidate path
         if: inputs.candidate && steps.distribution.outputs.publishable != 'true'
         run: throw 'Internal build cannot be a release candidate.'
