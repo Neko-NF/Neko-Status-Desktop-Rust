@@ -232,3 +232,21 @@ fn only_the_requested_tray_pause_may_cross_one_interruption() {
         assert_eq!(feed.take(at, epoch).is_some(), expected);
     }
 }
+
+#[test]
+fn opening_the_window_during_the_first_sample_preserves_only_an_enabled_check() {
+    let now = Instant::now();
+    for (enabled, quiet) in [(true, false), (true, true), (false, false)] {
+        let mut feed = Feed::new();
+        feed.observe(now, 7, None, Some(86.));
+        feed.configure(enabled, quiet);
+        let req = feed.take(now, 7);
+        assert_eq!(req.is_some(), enabled && !quiet);
+        if let Some(req) = req {
+            assert_eq!(req.notice, Notice::Memory);
+            assert_eq!(feed.review(req, now, 7, Some(false)), Err(Delivery::Local));
+            assert!(feed.changed);
+            assert!(!feed.allowed);
+        }
+    }
+}

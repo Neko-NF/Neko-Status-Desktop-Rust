@@ -134,8 +134,12 @@ impl Feed {
         if !self.unread && self.allowed == allowed {
             return false;
         }
+        // A foreground window may open between the first sample and its
+        // background check. Preserve that check only for an initial opt-in.
+        if !self.unread || !allowed {
+            self.invalidate();
+        }
         self.unread = false;
-        self.invalidate();
         self.allowed = allowed;
         true
     }
