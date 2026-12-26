@@ -296,24 +296,30 @@ impl Foreground {
         }
         #[cfg(windows)]
         {
-            use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            let hwnd = self.hwnd as windows_sys::Win32::Foundation::HWND;
-            let mut pid = 0;
-            // SAFETY: query only. No messages or pointers are sent to the
-            // window and a stale, hidden or foreign HWND cannot pass.
-            unsafe {
-                !closing()
-                    && !hwnd.is_null()
-                    && available()
-                    && GetForegroundWindow() == hwnd
-                    && GetWindowThreadProcessId(hwnd, &mut pid) != 0
-                    && pid == std::process::id()
-                    && IsWindowVisible(hwnd) != 0
-                    && IsIconic(hwnd) == 0
-            }
+            available() && self.local_foreground()
         }
         #[cfg(not(windows))]
         false
+    }
+
+    // A local login setting can be turned off even when WTS registration
+    // failed. Session, identity and sharing checks always use valid().
+    #[cfg(windows)]
+    pub(crate) fn local_foreground(self) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let hwnd = self.hwnd as windows_sys::Win32::Foundation::HWND;
+        let mut pid = 0;
+        // SAFETY: query only. No messages or pointers are sent to the
+        // window and a stale, hidden or foreign HWND cannot pass.
+        unsafe {
+            !closing()
+                && !hwnd.is_null()
+                && GetForegroundWindow() == hwnd
+                && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                && pid == std::process::id()
+                && IsWindowVisible(hwnd) != 0
+                && IsIconic(hwnd) == 0
+        }
     }
 }
 

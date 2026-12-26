@@ -103,6 +103,10 @@ fn foreign_or_malformed_values_are_never_claimed() {
     for (kind, bytes) in [
         (REG_SZ, command(r"C:\two\neko-desktop.exe").unwrap()),
         (REG_SZ, text(r"C:\one\neko-desktop.exe --background")),
+        (REG_SZ, text(r#""C:\ONE\neko-desktop.exe" --autostart"#)),
+        (REG_SZ, text(r#""C:\ONE\neko-desktop.exe" --BACKGROUND"#)),
+        (REG_SZ, text(r#""C:\ONE\neko-desktop.exe"  --background"#)),
+        (REG_SZ, text(r#""C:\ONE\neko-desktop.exe" --background "#)),
         (
             REG_SZ,
             text(r#""C:\one\neko-desktop.exe" --background --other"#),
@@ -134,5 +138,82 @@ fn foreign_or_malformed_values_are_never_claimed() {
             (code, found, size, read),
             (ERROR_SUCCESS, kind, bytes.len() as u32, bytes)
         );
+    }
+}
+
+#[test]
+fn only_the_same_local_installation_can_cancel_an_alias() {
+    use std::{fs, os::windows::ffi::OsStrExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let (_cleanup, version) = fixture();
+    let run = open(version.0, &[w!("Run")], Some(true)).unwrap().unwrap();
+    let folder = std::env::temp_dir().join(format!(
+        "Neko Startup {} {}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&folder).unwrap();
+    let image = folder.join("neko-desktop.exe");
+    let copy = folder.join("other-desktop.exe");
+    fs::write(&image, b"test").unwrap();
+    fs::copy(&image, &copy).unwrap();
+    let expected = command(image.to_str().unwrap()).unwrap();
+    let upper = folder.join("NEKO-DESKTOP.EXE");
+    let case = command(upper.to_str().unwrap()).unwrap();
+    let wide: Vec<_> = image.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = [0u16; 260];
+    // SAFETY: the input is terminated and the buffer size is in UTF-16 units.
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    assert!(n > 0 && n < buf.len() as u32);
+    let short = String::from_utf16(&buf[..n as usize]).unwrap();
+    let mixed = folder.join(short.rsplit('\\').next().unwrap());
+    let short = command(&short).unwrap();
+    let mixed = command(mixed.to_str().unwrap()).unwrap();
+    let mut names = vec![
+        (&expected, &short),
+        (&expected, &mixed),
+        (&short, &expected),
+    ];
+    if upper.try_exists().unwrap() {
+        names.push((&expected, &case));
+    } else {
+        put(&run, REG_SZ, &case);
+        assert_eq!(item(version.0, &expected, None), Ok(State::Other));
+    }
+    for (program, value) in names {
+        put(&run, REG_SZ, value);
+        assert_eq!(item(version.0, program, None), Ok(State::Registered));
+        assert_eq!(item(version.0, program, Some(true)), Ok(State::Registered));
+        assert_eq!(run.read(), Ok(Some((REG_SZ, value.clone()))));
+        assert_eq!(item(version.0, program, Some(false)), Ok(State::Off));
+        assert_eq!(run.read(), Ok(None));
+    }
+    put(&run, REG_SZ, &case);
+    let other = command(copy.to_str().unwrap()).unwrap();
+    assert_eq!(item(version.0, &other, None), Ok(State::Other));
+    assert_eq!(item(version.0, &other, Some(false)), Err(Error::Other));
+    fs::remove_file(&image).unwrap();
+    assert_eq!(item(version.0, &expected, Some(false)), Err(Error::Other));
+    assert_eq!(run.read(), Ok(Some((REG_SZ, case))));
+    fs::remove_file(copy).unwrap();
+    fs::remove_dir(folder).unwrap();
+}
+
+#[test]
+fn closing_during_an_ownership_check_leaves_the_registration_untouched() {
+    let (_cleanup, version) = fixture();
+    let expected = command(r"C:\Neko\neko-desktop.exe").unwrap();
+    for enable in [true, false] {
+        let initial = item(version.0, &expected, Some(!enable)).unwrap();
+        let active = std::cell::Cell::new(true);
+        let outcome = checked_item(version.0, &expected, Some(enable), &|| {
+            active.replace(false)
+        });
+        assert_eq!(outcome, Err(Error::Unavailable));
+        assert_eq!(item(version.0, &expected, None), Ok(initial));
     }
 }

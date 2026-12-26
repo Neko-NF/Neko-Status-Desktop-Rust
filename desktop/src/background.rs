@@ -1,6 +1,11 @@
 use super::*;
 use preferences::CloseAction;
 
+#[cfg(windows)]
+mod login;
+#[cfg(windows)]
+pub(super) use login::StartupRequest;
+
 impl Desktop {
     pub(super) fn choose_close(&mut self, id: Intent, cx: &mut Context<Self>) {
         let close = match id {
@@ -243,63 +248,29 @@ impl Desktop {
 
 #[cfg(windows)]
 impl Desktop {
-    pub(super) fn refresh_startup(&mut self) {
-        self.startup_error = None;
-        self.startup = (!self.host.borrow().preview() && self.persist).then(startup::status);
-    }
-    pub(super) fn startup_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
-        use startup::{Error, State};
-        let Some(state) = self.startup else { return };
-        if self.page != Page::Settings
-            || self.transfer.busy()
-            || self.host.borrow().preview()
-            || !w.is_window_active()
-            || !w.is_visible()
-            || !self.persist
-        {
-            return;
-        }
-        self.startup_error = None;
-        match id {
-            RefreshStartup => self.refresh_startup(),
-            SystemStartup => {
-                if !startup::open_settings() {
-                    self.startup_error =
-                        Some("无法打开系统设置。请前往 Windows 设置 → 应用 → 启动。");
-                }
-            }
-            EnableStartup | DisableStartup
-                if state.editable() && state.registered() == (id == DisableStartup) =>
-            {
-                match startup::set(id == EnableStartup) {
-                    Ok(next) => self.startup = Some(next),
-                    Err(err) => {
-                        self.startup = Some(startup::status());
-                        self.startup_error = Some(match err {
-                            Error::Other => "同名启动项已变更，未覆盖。",
-                            Error::Unavailable => "无法核对当前程序路径和启动项，请重试。",
-                            Error::Save => "无法确认更改，请检查启动项和写入权限。",
-                        });
-                    }
-                }
-            }
-            _ => return,
-        }
-        let focus = match self.startup {
-            Some(State::Off) => EnableStartup,
-            Some(s) if s.registered() => DisableStartup,
-            _ => RefreshStartup,
-        };
-        self.keys[focus as usize].focus(w, cx);
-        cx.notify();
-    }
-
     fn startup_panel(&self, panel: Div, cx: &Context<Self>) -> Div {
         use startup::State;
         let Some(state) = self.startup else {
             return panel;
         };
         let p = self.ink;
+        if let Some(request) = &self.startup_request {
+            return panel
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .flex_wrap()
+                        .child(text("开机自启动", 14., p.text))
+                        .child(
+                            self.button(RefreshStartup, request.label(), false, cx)
+                                .h(dp(32.))
+                                .child(request.label())
+                                .a11y_disabled(true),
+                        ),
+                )
+                .child(div().h(px(1.)).w_full().bg(rgb(p.line)));
+        }
         let (action, label, note) = match state {
             State::Off => (
                 EnableStartup,
