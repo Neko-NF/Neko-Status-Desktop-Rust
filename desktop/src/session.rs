@@ -1,6 +1,6 @@
 //! Bridge between the Windows host and the single GPUI application.
 //! Only weak references cross a close. No hidden view retains the graph or inputs.
-use super::{Desktop, History, flag, open_desktop, resident::*, startup_failure, system_accent};
+use super::{Desktop, History, flag, open_desktop, resident::*, startup_failure};
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, QuitMode, WeakEntity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
@@ -232,15 +232,7 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                             v.update(cx, |s, cx| {
                                 s.history = history.clone();
                                 if w.is_visible() {
-                                    cx.set_reduce_motion(
-                                        s.prefs.still || system_accent::reduce_motion(),
-                                    );
-                                    if s.prefs.resolve(w.appearance()) != s.scheme
-                                        || (s.prefs.accent == super::Accent::System
-                                            && s.scheme.ink(super::Accent::System) != s.ink)
-                                    {
-                                        s.refresh_theme(w, cx, false);
-                                    }
+                                    s.sync_accessibility(w, cx);
                                     cx.notify();
                                 }
                             })

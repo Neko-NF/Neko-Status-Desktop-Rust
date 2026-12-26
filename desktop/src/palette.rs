@@ -56,6 +56,12 @@ pub struct Ink {
     pub disabled: u32,
 }
 
+impl Ink {
+    pub fn light_background(self) -> bool {
+        luminance(self.base) > luminance(self.text)
+    }
+}
+
 fn linear(rgb: u32) -> [f64; 3] {
     [16, 8, 0].map(|shift| {
         let v = f64::from((rgb >> shift) & 255u32) / 255.;

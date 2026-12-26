@@ -330,6 +330,7 @@ struct Desktop {
     device_info: system_view::Panel,
     updates: update_view::Panel,
     scheme: Scheme,
+    system_contrast: bool,
     prefs: Preferences,
     fonts: settings::font::Fonts,
     ink: Ink,
@@ -465,8 +466,13 @@ impl Desktop {
         {
             prefs.accent = Accent::Preset(n);
         }
-        let scheme = prefs.resolve(window.appearance());
-        let ink = scheme.ink(prefs.accent);
+        let forced = system_accent::contrast(None);
+        let scheme = if forced.is_some() {
+            Scheme::Contrast
+        } else {
+            prefs.resolve(window.appearance())
+        };
+        let ink = forced.unwrap_or_else(|| scheme.ink(prefs.accent));
         let field = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("#RRGGBB")
@@ -570,10 +576,8 @@ impl Desktop {
                 s.shortcut_down = false;
                 s.shortcut_release = None;
                 s.on_blur(w, cx);
-            } else if s.prefs.accent == Accent::System || matches!(s.prefs.mode, Mode::Scheduled) {
-                s.refresh_theme(w, cx, false);
             } else {
-                cx.set_reduce_motion(s.prefs.still || system_accent::reduce_motion());
+                s.sync_accessibility(w, cx);
             }
         })
         .detach();
@@ -607,6 +611,7 @@ impl Desktop {
             invalid: false,
             save_failed: profile.missed_page(),
             scheme,
+            system_contrast: forced.is_some(),
             pending_page: None,
             page,
             history,
@@ -708,7 +713,7 @@ impl Desktop {
         cx.set_reduce_motion(self.prefs.still || system_accent::reduce_motion());
         let p = self.ink;
         KitTheme::change(
-            if self.scheme == Scheme::Day {
+            if self.ink.light_background() {
                 ThemeMode::Light
             } else {
                 ThemeMode::Dark
@@ -767,6 +772,10 @@ impl Desktop {
     }
 
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        let id = match id {
+            ToggleTheme if self.system_contrast => Settings,
+            other => other,
+        };
         self.host.borrow_mut().skip_launch();
         if matches!(id, QuickStart | SkipSetup | SetupServer | SetupImport) && !self.can_welcome() {
             return;
@@ -1526,7 +1535,9 @@ impl Desktop {
                     .child(name),
             );
         }
-        let toggle = if self.prefs.contrast {
+        let toggle = if self.system_contrast {
+            ("主题设置", Icon::Sun)
+        } else if self.prefs.contrast {
             ("退出高对比度", Icon::Sun)
         } else if self.scheme == Scheme::Day {
             ("切换深色", Icon::Moon)
