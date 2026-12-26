@@ -31,8 +31,8 @@ impl Publication {
         valid().then_some(()).ok_or(Error::Interrupted)
     }
 
-    pub(crate) fn finish(&mut self, observed: &Ticket) -> bool {
-        if !self.pending || *observed != self.ticket {
+    pub(crate) fn finish(&mut self, observed: &Ticket, accept: impl FnOnce() -> bool) -> bool {
+        if !self.pending || *observed != self.ticket || !accept() {
             return false;
         }
         self.pending = false;
@@ -132,7 +132,7 @@ mod tests {
         let (mut slot, mut publication) = pending();
         let (_, replacement) = pending();
         write(&mut slot, &replacement.ticket).unwrap();
-        assert!(!publication.finish(&replacement.ticket));
+        assert!(!publication.finish(&replacement.ticket, || unreachable!()));
         assert_eq!(publication.retract(), Err(Error::Changed));
         assert!(
             replacement
@@ -142,11 +142,20 @@ mod tests {
     }
 
     #[test]
+    fn approval_is_withdrawn_if_the_worker_no_longer_accepts_confirmation() {
+        let (slot, mut publication) = pending();
+        let ticket = publication.ticket.clone();
+        assert!(!publication.finish(&ticket, || false));
+        drop(publication);
+        assert!(slot.read().unwrap().is_none());
+    }
+
+    #[test]
     fn only_the_matching_confirmation_can_disarm_rollback() {
         let (slot, mut publication) = pending();
         let ticket = publication.ticket.clone();
-        assert!(publication.finish(&ticket));
-        assert!(!publication.finish(&ticket));
+        assert!(publication.finish(&ticket, || true));
+        assert!(!publication.finish(&ticket, || true));
         drop(publication);
         assert!(ticket.approved_by(&slot.read().unwrap().unwrap()));
     }

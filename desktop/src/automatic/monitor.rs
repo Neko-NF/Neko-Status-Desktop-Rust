@@ -187,11 +187,15 @@ impl Desktop {
                 };
                 match result {
                     Ok(ticket) => {
+                        self.host.borrow_mut().startup_close_unconfirmed = false;
                         self.automatic.stored = Stored::On(ticket, save.plan);
                         self.automatic
                             .end("已记住。下次启动上报前有 15 秒可以取消。", false);
                     }
                     Err(reason) => {
+                        if save.retract_failed {
+                            self.host.borrow_mut().startup_close_unconfirmed = true;
+                        }
                         self.automatic.stored = Stored::Unknown(reason);
                         self.automatic.end(reason, true);
                     }

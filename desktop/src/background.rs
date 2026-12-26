@@ -32,7 +32,7 @@ impl Desktop {
         let pending = matches!(
             self.host.borrow().state(),
             device::State::Removing | device::State::RemovalFailed
-        );
+        ) || self.host.borrow().startup_close_unconfirmed;
         match self.prefs.close {
             CloseAction::Tray if self.tray => true,
             action if action == CloseAction::Ask || pending => {
@@ -125,6 +125,8 @@ impl Desktop {
                     device::State::Removing | device::State::RemovalFailed
                 ) {
                     "尚未确认移除配对。现在退出可能保留本机密钥和启动上报授权。"
+                } else if self.host.borrow().startup_close_unconfirmed {
+                    "尚未确认关闭启动上报。现在退出，下次启动时可能仍会显示上报倒计时。"
                 } else if active && self.fixed.is_some() {
                     "最小化后继续模拟，不会向服务器发送数据。"
                 } else if active {

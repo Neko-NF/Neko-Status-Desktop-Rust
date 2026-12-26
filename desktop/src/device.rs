@@ -61,6 +61,7 @@ pub struct Device {
     pub cold_start: Option<Result<automatic::ColdStart, &'static str>>,
     opening: Option<restore::Opening>,
     closing_startup: Option<automatic::Closing>,
+    pub(crate) startup_close_unconfirmed: bool,
     pub account: crate::account::Account,
     vault: Option<Arc<Mutex<Vault>>>,
     sharing: crate::sharing::Sharing,
@@ -167,6 +168,7 @@ impl Device {
         Self {
             opening: None,
             closing_startup: None,
+            startup_close_unconfirmed: false,
             cold_start: None,
             vault: vault.map(|v| Arc::new(Mutex::new(v))),
             identity,
@@ -576,6 +578,7 @@ impl Device {
         self.rehearsal = None;
         self.cold_start = None;
         self.closing_startup = None;
+        self.startup_close_unconfirmed = false;
         self.identity = None;
     }
 

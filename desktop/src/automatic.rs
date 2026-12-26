@@ -171,6 +171,9 @@ impl Desktop {
                             return true;
                         };
                         s.automatic.stored = Stored::resolve(result);
+                        if matches!(s.automatic.stored, Stored::Off) {
+                            s.host.borrow_mut().startup_close_unconfirmed = false;
+                        }
                         if s.automatic.configured() {
                             s.pending_page = None;
                         } else if s.page == Page::Settings && !s.transfer.busy() && !s.ask_close {
@@ -277,6 +280,7 @@ impl Desktop {
             Phase::Idle => (),
             Phase::Saving(save) => {
                 if let Err(reason) = save.cancel() {
+                    self.host.borrow_mut().startup_close_unconfirmed = true;
                     self.automatic.stored = Stored::Unknown(reason);
                     self.automatic.end(reason, true);
                 } else {
