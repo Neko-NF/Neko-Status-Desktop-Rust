@@ -134,7 +134,6 @@ impl Desktop {
         }
         if self.automatic.reading_status() {
             self.automatic.task = Some(cx.spawn(async move |weak, cx| {
-                let mut closed = false;
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(75))
@@ -145,10 +144,7 @@ impl Desktop {
                                 return true;
                             };
                             s.automatic.stored = match result {
-                                Ok(()) => {
-                                    closed = true;
-                                    s.startup_status()
-                                }
+                                Ok(()) => s.startup_status(),
                                 Err(reason) => Stored::Unknown(reason),
                             };
                             cx.notify();
@@ -170,6 +166,7 @@ impl Desktop {
                         let Some(result) = read.poll(&s.host.borrow(), &s.profile) else {
                             return true;
                         };
+                        let check_close = s.host.borrow().startup_close_unconfirmed;
                         s.automatic.stored = Stored::resolve(result);
                         if matches!(s.automatic.stored, Stored::Off) {
                             s.host.borrow_mut().startup_close_unconfirmed = false;
@@ -179,10 +176,10 @@ impl Desktop {
                         } else if s.page == Page::Settings && !s.transfer.busy() && !s.ask_close {
                             s.flush_page();
                         }
-                        if closed {
+                        if check_close {
                             s.automatic.note = match s.automatic.stored {
                                 Stored::Off => Some(("启动上报已关闭。", false)),
-                                Stored::On(..) => Some(("启动上报设置已更改。请重新核对。", true)),
+                                Stored::On(..) => Some(("启动上报仍开启。请重新核对。", true)),
                                 _ => None,
                             };
                         } else if warn_scope && !s.automatic.configured() {
