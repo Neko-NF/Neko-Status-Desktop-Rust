@@ -129,7 +129,8 @@ fn launch(_: &'static str, _: guard::Foreground) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{PROJECT, address};
+    use crate::Intent::*;
 
     #[test]
     fn links_only_open_the_official_project_and_release_list() {
