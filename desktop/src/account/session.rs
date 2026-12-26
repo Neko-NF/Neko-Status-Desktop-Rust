@@ -32,6 +32,9 @@ impl Outcome {
                 self.message = Some(Problem("已取消刷新，保留上次的个人信息。"))
             }
             Delivery::NewSession if !valid => return Self::interrupted(job),
+            Delivery::LocalRead if !valid && self.message.is_none() => {
+                return Self::interrupted(job);
+            }
             Delivery::LocalRead if !valid => self.state = State::Unopened,
             _ => {}
         }
@@ -41,13 +44,24 @@ impl Outcome {
     fn reread(permit: &Permit, message: Message) -> Self {
         Self {
             state: if permit.valid() {
-                State::read()
+                permit.storage(State::read)
             } else {
                 State::Unopened
             },
             message: Some(message),
             delivery: Delivery::LocalRead,
         }
+    }
+
+    pub(super) fn stopped(job: Job, timed_out: bool) -> Self {
+        let message = match job {
+            Job::Read if timed_out => "读取本机登录记录超时，请重新检查。",
+            Job::Read => "已停止检查本机登录记录。",
+            Job::Remove => "未确认本机登录记录是否已移除，请重新检查。",
+            Job::Remote(Operation::Login) => "未确认登录结果，请先检查本机登录记录。",
+            _ => return Self::interrupted(job),
+        };
+        State::Unopened.finish(Problem(message))
     }
 
     pub(super) fn interrupted(job: Job) -> Self {
@@ -133,7 +147,7 @@ impl State {
         }
         match (self, action) {
             (State::Unopened | State::Locked | State::Empty(_), Action::Read) => Outcome {
-                state: Self::read(),
+                state: permit.storage(Self::read),
                 message: None,
                 delivery: Delivery::LocalRead,
             },
@@ -209,7 +223,9 @@ fn install(
     }
     let renewal_until = renewal.expires();
     let material = if let Some(mut vault) = vault {
-        if let Err(error) = vault.save(&renewal, || permit.valid()) {
+        if let Err(error) =
+            permit.storage(|| vault.save_while(&renewal, || permit.valid(), || permit.current()))
+        {
             // Never keep another usable copy if a write might have succeeded.
             if operation == Operation::Password {
                 return State::Unopened
@@ -247,10 +263,10 @@ fn install(
 }
 
 impl Material {
-    fn current(&self) -> bool {
+    fn current(&self, permit: &Permit) -> bool {
         match self {
             Self::Temporary(_) => true,
-            Self::Saved(vault) => vault.unchanged(),
+            Self::Saved(vault) => permit.storage(|| vault.unchanged()),
         }
     }
 
@@ -258,7 +274,8 @@ impl Material {
         match self {
             Self::Temporary(value) => Ok((value, None)),
             Self::Saved(mut vault) => {
-                let value = vault.take(|| permit.valid())?;
+                let value =
+                    permit.storage(|| vault.take_while(|| permit.valid(), || permit.current()))?;
                 Ok((value, Some(vault)))
             }
         }
@@ -280,8 +297,9 @@ impl Member {
                 let Some(access) = active else {
                     return State::Known(self).finish(Problem("请重新验证登录。"));
                 };
-                let result = access.me(stop, || valid() && self.material.current() && valid());
-                if valid() && !self.material.current() {
+                let result =
+                    access.me(stop, || valid() && self.material.current(permit) && valid());
+                if valid() && !self.material.current(permit) {
                     return State::Unopened.finish(Problem(RECHECK));
                 }
                 match result {
@@ -290,7 +308,9 @@ impl Member {
                         message: Some(Done("已从服务器刷新个人信息。")),
                         delivery: Delivery::Profile(profile),
                     },
-                    Ok(_) => State::Known(self).finish(Problem("已取消刷新，保留上次的个人信息。")),
+                    Ok(_) | Err(Fault::Unconfirmed(Error::Cancelled)) => {
+                        State::Known(self).finish(Problem("已取消刷新，保留上次的个人信息。"))
+                    }
                     Err(Fault::Unconfirmed(_)) => {
                         State::Known(self).finish(Problem("刷新失败，显示的是上次获取的个人信息。"))
                     }
@@ -306,9 +326,9 @@ impl Member {
                 }
                 let avatar = change.avatar_result();
                 let result = access.save_profile(&change, stop, || {
-                    valid() && self.material.current() && valid() && access.expires() > now()
+                    valid() && self.material.current(permit) && valid() && access.expires() > now()
                 });
-                if valid() && !self.material.current() {
+                if valid() && !self.material.current(permit) {
                     return State::Unopened
                         .finish(Problem("本机登录记录有变化。请重新检查账号和个人信息。"));
                 }
@@ -367,10 +387,10 @@ impl Member {
                     return State::Known(self).finish(Problem("请重新验证登录。"));
                 };
                 let result = access.change_password(&current, &next, stop, || {
-                    valid() && self.material.current() && valid()
+                    valid() && self.material.current(permit) && valid()
                 });
                 drop((current, next));
-                if valid() && !self.material.current() {
+                if valid() && !self.material.current(permit) {
                     let why = match result {
                         Ok(_) => "密码已修改。本机登录记录有变化，请重新检查。",
                         Err(Fault::Unconfirmed(_)) => PASSWORD_UNKNOWN,

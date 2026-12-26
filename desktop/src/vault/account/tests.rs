@@ -4,6 +4,16 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+impl AccountVault {
+    fn take(&mut self, valid: impl Fn() -> bool) -> Result<Renewal, AccountError> {
+        self.take_while(valid, || true)
+    }
+
+    fn save(&mut self, r: &Renewal, valid: impl Fn() -> bool) -> Result<(), AccountError> {
+        self.save_while(r, valid, || true)
+    }
+}
+
 const SITE: &str = "https://fixture.example";
 const FIRST: &str = "first-synthetic-renewal";
 
@@ -263,4 +273,23 @@ fn recheck_identity_after_desktop_validation_before_mutating_the_slot() {
     ));
     assert!(!reader.unchanged());
     assert!(memory.read().unwrap().unwrap() == other);
+}
+
+#[test]
+fn stop_during_last_identity_read_prevents_a_write_or_delete() {
+    let r = item(Uuid::new_v4(), FIRST);
+    let memory = Memory::default();
+    let mut vault = AccountVault::load(memory.clone()).0;
+    assert_eq!(
+        vault.save_while(&r, || true, || false),
+        Err(AccountError::Interrupted)
+    );
+    assert!(memory.read().unwrap().is_none());
+    vault.save(&r, || true).unwrap();
+    assert!(matches!(
+        vault.take_while(|| true, || false),
+        Err(AccountError::Interrupted)
+    ));
+    assert!(vault.unchanged());
+    assert!(vault.take(|| true).is_ok());
 }

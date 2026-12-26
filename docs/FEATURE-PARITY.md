@@ -11,7 +11,7 @@
 |---|---|---|---|---|---|
 |01|P0 看本机 CPU、内存、供电、趋势|M system-utils.js:746、main.js:1287，V platform.ts、shared/model.ts，v2 5 秒 60 点，缺测留空|IMPLEMENTED|src/monitor.rs、src/win/sensors.rs、R resident、chart，Windows 真硬件未验 · A|离线、睡眠、首样本、未知/无电池不能假装 0 或 100%|
 |02|P0 选择服务器和测试连接|P auth:858、config，M api-service.js:258 任何 HTTP 包括错误都称在线，回退 POST report|IMPLEMENTED|R connection/probe、connection/servers、vault/servers、account_view。登录前测所填地址、配对后独立复测。按目标共享冷却，常用地址读取可停止等待 · F、H、O、R|Windows 实机验证两会话存取和改址后清空草稿。地址、就绪、认证和配对独立，探测不写报告，复测不打断上报|
-|03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R account、account_view、protocol/account、vault/account。登录前测试、注册、独立登录、记住登录、资料、续期和两种退出。换钥另行授权 · B、H、K、R|同一 Windows 候选实测断网、锁屏、重启恢复、换服、同用户并发与撤销。原凭据不导入|
+|03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R account、account_view、protocol/account、vault/account。登录前测试、注册、独立登录、记住登录、资料、续期和两种退出。读取超时可重试，保存与移除时可停止等待。换钥另行授权 · B、H、K、R、V8|同一 Windows 候选实测断网、锁屏、重启恢复、换服、同用户并发与撤销。原凭据不导入|
 |04|P1 编辑头像资料与修改密码|P auth:562–849 和 M ipc/auth.ipc.js:308，含头像裁剪、验证旧口令|IMPLEMENTED|R account_view、avatar、protocol/account/edit。编辑用户名与邮箱、头像裁剪与移除，改密验证旧密码并轮换会话。待 Windows 实机 · K、N|核对选图、拖放和主动粘贴、失焦和锁屏、跨账号、跨端并发、输入法、读屏与回执中断，确认清除后刷新和重新登录结果|
 |05|P0 设备密钥、换钥、绑定冲突|P auth:300、config，M api-service.js:495，V protocol:112，M 与 V 通过指纹检查，v1 不同入口的指纹不一致|PARTIAL|R protocol、device/preflight、device/removal、vault、conflict。后台核对与保存均可取消。确认后才记住设备，移除先停发，托盘显示未确认状态。旧 Rust v1 可读，回退前需移除新记录。空绑定见 05b · B、V1、V2、V6|不自动接管。校验相符/明确未绑定，记住设备需另选，换机风险先告知，换服不复用|
 |05b|P0 手输空绑定密钥的首次远端绑定|S device/validate 与 v2/status/report:129–163，携带非空指纹可能触发重绑|MISSING|手输只完成本机配对。账号换钥走 auth/device-key|与另一设备竞争时不能覆盖历史或新绑定，成功后独立回读|
@@ -91,4 +91,5 @@
 - V5　[逐项停发](../desktop/src/sharing/withdrawal.rs)和[托盘](../src/win/tray.rs)。隔离 Linux GPUI 连续停发，延迟授权写入、回读和向窗口交接，覆盖暂停、锁屏事件、收起重开与退出。用临时凭据槽和回环记录请求，未确认期间没有后续状态提交。单测区分仍包含已撤项的原记录与另一会话的替换版本。隔离 Wine 读回 User32 菜单项与退出提示。撤回中再移除配对，移除完成前保持托盘警告，凭据忙时允许重试。Windows 原生凭据阻塞、休眠、托盘常驻与断电待验。
 - V6　[保存配对](../desktop/src/device/saving.rs)、[候选与确认](../desktop/src/vault/pairing.rs)。隔离 Linux GPUI、合成凭据与回环，覆盖设备密钥、登录并配对、退出前挂起写入、关窗与重开、取消和移除，观察确认与清理顺序。隔离 Wine 用专用槽位及临时 HKCU 跑新旧二进制，核对旧记录重开、确认前中断两版拒用、新记录恢复与移除。凭据读写在后台，前台仍需短暂访问注册表，Windows 实机的跨会话、休眠、断电与回退待验。
 - V7　[设置保存](../desktop/src/automatic/edit.rs)、[后台核对](../desktop/src/device/preflight/edit.rs)和[授权版本](../desktop/src/vault/startup.rs)。隔离 Linux GPUI 用临时配置和凭据验证上报及截图间隔重开、导入、还原、名单与确认分享前取消。另在删除前的前台检查内制造阻塞，取消后释放，观察到零次删除。检查原文件变更拒绝。变更通知偏好时，确认后先静音。磁盘写入与回读仍可能占用窗口线程，Windows 凭据、NTFS 竞争、真实通知与托盘重开待验。
+- V8　[账号操作](../desktop/src/account.rs)、[记住与移除](../desktop/src/vault/account.rs)。集成前用临时凭据与回环服务模拟读取、写入、删除和续期阻塞，覆盖取消、超时与重试。此前授权服务隔离副本完成注册、重名和账号会话路径，见 PR 交接。最终 Windows 登录重开、凭据服务、断网和锁屏未验收。
 - W1　[首次使用](../desktop/src/welcome.rs)。隔离 GPUI 结合冷启动复测跳过、F1、重开、连接、取消预览与确认、匿名测试、已配对、倒计时优先、后台启动、无会话及配置异常。缩放时遇到其他会话变更不覆盖已有设置，焦点回到概览，可用 Ctrl+, 打开设置。只用合成数据，不替代 Windows 键盘、读屏和真实安装验收。
