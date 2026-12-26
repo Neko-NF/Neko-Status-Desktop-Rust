@@ -389,7 +389,11 @@ impl Desktop {
                     editor.error = Some((0, "当前密码不正确，请重新输入。"));
                 }
             } else {
-                self.keys[AccountPage as usize].focus(w, cx);
+                let focus = match host.account.status() {
+                    Status::Unopened | Status::Locked => CheckAccount,
+                    _ => AccountPage,
+                };
+                self.keys[focus as usize].focus(w, cx);
             }
         }
         cx.notify();
@@ -442,9 +446,17 @@ impl Desktop {
         if self.host.borrow().account.busy() {
             if id == CancelAccount {
                 self.user.retry_name = None;
-                self.host.borrow().account.cancel();
-                self.user.warning = Some("正在停止。已提交的请求可能已生效。");
-                cx.notify();
+                let stopped = {
+                    let mut host = self.host.borrow_mut();
+                    host.account.cancel();
+                    host.account.poll()
+                };
+                if stopped {
+                    self.after_account(w, cx);
+                } else {
+                    self.user.warning = Some("正在停止。已提交的请求可能已生效。");
+                    cx.notify();
+                }
             }
             return;
         }

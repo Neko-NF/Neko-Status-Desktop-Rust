@@ -1,5 +1,5 @@
 //! One-use account renewals are separate from device credentials. Opening
-//! the slot never logs in. Only take() may release the secret to the caller.
+//! the slot never logs in. Only a confirmed deletion may release the secret.
 use super::{Blob, Slot, Stamp};
 use crate::protocol::account::Renewal;
 use sha2::{Digest, Sha256};
@@ -143,7 +143,11 @@ impl AccountVault {
 
     /// Destructive read for a confirmed refresh, sign-out or local removal.
     /// A cancellation after deletion must never put a possibly used value back.
-    pub fn take(&mut self, valid: impl Fn() -> bool) -> Result<Renewal, AccountError> {
+    pub fn take_while(
+        &mut self,
+        valid: impl Fn() -> bool,
+        current: impl Fn() -> bool,
+    ) -> Result<Renewal, AccountError> {
         let State::Ready(expected) = self.state else {
             return Err(AccountError::Locked);
         };
@@ -167,6 +171,11 @@ impl AccountVault {
         if !self.unchanged() {
             self.state = State::Locked;
             return Err(AccountError::Locked);
+        }
+        // The final identity check can itself outlive cancellation. Check
+        // the stop flag and clocks without another blocking desktop query.
+        if !current() {
+            return Err(AccountError::Interrupted);
         }
         self.state = State::Locked;
         self.erase()?;
@@ -198,8 +207,13 @@ impl AccountVault {
     }
 
     /// Save only after explicit consent. Drop the caller's copy immediately
-    /// on success. A new login after take() must open a fresh empty vault.
-    pub fn save(&mut self, r: &Renewal, valid: impl Fn() -> bool) -> Result<(), AccountError> {
+    /// on success. A new login after a rotation must open a fresh empty vault.
+    pub fn save_while(
+        &mut self,
+        r: &Renewal,
+        valid: impl Fn() -> bool,
+        current: impl Fn() -> bool,
+    ) -> Result<(), AccountError> {
         match self.state {
             State::Empty => {}
             State::Taken { account, consumed }
@@ -223,6 +237,9 @@ impl AccountVault {
         if self.current()?.is_some() {
             self.state = State::Locked;
             return Err(AccountError::Locked);
+        }
+        if !current() {
+            return Err(AccountError::Interrupted);
         }
         self.state = State::Locked;
         self.slot

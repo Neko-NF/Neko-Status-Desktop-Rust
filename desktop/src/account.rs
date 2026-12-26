@@ -8,8 +8,8 @@ use crate::{
 };
 use std::{
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
     time::{Duration, Instant, SystemTime},
@@ -128,16 +128,48 @@ struct Permit {
     window: Foreground,
     clock: Instant,
     wall: SystemTime,
+    deadline_ms: Arc<AtomicU64>,
 }
 
+const LIMIT_MS: u64 = 45_000;
+const STORAGE_MS: u64 = 8_000;
+
 impl Permit {
+    fn new(stop: Arc<AtomicBool>, epoch: u64, window: Foreground) -> Self {
+        Self {
+            stop,
+            epoch,
+            window,
+            clock: Instant::now(),
+            wall: SystemTime::now(),
+            deadline_ms: Arc::new(AtomicU64::new(LIMIT_MS)),
+        }
+    }
+
+    fn timely(&self) -> bool {
+        let limit = Duration::from_millis(self.deadline_ms.load(Ordering::Acquire));
+        self.clock.elapsed() < limit && self.wall.elapsed().is_ok_and(|age| age < limit)
+    }
+
+    fn current(&self) -> bool {
+        !self.stop.load(Ordering::Acquire) && self.epoch == guard::generation() && self.timely()
+    }
+
     fn valid(&self) -> bool {
-        const LIMIT: Duration = Duration::from_secs(45);
-        !self.stop.load(Ordering::Acquire)
-            && self.clock.elapsed() < LIMIT
-            && self.wall.elapsed().is_ok_and(|age| age < LIMIT)
-            && self.epoch == guard::generation()
-            && self.window.valid()
+        self.current() && self.window.valid() && self.current()
+    }
+
+    // Only the worker adjusts this deadline. Bound individual WinCred waits
+    // without giving a multi-request operation extra time.
+    fn storage<T>(&self, work: impl FnOnce() -> T) -> T {
+        let start = self.clock.elapsed().as_millis().min(u128::from(LIMIT_MS)) as u64;
+        self.deadline_ms
+            .fetch_min(start + STORAGE_MS, Ordering::Release);
+        let result = work();
+        if self.timely() {
+            self.deadline_ms.store(LIMIT_MS, Ordering::Release);
+        }
+        result
     }
 }
 
@@ -145,6 +177,24 @@ struct Pending {
     job: Job,
     permit: Permit,
     rx: Receiver<Outcome>,
+    stopping: Option<Instant>,
+}
+
+impl Pending {
+    fn waiting(&mut self) -> bool {
+        if !self.permit.timely() {
+            return false;
+        }
+        if self.permit.current() {
+            return true;
+        }
+        // A cancelled profile request can return the previous session by
+        // move. Give that reply a short chance to preserve a temporary login.
+        matches!(
+            self.job,
+            Job::Remote(Operation::Me | Operation::Edit | Operation::Password)
+        ) && self.stopping.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(500)
+    }
 }
 
 impl Drop for Pending {
@@ -173,6 +223,7 @@ pub struct Account {
     revision: u64,
     state: State,
     pending: Option<Pending>,
+    retired: Vec<(Job, Weak<AtomicBool>)>,
     pub message: Option<Message>,
 }
 
@@ -212,9 +263,19 @@ impl Account {
         }
     }
 
+    fn can_retry(&mut self) -> bool {
+        // Never race a possibly incomplete write or reuse a one-use renewal.
+        // An abandoned read is inert. Allow one retry even if it never returns.
+        self.retired.retain(|(_, worker)| worker.strong_count() > 0);
+        self.retired.len() < 2 && self.retired.iter().all(|(job, _)| *job == Job::Read)
+    }
+
     pub fn start(&mut self, action: Action, window: Foreground) -> Result<(), &'static str> {
         if self.busy() {
             return Err("上一次操作尚未结束。");
+        }
+        if !self.can_retry() {
+            return Err("系统仍在处理登录记录，请稍后重试。若一直无响应，请重开 Neko。");
         }
         let job = action.job();
         let epoch = guard::generation();
@@ -222,13 +283,7 @@ impl Account {
         if !window.valid() || !guard::watch_account(&stop, epoch) {
             return Err("请在桌面解锁后重试。");
         }
-        let permit = Permit {
-            stop: stop.clone(),
-            epoch,
-            window,
-            clock: Instant::now(),
-            wall: SystemTime::now(),
-        };
+        let permit = Permit::new(stop, epoch, window);
         // Hand over the identity only after the thread exists.
         let (give, take) = mpsc::channel::<State>();
         let (tx, rx) = mpsc::channel();
@@ -246,7 +301,12 @@ impl Account {
             return Err("未能开始操作，请重试。");
         }
         self.revision = self.revision.wrapping_add(1);
-        self.pending = Some(Pending { job, permit, rx });
+        self.pending = Some(Pending {
+            job,
+            permit,
+            rx,
+            stopping: None,
+        });
         self.message = None;
         Ok(())
     }
@@ -259,16 +319,113 @@ impl Account {
     }
 
     pub fn poll(&mut self) -> bool {
-        let Some(p) = &self.pending else { return false };
-        let result = match p.rx.try_recv() {
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Outcome::interrupted(p.job),
-            Ok(result) => result,
+        let Some(p) = &mut self.pending else {
+            return false;
         };
-        let result = result.publish(p.job, p.permit.valid());
+        let result = match p.rx.try_recv() {
+            Err(TryRecvError::Empty) if p.waiting() => return false,
+            Err(TryRecvError::Empty) => {
+                self.retired.push((p.job, Arc::downgrade(&p.permit.stop)));
+                Outcome::stopped(p.job, !p.permit.timely())
+            }
+            Err(TryRecvError::Disconnected) => Outcome::interrupted(p.job),
+            Ok(_) if !p.permit.timely() => Outcome::stopped(p.job, true),
+            Ok(result) => result.publish(p.job, p.permit.valid()),
+        };
         self.pending = None;
         self.state = result.state;
         self.message = result.message;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(job: Job) -> (Account, Permit, mpsc::Sender<Outcome>) {
+        let worker = Permit::new(
+            Arc::new(AtomicBool::new(false)),
+            guard::generation(),
+            Foreground::fixture(),
+        );
+        let (tx, rx) = mpsc::channel();
+        let user = Account {
+            pending: Some(Pending {
+                job,
+                permit: worker.clone(),
+                rx,
+                stopping: None,
+            }),
+            ..Default::default()
+        };
+        (user, worker, tx)
+    }
+
+    #[test]
+    fn cancelled_or_timed_out_reads_detach_without_a_result() {
+        for timeout in [false, true] {
+            let (mut user, worker, send) = pending(Job::Read);
+            if timeout {
+                worker.deadline_ms.store(0, Ordering::Release);
+                assert!(user.poll());
+            } else {
+                user.cancel();
+                assert!(!user.drain_cancelled());
+            }
+            assert!(matches!(user.status(), Status::Unopened));
+            assert!(worker.stop.load(Ordering::Acquire));
+            assert!(send.send(Outcome::interrupted(Job::Read)).is_err());
+            let Some(Message::Problem(message)) = user.message else {
+                panic!("no recovery message")
+            };
+            assert_eq!(message.contains("超时"), timeout);
+        }
+    }
+
+    #[test]
+    fn one_retry_can_bypass_a_stalled_read_but_cannot_spawn_unbounded_workers() {
+        let (mut user, first, _a) = pending(Job::Read);
+        user.cancel();
+        assert!(user.poll() && user.can_retry());
+        let (next, _other, _b) = pending(Job::Read);
+        user.pending = next.pending;
+        user.cancel();
+        assert!(user.poll() && !user.can_retry());
+        drop(first);
+        assert!(user.can_retry());
+    }
+
+    #[test]
+    fn late_writer_forbids_another_attempt_until_it_finishes() {
+        let (mut user, worker, tx) = pending(Job::Remote(Operation::Refresh));
+        user.cancel();
+        assert!(user.poll());
+        assert!(!user.busy());
+        assert!(!user.can_retry());
+        assert!(!worker.current());
+        drop((tx, worker));
+        assert!(user.can_retry());
+    }
+
+    #[test]
+    fn slow_storage_cannot_extend_the_operation_or_reopen_a_session() {
+        let (mut user, worker, send) = pending(Job::Remote(Operation::Login));
+        worker.storage(|| {
+            assert!(worker.deadline_ms.load(Ordering::Acquire) < LIMIT_MS);
+            worker.deadline_ms.store(0, Ordering::Release);
+        });
+        assert!(!worker.timely());
+        assert!(
+            send.send(Outcome {
+                state: State::Locked,
+                message: Some(Message::Done("ok")),
+                delivery: Delivery::Existing,
+            })
+            .is_ok()
+        );
+        assert!(user.poll());
+        assert!(matches!(user.status(), Status::Unopened));
+        assert!(matches!(user.message, Some(Message::Problem(_))));
     }
 }
