@@ -3,7 +3,7 @@ use device::preflight::Preflight;
 
 impl Form {
     pub(crate) fn checking_device(&self) -> bool {
-        matches!(self.stage, Step::Preflight(..))
+        matches!(self.stage, Step::Preflight(..) | Step::Saving(_))
     }
 
     fn needs_check(&self, id: Intent) -> bool {
@@ -89,14 +89,46 @@ impl Desktop {
             && guard::Foreground::read(w).valid()
     }
 
+    pub(super) fn watch_save(
+        &mut self,
+        settlement: device::saving::Settlement,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.host.clone();
+        cx.spawn(async move |weak, cx| {
+            while !settlement.done(&mut host.borrow_mut()) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+            let _ = weak.update(cx, |desktop, cx| desktop.read_automatic(cx));
+            cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+
     pub(super) fn poll_device(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Step::Preflight(check, ..) = &self.connect.stage else {
-            return;
-        };
         if !self.device_window(w) {
             self.cancel_device_check(w, cx);
             return;
         }
+        if let Step::Saving(save) = &mut self.connect.stage {
+            let active = || w.is_visible() && w.is_window_active() && guard::monitor_ready();
+            let Some(result) = save.poll(&mut self.host.borrow_mut(), active) else {
+                return;
+            };
+            self.connect.stage = Step::Closed;
+            match result {
+                Ok(()) => self.connect.animated = Some(Instant::now()),
+                Err(why) => self.connect.storage_error(why),
+            }
+            self.keys[Privacy as usize].focus(w, cx);
+            cx.notify();
+            return;
+        }
+        let Step::Preflight(check, ..) = &self.connect.stage else {
+            return;
+        };
         let Some(result) = check.poll(&mut self.host.borrow_mut()) else {
             return;
         };

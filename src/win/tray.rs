@@ -15,12 +15,15 @@ pub(crate) struct Report {
     pub updating: bool,
     pub uncertain: bool,
     pub removal: bool,
+    pub pairing: bool,
 }
 
 impl Report {
     fn exit_label(self) -> &'static str {
         if self.removal {
             "退出，可能保留本机配对和启动授权"
+        } else if self.pairing {
+            "退出，可能保留本机密钥"
         } else if self.updating || self.uncertain {
             "退出，可能保留启动授权"
         } else {
@@ -117,6 +120,10 @@ impl Tray {
             None if report.removal => (
                 wide("未上报 · 移除配对尚未确认"),
                 wide("Neko · 未上报，移除配对尚未确认"),
+            ),
+            None if report.pairing => (
+                wide("未上报 · 本机配对尚未确认"),
+                wide("Neko · 未上报，本机配对尚未确认"),
             ),
             None if report.updating => (
                 wide("已暂停 · 正在更新启动授权"),
@@ -336,19 +343,28 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
                 assert_eq!(GetMenuItemID(tray.menu, 2), PAUSE as u32);
             }
         }
-        for (scope, updating, uncertain, removal, label) in [
-            (Some("状态与截图"), true, false, false, "正在更新上报范围"),
-            (None, true, false, false, "已暂停"),
-            (None, false, true, false, "请核对启动授权"),
-            (None, false, true, true, "移除配对尚未确认"),
-            (None, false, false, true, "移除配对尚未确认"),
-            (None, false, false, false, "仅本机"),
+        for (scope, updating, uncertain, removal, pairing, label) in [
+            (
+                Some("状态与截图"),
+                true,
+                false,
+                false,
+                false,
+                "正在更新上报范围",
+            ),
+            (None, true, false, false, false, "已暂停"),
+            (None, false, true, false, false, "请核对启动授权"),
+            (None, false, true, true, false, "移除配对尚未确认"),
+            (None, false, false, true, false, "移除配对尚未确认"),
+            (None, false, false, false, true, "本机配对尚未确认"),
+            (None, false, false, false, false, "仅本机"),
         ] {
             let report = Report {
                 scope,
                 updating,
                 uncertain,
                 removal,
+                pairing,
             };
             assert!(tray.set_report(report));
             let mut text = [0u16; 128];
@@ -366,6 +382,8 @@ fn popup_and_tooltip_track_scope_without_duplicate_pause_actions() {
                 String::from_utf16_lossy(&text[..len as usize]),
                 if removal {
                     "退出，可能保留本机配对和启动授权"
+                } else if pairing {
+                    "退出，可能保留本机密钥"
                 } else if updating || uncertain {
                     "退出，可能保留启动授权"
                 } else {

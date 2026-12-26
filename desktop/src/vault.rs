@@ -14,6 +14,7 @@ pub(crate) fn settings_writer() -> Result<std::os::windows::io::OwnedHandle, ()>
     gate::acquire("Settings")
 }
 
+pub(crate) mod pairing;
 pub(crate) mod servers;
 pub(crate) mod startup;
 #[cfg(windows)]
@@ -27,16 +28,22 @@ type Stamp = [u8; 32];
 // The checksum catches accidental edits, not malicious writes by the same user.
 const HEADER: &[u8] = b"NekoStatusDesktopRust\x01";
 
+#[cfg(test)]
 fn encode(site: &str, key: &str) -> Result<Blob, ()> {
+    encode_record(HEADER, &[], site, key)
+}
+
+fn encode_record(header: &[u8], nonce: &[u8], site: &str, key: &str) -> Result<Blob, ()> {
     if origin(site).as_deref() != Some(site) || !valid_key(key) {
         return Err(());
     }
-    let size = HEADER.len() + site.len() + 1 + key.len() + 32;
+    let size = header.len() + nonce.len() + site.len() + 1 + key.len() + 32;
     if size > 2560 {
         return Err(());
     }
     let mut data = Blob::new(Vec::with_capacity(size));
-    data.extend_from_slice(HEADER);
+    data.extend_from_slice(header);
+    data.extend_from_slice(nonce);
     data.extend_from_slice(site.as_bytes());
     data.push(0);
     data.extend_from_slice(key.as_bytes());
@@ -46,11 +53,15 @@ fn encode(site: &str, key: &str) -> Result<Blob, ()> {
 }
 
 fn decode(blob: &[u8]) -> Option<Load> {
+    decode_record(HEADER, 0, blob)
+}
+
+fn decode_record(header: &[u8], nonce: usize, blob: &[u8]) -> Option<Load> {
     let (body, checksum) = blob.split_at(blob.len().checked_sub(32)?);
     if &Sha256::digest(body)[..] != checksum {
         return None;
     }
-    let text = std::str::from_utf8(body.strip_prefix(HEADER)?).ok()?;
+    let text = std::str::from_utf8(body.strip_prefix(header)?.get(nonce..)?).ok()?;
     let (site, key) = text.split_once('\0')?;
     if origin(site).as_deref() != Some(site) || !valid_key(key) {
         return None;
@@ -114,12 +125,14 @@ pub enum SaveError {
     Interrupted,
     Storage,
     Unverified,
+    Changed,
 }
 
 pub struct Vault {
     slot: Box<dyn Slot>,
     startup_slot: Box<dyn Slot>,
     approval: Box<dyn Slot>,
+    pairing: pairing::Marker,
     state: State,
 }
 
@@ -155,7 +168,11 @@ impl Vault {
         );
         #[cfg(not(windows))]
         let slots = (Unavailable, Unavailable, Unavailable);
-        Self::with_slots(slots.0, slots.1, slots.2)
+        #[cfg(windows)]
+        let pairing = pairing::Marker::new(win::Approval::current_user().for_device());
+        #[cfg(not(windows))]
+        let pairing = pairing::Marker::new(Unavailable);
+        Self::with_marker(slots.0, slots.1, slots.2, pairing)
     }
 
     #[cfg(test)]
@@ -163,17 +180,27 @@ impl Vault {
         Self::with_slots(slot, None, None)
     }
 
+    #[cfg(test)]
     fn with_slots(
         slot: impl Slot + 'static,
         startup: impl Slot + 'static,
         approval: impl Slot + 'static,
+    ) -> (Self, Load) {
+        Self::with_marker(slot, startup, approval, pairing::Marker::new(None))
+    }
+
+    fn with_marker(
+        slot: impl Slot + 'static,
+        startup: impl Slot + 'static,
+        approval: impl Slot + 'static,
+        pairing: pairing::Marker,
     ) -> (Self, Load) {
         let (state, load) = match slot.versioned() {
             Ok(None) => (State::Empty, Load::Empty),
             Err(()) => (State::Locked(None), Load::Locked),
             Ok(Some((blob, written))) => {
                 let stamp = Version::read(&blob, written);
-                match decode(&blob) {
+                match pairing.decode(&blob, stamp) {
                     Some(load) => (State::Ready(stamp), load),
                     None => (State::Locked(Some(stamp)), Load::Locked),
                 }
@@ -184,6 +211,7 @@ impl Vault {
                 slot: Box::new(slot),
                 startup_slot: Box::new(startup),
                 approval: Box::new(approval),
+                pairing,
                 state,
             },
             load,
@@ -199,22 +227,26 @@ impl Vault {
     pub fn unchanged(&self) -> bool {
         match (&self.state, self.slot.versioned()) {
             (State::Empty, Ok(None)) => true,
-            (State::Ready(expected), Ok(Some((blob, written)))) => expected.matches(&blob, written),
+            (State::Ready(expected), Ok(Some((blob, written)))) => {
+                expected.matches(&blob, written) && self.pairing.authorized(&blob, *expected)
+            }
             _ => false,
         }
     }
 
     /// Pairing never overwrites an existing identity. WinCred has no atomic
     /// compare-and-swap. Serialize in the resident and recheck around mutations.
+    #[cfg(test)]
     pub fn save(
         &mut self,
         origin: &str,
         key: &str,
         valid: impl Fn() -> bool,
     ) -> Result<(), SaveError> {
-        let mut blob = encode(origin, key).map_err(|_| SaveError::Storage)?;
-        #[cfg(all(windows, not(test)))]
-        let _guard = gate::acquire("Device").map_err(|_| SaveError::Storage)?;
+        self.store(encode(origin, key).map_err(|_| SaveError::Storage)?, valid)
+    }
+
+    fn store(&mut self, mut blob: Blob, valid: impl Fn() -> bool) -> Result<(), SaveError> {
         let expected = Version {
             stamp: Sha256::digest(&*blob).into(),
             written: None,
@@ -242,8 +274,12 @@ impl Vault {
         if !valid() {
             return Err(SaveError::Interrupted);
         }
-        self.slot.write(&mut blob).map_err(|_| SaveError::Storage)?;
+        // Even a failed write can leave a record. A follow-up may only
+        // remove this exact proposal, never another pairing.
         self.state = State::Locked(Some(expected));
+        self.slot
+            .write(&mut blob)
+            .map_err(|_| SaveError::Unverified)?;
         match self.slot.versioned() {
             Ok(Some((found, written))) if found == blob => {
                 self.state = State::Ready(Version::read(&found, written));
@@ -259,6 +295,10 @@ impl Vault {
     pub fn forget(&mut self) -> Result<(), ()> {
         #[cfg(all(windows, not(test)))]
         let _guard = gate::acquire("Device")?;
+        self.forget_in_gate(true)
+    }
+
+    fn forget_in_gate(&mut self, clear_related: bool) -> Result<(), ()> {
         if let State::Ready(stamp) = self.state {
             self.state = State::Locked(Some(stamp));
         }
@@ -271,7 +311,10 @@ impl Vault {
             }
             // Revoking the approval can still succeed when the device slot
             // is read-only. Never clear a different pairing's startup choice.
-            let _ = self.erase_startup(None);
+            if clear_related {
+                let _ = self.erase_startup(None);
+            }
+            self.pairing.retract(&blob, Version::read(&blob, written));
             if let Some((current, timestamp)) = self.slot.versioned()? {
                 if timestamp != written || current != blob {
                     return Err(());
@@ -285,7 +328,9 @@ impl Vault {
         self.state = State::Empty;
         // Missing devices cannot restore any scope. A startup-slot fault
         // must not turn successful device removal into a failed removal.
-        let _ = self.clear_orphan();
+        if clear_related {
+            let _ = self.clear_orphan();
+        }
         Ok(())
     }
 }
@@ -327,7 +372,12 @@ impl Vault {
     #[cfg(windows)]
     pub(crate) fn test_target(id: uuid::Uuid) -> (Self, Load) {
         let name = format!("Neko-NF/NekoStatusDesktopRust/test-{id}");
-        Self::load(win::Target::new(&name))
+        Self::with_marker(
+            win::Target::new(&name),
+            None,
+            None,
+            pairing::Marker::new(win::Approval::isolated(id).for_device()),
+        )
     }
 
     pub fn readback_failure(deny_delete: bool) -> Self {
@@ -371,7 +421,7 @@ impl Vault {
     }
 
     pub fn reopen_for_test(&self) -> (Self, Load) {
-        Self::load(self.slot.read().unwrap())
+        Self::with_marker(self.slot.read().unwrap(), None, None, self.pairing.clone())
     }
 }
 

@@ -39,13 +39,15 @@ const TRAY_CHANGED: u32 = WM_APP + 7;
 const UPDATING: u8 = 1;
 const UNCERTAIN: u8 = 2;
 const REMOVAL: u8 = 4;
+const PAIRING: u8 = 8;
 static STARTUP: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(not(test))]
-pub(crate) fn startup_menu(updating: bool, uncertain: bool, removal: bool) {
+pub(crate) fn startup_menu(updating: bool, uncertain: bool, removal: bool, pairing: bool) {
     let next = (u8::from(updating) * UPDATING)
         | (u8::from(uncertain) * UNCERTAIN)
-        | (u8::from(removal) * REMOVAL);
+        | (u8::from(removal) * REMOVAL)
+        | (u8::from(pairing) * PAIRING);
     if STARTUP.swap(next, Ordering::AcqRel) != next {
         tray_changed();
     }
@@ -58,6 +60,7 @@ fn sharing_menu() -> tray::Report {
         updating: flags & UPDATING != 0,
         uncertain: flags & UNCERTAIN != 0,
         removal: flags & REMOVAL != 0,
+        pairing: flags & PAIRING != 0,
     }
 }
 

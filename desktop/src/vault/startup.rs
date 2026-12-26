@@ -239,7 +239,7 @@ impl Vault {
     }
 
     // Menu refresh must not hold the device mutex during CredReadW. Keep
-    // the expected version but read all three live targets on the worker.
+    // the expected version but read the live targets on the worker.
     pub(crate) fn startup_reader(
         &self,
     ) -> Result<impl FnOnce() -> Result<Option<Ticket>, Error> + Send + use<>, Error> {
@@ -247,6 +247,7 @@ impl Vault {
             slot: self.slot.read_handle().ok_or(Error::Busy)?,
             startup_slot: self.startup_slot.read_handle().ok_or(Error::Busy)?,
             approval: self.approval.read_handle().ok_or(Error::Busy)?,
+            pairing: self.pairing.clone(),
             state: self.state,
         };
         Ok(move || reader.startup())

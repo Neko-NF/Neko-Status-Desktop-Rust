@@ -21,6 +21,7 @@ pub(crate) mod automatic;
 pub(crate) mod preflight;
 mod removal;
 mod restore;
+pub(crate) mod saving;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -69,6 +70,7 @@ pub struct Device {
     limited_demo: bool,
     retry_demo: bool,
     identity: Option<Identity>,
+    saving: Option<Arc<AtomicBool>>,
     state: State,
 }
 
@@ -135,6 +137,8 @@ impl Attempt {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Interrupted,
+    TimedOut,
+    Unverified,
     Storage,
     Changed,
 }
@@ -172,6 +176,7 @@ impl Device {
             cold_start: None,
             vault: vault.map(|v| Arc::new(Mutex::new(v))),
             identity,
+            saving: None,
             state,
             sharing: Default::default(),
             revisions: Default::default(),
@@ -223,12 +228,22 @@ impl Device {
             .send_screenshot(request, &id.origin, &id.key, vault, profile)
     }
 
-    pub fn credentials_busy(&self) -> bool {
-        self.vault.as_ref().is_some_and(|vault| {
-            matches!(vault.try_lock(), Err(std::sync::TryLockError::WouldBlock))
-        })
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
     }
 
+    pub fn pending_pair(&self) -> bool {
+        self.saving() && self.state == State::Local
+    }
+
+    pub fn credentials_busy(&self) -> bool {
+        self.saving()
+            || self.vault.as_ref().is_some_and(|vault| {
+                matches!(vault.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+            })
+    }
+
+    #[cfg(test)]
     fn recheck(&mut self) -> bool {
         if !matches!(self.state, State::Local | State::Paired { .. }) {
             return false;
@@ -268,7 +283,7 @@ impl Device {
         window: guard::Foreground,
         checked: Option<preflight::Verified>,
     ) -> Result<Attempt, Failure> {
-        if self.state != State::Local || !self.valid_check(checked, epoch) {
+        if self.saving() || self.state != State::Local || !self.valid_check(checked, epoch) {
             return Err(Failure::Changed);
         }
         let preview = self.preview();
@@ -313,62 +328,33 @@ impl Device {
         })
     }
 
-    pub fn accept_checked(
+    pub fn begin_accept(
         &mut self,
-        mut op: Attempt,
+        op: Attempt,
         active: impl Fn() -> bool,
         checked: Option<preflight::Verified>,
-    ) -> Result<(), Failure> {
-        let candidate = op.candidate.take().ok_or(Failure::Interrupted)?;
-        let valid = || {
-            candidate.current()
-                && op.epoch == guard::generation()
-                && !op.stop.load(Ordering::Acquire)
-                && active()
-        };
-        if self.state != State::Local {
+        window: guard::Foreground,
+    ) -> Result<Option<(saving::Saving, saving::Settlement)>, Failure> {
+        if self.saving() || self.state != State::Local {
             return Err(Failure::Changed);
         }
-        if !self.valid_check(checked, op.epoch) || !valid() {
+        if !self.valid_check(checked, op.epoch)
+            || op.epoch != guard::generation()
+            || op.stop.load(Ordering::Acquire)
+            || !op.candidate.as_ref().is_some_and(Candidate::current)
+            || !active()
+        {
             return Err(Failure::Interrupted);
         }
-        if let Some(vault) = &mut self.vault
-            && op.remember
-        {
-            use crate::vault::SaveError;
-            let saved = vault.try_lock().map_err(|_| Failure::Changed)?.save(
-                &op.origin,
-                &candidate.key,
-                valid,
-            );
-            match saved {
-                Err(SaveError::Interrupted) => return Err(Failure::Interrupted),
-                Err(SaveError::Storage) => {
-                    return Err(if self.recheck() {
-                        Failure::Storage
-                    } else {
-                        Failure::Changed
-                    });
-                }
-                Err(SaveError::Unverified) => {
-                    self.forget();
-                    return Err(if self.state == State::RemovalFailed {
-                        Failure::Changed
-                    } else if valid() {
-                        Failure::Storage
-                    } else {
-                        Failure::Interrupted
-                    });
-                }
-                Ok(()) => (),
-            }
-            // A sleep or lock can interrupt WinCred's synchronous write. Revoke
-            // this exact slot only. Never roll back over a replacement.
-            if !valid() {
-                self.forget();
-                return Err(Failure::Interrupted);
-            }
+        if op.remember {
+            return saving::Saving::begin(self, op, window).map(Some);
         }
+        self.pair(op)?;
+        Ok(None)
+    }
+
+    fn pair(&mut self, mut op: Attempt) -> Result<(), Failure> {
+        let candidate = op.candidate.take().ok_or(Failure::Interrupted)?;
         self.identity = Some(Identity {
             id: uuid::Uuid::new_v4(),
             origin: op.origin.clone(),
@@ -377,6 +363,7 @@ impl Device {
         self.state = State::Paired {
             remembered: op.remember,
         };
+        self.sync_startup_menu();
         Ok(())
     }
 
@@ -553,6 +540,7 @@ impl Device {
             updating,
             self.startup_close_unconfirmed || self.scope_unconfirmed(),
             self.removal_unconfirmed(),
+            self.pending_pair(),
         );
         updating
     }
@@ -593,6 +581,7 @@ impl Device {
     }
 
     pub fn pause(&mut self) {
+        self.cancel_save();
         self.skip_launch();
         if let Some(sim) = &mut self.rehearsal {
             sim.paused = true;
@@ -606,6 +595,7 @@ impl Device {
 
     pub fn exit(&mut self, tray: bool) {
         let started = Instant::now();
+        self.cancel_save();
         self.cancel_restore();
         self.sharing.exit(tray);
         self.finish_withdrawals(started);
@@ -621,17 +611,10 @@ impl Device {
         self.identity = None;
     }
 
-    // Roll back a failed write before releasing the candidate.
-    fn forget(&mut self) {
-        self.clear_identity();
-        self.state = if let Some(vault) = &mut self.vault
-            && !vault.try_lock().is_ok_and(|mut v| v.forget().is_ok())
-        {
-            State::RemovalFailed
-        } else {
-            State::Local
-        };
-        self.sync_startup_menu();
+    fn cancel_save(&self) {
+        if let Some(stop) = &self.saving {
+            stop.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -671,6 +654,30 @@ impl Device {
         self.begin_checked(site, credentials, remember, epoch, window, Some(checked))
     }
 
+    fn accept_checked(
+        &mut self,
+        op: Attempt,
+        active: impl Fn() -> bool,
+        checked: Option<preflight::Verified>,
+    ) -> Result<(), Failure> {
+        let Some((mut saving, settle)) =
+            self.begin_accept(op, &active, checked, guard::Foreground::fixture())?
+        else {
+            return Ok(());
+        };
+        let result = loop {
+            if let Some(result) = saving.poll(self, &active) {
+                break result;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        drop(saving);
+        while !settle.done(self) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        result
+    }
+
     fn accept(&mut self, op: Attempt, active: impl Fn() -> bool) -> Result<(), Failure> {
         let checked = self.checked_now()?;
         self.accept_checked(op, active, Some(checked))
@@ -681,7 +688,7 @@ impl Device {
 mod tests {
     use super::*;
 
-    fn checked(remember: bool) -> Attempt {
+    pub(super) fn checked(remember: bool) -> Attempt {
         let (send, receiver) = mpsc::channel();
         let mut op = Attempt {
             receiver,

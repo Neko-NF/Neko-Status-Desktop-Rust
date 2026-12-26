@@ -282,6 +282,8 @@ impl Desktop {
         let title = match self.connect.stage {
             Step::Servers(ref list) => return self.server_panel(panel, list, cx),
             Step::Preflight(..) => "正在核对本机凭据",
+            Step::Saving(_) => "正在保存设备密钥",
+            Step::Closed if state == State::Local && host.saving() => "正在清理本机密钥",
             Step::Consent { startup: true, .. } => "启动后上报",
             Step::Consent { .. } => "设置上报内容",
             Step::Removing(_) => "移除本机配对",
@@ -343,6 +345,11 @@ impl Desktop {
         }
         match &self.connect.stage {
             Step::Servers(_) => panel,
+            Step::Saving(_) => panel
+                .child(note("尚未完成配对。取消后需重新验证。"))
+                .child(actions().child(button(CancelDevice, "取消配对"))),
+            Step::Closed if state == State::Local && host.saving() => panel
+                .child(note("未完成配对。正在核对是否已清理本机密钥。")),
             Step::Preflight(_, action, _) => panel
                 .child(note(match action {
                     StartShare => "尚未开始上报。",
@@ -451,12 +458,12 @@ impl Desktop {
             Step::Closed => {
                 let status = match state {
                     State::Locked => {
-                        "凭据不可读或已更换。请用原 Windows 账户重开核对，或移除本机配对。"
+                        "无法确认本机密钥。请用原 Windows 账户重开核对，或移除后重新配对。"
                     }
                     State::RemovalFailed if self.automatic.configured() => {
                         "本次已停发。启动上报仍可能开启，请先关闭启动上报，再重试移除配对。"
                     }
-                    State::RemovalFailed => "本次已停发。本机密钥可能仍在，请重试移除配对。",
+                    State::RemovalFailed => "本机密钥可能仍在。请重试移除。若凭据已更改，请重开核对。",
                     State::Paired { remembered: true } => "当前 Windows 账户已记住这台设备。",
                     _ => "仅本次运行有效。退出后需要重新配对。",
                 };

@@ -57,6 +57,7 @@ enum Step {
     },
     Servers(Box<servers::Manager>),
     Preflight(device::preflight::Preflight, Intent, Box<Step>),
+    Saving(device::saving::Saving),
     Checking(Attempt, Option<Instant>, Method),
     Failed {
         site: String,
@@ -88,7 +89,7 @@ impl Form {
         }
         match self.stage {
             Step::Closed => 0,
-            Step::Preflight(..) => 16,
+            Step::Preflight(..) | Step::Saving(_) => 16,
             Step::Site { .. } => 1,
             Step::Account { .. } => 2,
             Step::Secret { .. } => 3,
@@ -234,7 +235,9 @@ impl Form {
     fn storage_error(&mut self, why: Failure) {
         self.fail(match why {
             Failure::Changed => "凭据已更改或不可读。请退出并重新核对。",
-            Failure::Storage => "无法保存，尚未配对。可重试并选择仅本次运行。",
+            Failure::Storage => "无法保存设备密钥。请重试，或取消勾选“记住设备密钥”。",
+            Failure::Unverified => "未能确认保存结果。请先核对本机配对。",
+            Failure::TimedOut => "保存超时，未完成配对。请核对本机密钥后重试。",
             Failure::Interrupted => "桌面状态或操作已改变，配对已取消。",
         });
     }
@@ -746,7 +749,10 @@ impl Desktop {
                 return;
             }
             KeyMethod | LoginMethod | RegisterMethod | RetryPair | EditSite
-                if state == State::Local && ready && !self.storage_unavailable() =>
+                if state == State::Local
+                    && !self.host.borrow().saving()
+                    && ready
+                    && !self.storage_unavailable() =>
             {
                 let chosen = match id {
                     LoginMethod => Method::Login,
@@ -923,8 +929,17 @@ impl Desktop {
                 };
                 let valid =
                     || w.is_visible() && w.is_window_active() && (preview || window.valid());
-                match self.host.borrow_mut().accept_checked(op, valid, verified) {
-                    Ok(()) => self.connect.animated = Some(Instant::now()),
+                let accepted = self
+                    .host
+                    .borrow_mut()
+                    .begin_accept(op, valid, verified, window);
+                match accepted {
+                    Ok(None) => self.connect.animated = Some(Instant::now()),
+                    Ok(Some((save, settlement))) => {
+                        self.connect.stage = Step::Saving(save);
+                        self.watch_save(settlement, cx);
+                        focus = CancelDevice;
+                    }
                     Err(e) => self.connect.storage_error(e),
                 }
             }
@@ -947,7 +962,7 @@ impl Desktop {
             CancelDevice => self.connect.abandon(),
             _ => return,
         }
-        if id == AcceptDevice {
+        if id == AcceptDevice && !self.host.borrow().saving() {
             self.read_automatic(cx);
         }
         self.keys[focus as usize].focus(w, cx);
