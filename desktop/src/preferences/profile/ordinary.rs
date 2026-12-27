@@ -1,7 +1,8 @@
 //! One coalescing writer per resident. It owns a private copy of the
-//! verified profile. Only display choices and revision receipts survive it.
+//! verified profile. Only display choices, explicit notification restrictions
+//! and revision receipts cross the queue. Enabling notifications cannot.
 use super::*;
-use crate::preferences::Reopen;
+use crate::preferences::{Notifications, Reopen};
 use std::{
     sync::{Condvar, MutexGuard},
     time::{Duration, Instant},
@@ -31,12 +32,14 @@ fn display(request: Preferences, confirmed: Preferences) -> Preferences {
 enum Change {
     Display(Preferences),
     Page(Reopen),
+    Restrict(Notifications),
 }
 
 struct Receipt {
     from: Revision,
     to: Option<Revision>,
     prefs: Preferences,
+    restriction: Option<Notifications>,
     complete: bool,
 }
 
@@ -48,6 +51,9 @@ impl Receipt {
         {
             *revision = to;
             profile.prefs = display(self.prefs, profile.prefs);
+            if let Some(choice) = self.restriction {
+                profile.prefs.notifications = choice;
+            }
             return self.complete;
         }
         profile.storage = None;
@@ -59,6 +65,7 @@ impl Receipt {
 struct State {
     writing: bool,
     next: Option<Change>,
+    restriction: Option<Notifications>,
     due: Option<Instant>,
     receipt: Option<Receipt>,
 }
@@ -86,12 +93,26 @@ impl Queue {
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
+        if let Some(choice) = state.restriction.take() {
+            return Some(Change::Restrict(choice));
+        }
         state.next.take()
     }
 
     fn write(&self, mut profile: Profile, from: Revision) {
+        let mut complete = true;
+        let mut installed = None;
         loop {
-            let success = match self.next() {
+            let next = self.next();
+            let limiting = matches!(next, Some(Change::Restrict(_)));
+            let success = match next {
+                Some(Change::Restrict(choice)) => {
+                    let ok = profile.save_limit(choice);
+                    if ok {
+                        installed = Some(choice);
+                    }
+                    ok
+                }
                 Some(Change::Display(prefs)) => {
                     let next = display(prefs, profile.prefs);
                     let active = Values::new(next, profile.interval, profile.rules.clone());
@@ -112,17 +133,27 @@ impl Queue {
                 None => false,
             };
             let current = success || profile.current();
+            if !limiting || !current {
+                complete &= success;
+            }
             let mut queue = self.lock();
+            // Another preference failing must not discard a queued opt-out
+            // if the original file can still be confirmed.
+            if current && (queue.restriction.is_some() || (limiting && queue.next.is_some())) {
+                continue;
+            }
             if success && queue.next.is_some() {
                 continue;
             }
+            queue.restriction = None;
             queue.next = None;
             queue.writing = false;
             queue.receipt = Some(Receipt {
                 from,
                 to: profile.storage.map(|(_, stamp)| stamp).filter(|_| current),
                 prefs: display(profile.prefs, Preferences::default()),
-                complete: success,
+                restriction: installed,
+                complete,
             });
             return;
         }
@@ -169,6 +200,53 @@ impl Profile {
         self.enqueue(Change::Display(display(prefs, Preferences::default())))
     }
 
+    fn save_limit(&mut self, choice: Notifications) -> bool {
+        if choice.allowed() || choice != choice.reviewed(self.prefs.notifications, false) {
+            return false;
+        }
+        let prefs = Preferences {
+            notifications: choice,
+            ..self.prefs
+        };
+        Values::new(prefs, self.interval, self.rules.clone())
+            .and_then(|next| {
+                self.write(
+                    next,
+                    self.undo.clone(),
+                    || true,
+                    || true,
+                    WriteKind::Display,
+                    self.auto_updates,
+                )
+            })
+            .is_ok()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn requested_limit(&self) -> Option<Notifications> {
+        *self
+            .revisions
+            .0
+            .requested_limit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn queue_limit(&mut self, choice: Notifications) -> bool {
+        if choice.allowed() || choice != choice.reviewed(self.prefs.notifications, false) {
+            return false;
+        }
+        self.set_notices_muted(true);
+        *self
+            .revisions
+            .0
+            .requested_limit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(choice);
+        self.enqueue(Change::Restrict(choice))
+    }
+
     pub(crate) fn queue_page(&mut self, page: Reopen) -> bool {
         self.enqueue(Change::Page(page))
     }
@@ -187,10 +265,14 @@ impl Profile {
             return false;
         };
         match (change, &mut state.next) {
+            (Change::Restrict(choice), _) => state.restriction = Some(choice),
             (Change::Page(page), Some(Change::Display(prefs))) => prefs.reopen = page,
             (next, _) => state.next = Some(next),
         }
         state.due = Some(Instant::now() + MERGE);
+        if state.restriction.is_some() {
+            state.due = None;
+        }
         if state.writing {
             queue.wake.notify_one();
             return true;
@@ -211,10 +293,12 @@ impl Profile {
                     let mut state = queue.lock();
                     state.writing = false;
                     state.next = None;
+                    state.restriction = None;
                     state.receipt = Some(Receipt {
                         from,
                         to: None,
                         prefs: Preferences::default(),
+                        restriction: None,
                         complete: false,
                     });
                 }

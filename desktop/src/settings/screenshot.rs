@@ -163,7 +163,7 @@ impl Desktop {
                 .child(label)
                 .a11y_disabled(false)
         };
-        let mut panel = panel.child(div().w_full().h(px(1.)).bg(rgb(p.line))).child(
+        let mut panel = panel.child(
             row()
                 .w_full()
                 .justify_between()

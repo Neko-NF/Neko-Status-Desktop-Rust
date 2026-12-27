@@ -508,7 +508,10 @@ impl Desktop {
             | BackupBack | ConfirmBackup => self.backup_action(id, w, cx),
             OpenCleanup | CleanOrdinary | CleanHistory | CleanUpdates | CleanNotices
             | PreviewCleanup | EditCleanup | ConfirmCleanup => self.cleanup_action(id, w, cx),
-            PreviewSettings if !self.transfer.busy() => self.start_transfer(w, cx),
+            PreviewSettings if !self.transfer.busy() => {
+                self.settings_section = settings::Section::Backups;
+                self.start_transfer(w, cx)
+            }
             ChooseSource
                 if self.transfer.choosing()
                     || self.transfer.review.as_ref().is_some_and(|r| {

@@ -182,7 +182,9 @@ impl Desktop {
         let pages = col()
             .gap(dp(12.))
             .child(pages)
-            .child(action("概览或设置中打开快捷键", "Ctrl+/"));
+            .child(action("概览或设置中打开快捷键", "Ctrl+/"))
+            .child(action("上一项设置分类", "Ctrl+Page Up"))
+            .child(action("下一项设置分类", "Ctrl+Page Down"));
         let controls = col().gap(dp(16.)).child(view).child(window);
         body.child(if narrow {
             panel.gap(dp(18.)).child(pages).child(controls)

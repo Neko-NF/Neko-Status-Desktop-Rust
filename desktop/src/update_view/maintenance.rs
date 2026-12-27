@@ -172,6 +172,9 @@ impl Desktop {
         }
         self.updates = updates;
         self.keys[Back as usize].focus(w, cx);
+        if matches!(id, MaintenanceBackups | MaintenanceCleanup) {
+            self.settings_section = settings::Section::Backups;
+        }
         if id == MaintenanceBackups {
             self.act(LocalBackups, w, cx);
         } else if id == MaintenanceCleanup {

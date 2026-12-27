@@ -149,6 +149,13 @@ impl Desktop {
             }
             None => self.save_notice = Some("已取消保存。"),
         }
+        if edit.page == Page::Notices {
+            self.save_notice = Some(if edit.writing.as_ref().is_some_and(Saving::committed) {
+                "通知偏好已提交，本次仍静音。请核对保存结果。"
+            } else {
+                "已停止保存通知偏好，本次仍静音。"
+            });
+        }
         self.connect.abandon();
         true
     }
@@ -160,6 +167,7 @@ impl Desktop {
         let destination = match self.page {
             Page::Settings => Settings,
             Page::Updates => AutoUpdates,
+            Page::Notices => Notices,
             _ => Privacy,
         };
         self.keys[destination as usize].focus(w, cx);
@@ -177,7 +185,8 @@ impl Desktop {
         }
         if let Some(save) = &edit.writing {
             if !edit.lease.live()
-                || (edit.focus != AutoUpdates && self.host.borrow().snapshot().active)
+                || (!matches!(edit.focus, AutoUpdates | Notices)
+                    && self.host.borrow().snapshot().active)
                 || edit
                     .check
                     .as_ref()
@@ -306,6 +315,10 @@ impl Desktop {
             .as_ref()
             .and_then(|e| e.writing.as_ref())
         {
+            Some(save) if self.page == Page::Notices && save.committed() => {
+                ("正在核对通知偏好，系统通知仍静音…", "停止等待")
+            }
+            _ if self.page == Page::Notices => ("正在保存通知偏好，系统通知仍静音…", "取消保存"),
             Some(save) if save.committed() => ("正在核对保存结果…", "停止等待"),
             Some(_) => ("正在保存设置…", "取消保存"),
             None if self.profile.preferences_pending() => ("正在保存偏好…", "取消保存"),
@@ -369,7 +382,16 @@ impl Desktop {
                         s.sync_saved_settings(w, cx);
                     }
                     #[cfg(windows)]
-                    notice_view::sync(&s.profile);
+                    {
+                        if !s.profile.available() {
+                            s.host.borrow_mut().pause();
+                        } else if s.profile.notices_muted()
+                            && s.profile.prefs.notifications.allowed()
+                        {
+                            s.save_notice = Some("本次仍静音，请在「本机提醒」核对通知偏好。");
+                        }
+                        notice_view::sync(&s.profile);
+                    }
                     cx.notify();
                 }
             });

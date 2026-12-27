@@ -32,6 +32,8 @@ impl Desktop {
                 let pending = weak.update(cx, |s, cx| {
                     if let Some(saved) = s.profile.finish_preferences() {
                         s.save_failed = !saved;
+                        #[cfg(windows)]
+                        s.finish_notice_limit();
                         if s.page == Page::Settings {
                             s.save_result = Some(saved);
                         }
