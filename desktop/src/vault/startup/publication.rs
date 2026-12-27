@@ -22,7 +22,7 @@ impl Publication {
         plan: Plan,
         valid: impl Fn() -> bool,
     ) -> Result<(), Error> {
-        if self.pending || !valid() || self.ticket.plan(profile) != Some(plan) || !valid() {
+        if self.pending || !valid() || self.ticket.checked_plan(profile) != Some(plan) || !valid() {
             return Err(Error::Interrupted);
         }
         // Even a failed write may have reached the registry.

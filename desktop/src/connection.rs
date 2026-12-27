@@ -57,6 +57,7 @@ enum Step {
     },
     Servers(Box<servers::Manager>),
     Preflight(device::preflight::Preflight, Intent, Box<Step>),
+    CheckingFile(Box<preflight::PendingFile>),
     Saving(device::saving::Saving),
     Checking(Attempt, Option<Instant>, Method),
     Failed {
@@ -89,7 +90,7 @@ impl Form {
         }
         match self.stage {
             Step::Closed => 0,
-            Step::Preflight(..) | Step::Saving(_) => 16,
+            Step::Preflight(..) | Step::CheckingFile(_) | Step::Saving(_) => 16,
             Step::Site { .. } => 1,
             Step::Account { .. } => 2,
             Step::Secret { .. } => 3,
@@ -470,6 +471,7 @@ impl Desktop {
         &mut self,
         id: Intent,
         verified: Option<device::preflight::Verified>,
+        file: Option<preferences::FileProof>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -604,14 +606,15 @@ impl Desktop {
                         return;
                     }
                 }
+                if !preview && file.is_none() {
+                    return self.begin_share_check(verified, w, cx);
+                }
                 self.connect = Default::default();
                 if !preview
                     && (self.interval != self.profile.interval
                         || (optional.screen
                             && self.prefs.screenshot != self.profile.prefs.screenshot)
-                        || !self
-                            .profile
-                            .prepare_grant(|| epoch == guard::generation() && window.valid()))
+                        || !file.as_ref().is_some_and(|f| f.matches(&self.profile)))
                 {
                     self.connect
                         .fail("设置已更改或不可读，请重开窗口核对后再授权。");
@@ -621,6 +624,7 @@ impl Desktop {
                 if startup {
                     return self.check_automatic(optional, minutes, epoch, w, cx);
                 }
+                let verified = verified.zip(file).map(|(v, proof)| v.with_file(proof));
                 if self.host.borrow_mut().start(
                     crate::sharing::Consent {
                         minutes,

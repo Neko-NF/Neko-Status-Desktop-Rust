@@ -107,7 +107,7 @@ impl Desktop {
                     if left != 0 {
                         return std::mem::replace(&mut pending.left, left) != left;
                     }
-                    let check = device::preflight::Preflight::begin_with_ticket(
+                    let check = device::preflight::ShareCheck::begin(
                         &self.host.borrow(),
                         pending.cold.epoch,
                         Some(&pending.cold.ticket),
@@ -133,8 +133,8 @@ impl Desktop {
                 };
                 let reply = pending
                     .preflight
-                    .as_ref()
-                    .and_then(|check| check.poll(&mut self.host.borrow_mut()));
+                    .as_mut()
+                    .and_then(|check| check.poll(&mut self.host.borrow_mut(), &self.profile));
                 let verified = match reply {
                     Some(Ok(permit)) => permit,
                     Some(Err(reason)) => {

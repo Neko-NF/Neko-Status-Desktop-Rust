@@ -204,7 +204,7 @@ impl Desktop {
             self.transfer.edit_sample(&self.profile.rules, &mut names);
             self.profile.rules = names;
             if sharing {
-                self.checked_action(StartShare, verified, w, cx);
+                self.checked_action(StartShare, verified, None, w, cx);
             } else {
                 self.connect.error = None;
             }
@@ -250,7 +250,7 @@ impl Desktop {
                     s.profile.confirm_rules();
                 }
                 if sharing {
-                    s.checked_action(StartShare, verified, w, cx);
+                    s.checked_action(StartShare, verified, None, w, cx);
                 } else {
                     s.connect.error = None;
                 }

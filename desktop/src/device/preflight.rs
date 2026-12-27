@@ -1,7 +1,10 @@
 //! Only the vault handle crosses the OS read. A slow or abandoned read
 //! must not retain a password, a form, or the ability to start a request.
 use super::*;
-use crate::vault::startup::Ticket;
+use crate::{
+    preferences::{FileCheck, FileProof, Profile},
+    vault::startup::Ticket,
+};
 mod edit;
 pub(crate) use edit::SettingsCheck;
 
@@ -64,9 +67,18 @@ impl Snapshot {
 }
 
 // Only a successful reply creates this one-use permit.
-pub(crate) struct Verified(Snapshot);
+pub(crate) struct Verified(Snapshot, Option<FileProof>);
 
 impl Verified {
+    pub(crate) fn with_file(mut self, proof: FileProof) -> Self {
+        self.1 = Some(proof);
+        self
+    }
+
+    pub(super) fn file_matches(&self, profile: &Profile) -> bool {
+        self.1.as_ref().is_some_and(|proof| proof.matches(profile))
+    }
+
     pub(crate) fn deadline(&self) -> Instant {
         self.0.started + WAIT
     }
@@ -137,7 +149,7 @@ impl Preflight {
             return Some(Err(reason));
         }
         match self.reply.try_recv() {
-            Ok(Ok(true)) => Some(Ok(Verified(self.snapshot.clone()))),
+            Ok(Ok(true)) => Some(Ok(Verified(self.snapshot.clone(), None))),
             Ok(Ok(false)) => {
                 device.lock_pairing();
                 Some(Err(CHANGED))
@@ -146,6 +158,50 @@ impl Preflight {
             Err(TryRecvError::Disconnected) => Some(Err(UNAVAILABLE)),
             Err(TryRecvError::Empty) => None,
         }
+    }
+}
+
+// Only a new explicit consent can create a settings file. A single send
+// or countdown must find the exact file the user has already approved.
+pub(crate) struct ShareCheck {
+    credential: Preflight,
+    awaiting: Option<(Verified, FileCheck)>,
+}
+
+impl ShareCheck {
+    pub(crate) fn begin(
+        device: &Device,
+        epoch: u64,
+        ticket: Option<&Ticket>,
+    ) -> Result<Self, &'static str> {
+        Ok(Self {
+            credential: Preflight::begin_with_ticket(device, epoch, ticket)?,
+            awaiting: None,
+        })
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        device: &mut Device,
+        profile: &Profile,
+    ) -> Option<Result<Verified, &'static str>> {
+        if self.awaiting.is_none() {
+            let verified = match self.credential.poll(device)? {
+                Ok(verified) => verified,
+                Err(reason) => return Some(Err(reason)),
+            };
+            match profile.check_file() {
+                Ok(file) => self.awaiting = Some((verified, file)),
+                Err(reason) => return Some(Err(reason)),
+            }
+        }
+        let (verified, file) = self.awaiting.as_ref()?;
+        if let Err(reason) = verified.0.validate(device) {
+            return Some(Err(reason));
+        }
+        let result = file.poll_read(profile)?;
+        let (verified, _) = self.awaiting.take()?;
+        Some(result.map(|proof| verified.with_file(proof)))
     }
 }
 

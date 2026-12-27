@@ -43,7 +43,7 @@ struct Pending {
     plan: Plan,
     visible: Rc<Cell<Option<guard::PaintedArea>>>,
     counter: Option<Countdown>,
-    preflight: Option<device::preflight::Preflight>,
+    preflight: Option<device::preflight::ShareCheck>,
     left: u32,
 }
 
@@ -202,7 +202,7 @@ impl Desktop {
                             cx.notify();
                             return s.automatic.reading_status();
                         }
-                        let Stored::Reading(read) = &s.automatic.stored else {
+                        let Stored::Reading(read) = &mut s.automatic.stored else {
                             return false;
                         };
                         let Some(result) = read.poll(&s.host.borrow(), &s.profile) else {

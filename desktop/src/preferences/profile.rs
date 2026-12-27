@@ -21,6 +21,8 @@ use std::{
 mod backup;
 mod repair;
 pub(crate) use backup::{Backup, Backups};
+mod admission;
+pub(crate) use admission::{FileCheck, FileProof};
 mod ordinary;
 mod saving;
 pub(crate) use saving::{Recovered, Saving};
@@ -191,6 +193,7 @@ pub struct Revisions(Arc<Resident>);
 
 #[derive(Default)]
 struct Resident {
+    readers: admission::Readers,
     saving: saving::Slot,
     ordinary: ordinary::Queue,
     seen_settings: AtomicBool,
@@ -383,7 +386,7 @@ impl Profile {
             return None;
         };
         let revisions = self.revisions.clone();
-        *revisions.0.expected.lock().ok()? = Some(*stamp);
+        *revisions.0.expected.try_lock().ok()? = Some(*stamp);
         let dir = dir.clone();
         Some(move || {
             let expected = revisions.0.expected.lock().ok()?;

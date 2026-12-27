@@ -1,18 +1,26 @@
 //! WinCred operations stay on the worker. Only the original foreground
 //! confirmation can publish the proposal, and cancellation needs no vault lock.
 use super::*;
-use crate::vault::startup::Publication;
+use crate::{
+    preferences::{FileProof, SettingsSource},
+    vault::startup::Publication,
+};
 
 const WAIT: Duration = Duration::from_secs(8);
 const UNVERIFIED: &str = "未能确认启动上报是否已保存。请重新读取，或清除本机启动授权。";
-type Offer = (Publication, mpsc::SyncSender<Result<(), Storage>>);
-type Completion = (Ticket, mpsc::SyncSender<()>);
+type Offer = (
+    Publication,
+    FileProof,
+    mpsc::SyncSender<Result<(), Storage>>,
+);
+type Completion = (Ticket, FileProof, mpsc::SyncSender<()>);
 
 pub(crate) struct Saving {
     check: Check,
     pub(crate) plan: Plan,
     started: Instant,
     wall: SystemTime,
+    selected: SettingsSource,
     proposal: Receiver<Offer>,
     published: Option<Publication>,
     result: Receiver<Result<Completion, Storage>>,
@@ -79,9 +87,10 @@ impl Saving {
                         &profile,
                         live,
                         |publication| {
+                            let proof = FileProof::read(&profile).map_err(|_| Storage::Changed)?;
                             let (ack, receive) = mpsc::sync_channel(1);
                             offer
-                                .send((publication, ack))
+                                .send((publication, proof, ack))
                                 .map_err(|_| Storage::Interrupted)?;
                             // Dropping the view drops both the inbox and any
                             // unclaimed response sender, including on cancellation.
@@ -91,12 +100,16 @@ impl Saving {
                                 .unwrap_or(Err(Storage::Interrupted))
                         },
                         |ticket| {
+                            let Ok(proof) = FileProof::read(&profile) else {
+                                return false;
+                            };
                             let (accepted, confirmation) = mpsc::sync_channel(1);
                             // The rendezvous hands the only sender to poll,
                             // which checks both deadlines, accepts or drops it
                             // in that call. A second clock here could race a
                             // successful acceptance and erase a saved choice.
-                            send.send(Ok((ticket, accepted))).is_ok() && confirmation.recv().is_ok()
+                            send.send(Ok((ticket, proof, accepted))).is_ok()
+                                && confirmation.recv().is_ok()
                         },
                     )
                 };
@@ -110,6 +123,7 @@ impl Saving {
             plan,
             started,
             wall,
+            selected: profile.settings_source(),
             proposal,
             published: None,
             retract_failed: false,
@@ -141,6 +155,9 @@ impl Saving {
     ) -> Option<Result<Ticket, &'static str>> {
         let live = || {
             authorized(host, &self.check)
+                && self.selected.matches(profile)
+                && profile.ready_to_share()
+                && !profile.rules_pending()
                 && timely(self.started, self.wall)
                 && window.valid()
                 && guard::screen_on()
@@ -149,7 +166,11 @@ impl Saving {
         if !live() {
             return self.failed(STOPPED);
         }
-        if let Ok((mut publication, ack)) = self.proposal.try_recv() {
+        if let Ok((mut publication, proof, ack)) = self.proposal.try_recv() {
+            if !proof.matches(profile) {
+                let _ = ack.send(Err(Storage::Changed));
+                return self.failed(CHANGED);
+            }
             let issued = publication.publish(profile, self.plan, live);
             self.published = Some(publication);
             if let Err(error) = issued {
@@ -172,8 +193,9 @@ impl Saving {
         match self.result.try_recv() {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => self.failed(UNVERIFIED),
-            Ok(Ok((ticket, accepted))) => {
-                if ticket.plan(profile) == Some(self.plan)
+            Ok(Ok((ticket, proof, accepted))) => {
+                if proof.matches(profile)
+                    && ticket.checked_plan(profile) == Some(self.plan)
                     && live()
                     && self
                         .published

@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! GPUI only owns the visible surface. The Windows resident owns live samples.
+mod accessibility;
 mod account;
 mod account_view;
 mod automatic;
@@ -396,6 +397,7 @@ struct Desktop {
     slow_preferences: bool,
     recovering: Option<Task<()>>,
     save_notice: Option<&'static str>,
+    save_result: Option<bool>,
     pending_page: Option<Reopen>,
     page: Page,
     history: History,
@@ -685,6 +687,7 @@ impl Desktop {
             slow_preferences: false,
             recovering: None,
             save_notice: None,
+            save_result: None,
             scheme,
             system_contrast: forced.is_some(),
             pending_page: None,
@@ -861,6 +864,7 @@ impl Desktop {
         };
         if !self.profile.saving() {
             self.save_notice = None;
+            self.save_result = None;
         }
         self.host.borrow_mut().skip_launch();
         if self.opening.visible() && !self.ask_close {
@@ -1510,6 +1514,7 @@ impl Desktop {
             .track_focus(&handle)
             .role(Role::Button)
             .aria_label(label)
+            .map(|button| self.describe_action(button, id, selected))
             .cursor_pointer()
             .rounded(dp(8.))
             .gap(dp(8.))
@@ -1523,9 +1528,7 @@ impl Desktop {
             .border_color(transparent_black())
             .when(primary, |e| e.bg(rgb(p.accent)))
             .when(selected, |e| {
-                e.aria_selected(true)
-                    .bg(rgb(p.selected))
-                    .border_color(rgb(p.accent))
+                e.bg(rgb(p.selected)).border_color(rgb(p.accent))
             })
             .hover(move |s| {
                 if primary {
@@ -2052,6 +2055,14 @@ impl Render for Desktop {
                 }
             }))
             .on_key_down(cx.listener(Self::key))
+            .child(accessibility::announcement(
+                "report-state",
+                report.spoken_status,
+            ))
+            .child(accessibility::announcement(
+                "save-result",
+                self.save_status(feedback.is_some()),
+            ))
             .children(nav)
             .child(
                 col()
