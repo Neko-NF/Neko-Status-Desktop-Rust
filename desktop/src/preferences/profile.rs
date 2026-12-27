@@ -97,6 +97,8 @@ struct Settings {
     version: u8,
     active: Values,
     undo: Option<Values>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    auto_updates: bool,
 }
 
 impl Settings {
@@ -131,6 +133,39 @@ pub(crate) enum FileStatus {
 }
 
 impl SettingsSource {
+    pub(crate) fn reserve_update_check(&self, live: impl Fn() -> bool) -> Result<bool> {
+        let Some((dir, Revision::Saved(_))) = &self.0 else {
+            return Err(CHANGED);
+        };
+        #[cfg(all(windows, not(test)))]
+        let _writer = crate::vault::settings_writer().map_err(|_| CHANGED)?;
+        let local = Profile::open(dir.clone())?;
+        if !self.matches(&local) || !local.auto_updates || !live() {
+            return Err(CHANGED);
+        }
+        let stamp = dir.join("last-update-check");
+        match stamp.symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => {
+                let modified = meta.modified().map_err(|_| FAILED)?;
+                if !modified
+                    .elapsed()
+                    .is_ok_and(|age| age >= std::time::Duration::from_secs(86_400))
+                {
+                    return Ok(false);
+                }
+                fs::remove_file(&stamp).map_err(|_| FAILED)?;
+            }
+            Ok(_) => return Err(FAILED),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(FAILED),
+        }
+        if !live() {
+            return Err(CHANGED);
+        }
+        File::create_new(stamp).map_err(|_| FAILED)?;
+        Ok(true)
+    }
+
     pub(crate) fn matches(&self, profile: &Profile) -> bool {
         self.0 == profile.storage
     }
@@ -181,6 +216,7 @@ pub struct Profile {
     pub interval: u32,
     pub rules: Vec<String>,
     pub imported: bool,
+    pub(crate) auto_updates: bool,
     undo: Option<Values>,
     storage: Option<(PathBuf, Revision)>,
 }
@@ -192,6 +228,7 @@ impl Default for Profile {
             interval: 10,
             rules: vec![],
             imported: false,
+            auto_updates: false,
             undo: None,
             storage: None,
             revisions: Default::default(),
@@ -237,7 +274,16 @@ impl Profile {
         }
         next.reopen = page;
         Values::new(next, self.interval, self.rules.clone())
-            .and_then(|next| self.write(next, self.undo.clone(), || true, || true, WriteKind::Page))
+            .and_then(|next| {
+                self.write(
+                    next,
+                    self.undo.clone(),
+                    || true,
+                    || true,
+                    WriteKind::Page,
+                    self.auto_updates,
+                )
+            })
             .is_ok()
     }
 
@@ -304,6 +350,7 @@ impl Profile {
             interval: settings.active.interval,
             rules: settings.active.rules,
             imported: settings.undo.is_some(),
+            auto_updates: settings.auto_updates,
             undo: settings.undo,
             revisions: Default::default(),
             writer: None,
@@ -363,6 +410,7 @@ impl Profile {
             .is_some_and(|(_, stamp)| stamp == revision)
             && now.rules == self.rules
             && now.imported == self.imported
+            && now.auto_updates == self.auto_updates
             && now.prefs == self.prefs
             && now.interval == self.interval
     }
@@ -370,6 +418,22 @@ impl Profile {
     #[cfg(test)]
     pub fn save(&mut self, prefs: Preferences, interval: u32) -> bool {
         self.save_if(prefs, interval, || true)
+    }
+
+    pub(crate) fn save_update_choice(
+        &mut self,
+        enabled: bool,
+        valid: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let next = Values::new(self.prefs, self.interval, self.rules.clone())?;
+        self.write(
+            next,
+            self.undo.clone(),
+            || true,
+            valid,
+            WriteKind::Confirmed,
+            enabled,
+        )
     }
 
     pub(crate) fn save_if(
@@ -538,7 +602,14 @@ impl Profile {
         source: impl Fn() -> bool,
         valid: impl Fn() -> bool,
     ) -> Result<()> {
-        self.write(active, undo, source, valid, WriteKind::Confirmed)
+        self.write(
+            active,
+            undo,
+            source,
+            valid,
+            WriteKind::Confirmed,
+            self.auto_updates,
+        )
     }
 
     fn write(
@@ -548,6 +619,7 @@ impl Profile {
         source: impl Fn() -> bool,
         valid: impl Fn() -> bool,
         kind: WriteKind,
+        auto_updates: bool,
     ) -> Result<()> {
         if self.saving() || (matches!(kind, WriteKind::Confirmed) && self.preferences_pending()) {
             return Err(CHANGED);
@@ -574,6 +646,7 @@ impl Profile {
             version: 1,
             active,
             undo,
+            auto_updates,
         };
         let prefs = settings.validate()?;
         let bytes = serde_json::to_vec(&settings).map_err(|_| FAILED)?;
@@ -626,6 +699,7 @@ impl Profile {
         self.interval = settings.active.interval;
         self.rules = settings.active.rules;
         self.imported = settings.undo.is_some();
+        self.auto_updates = settings.auto_updates;
         self.undo = settings.undo;
         Ok(())
     }

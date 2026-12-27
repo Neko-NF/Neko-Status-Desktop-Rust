@@ -1,11 +1,13 @@
 use super::*;
 mod licenses;
 mod links;
+mod startup;
 use crate::{
     desktop_guard as guard,
     update::{self, Failure, Offer, Outcome, Progress, Version},
 };
 use gpui_kit::component::live_region::LiveRegion;
+pub(super) use startup::Startup;
 use std::{sync::mpsc, thread};
 
 enum Reply {
@@ -236,6 +238,9 @@ impl Desktop {
                 .updates
                 .start(id == DownloadUpdate, guard::Foreground::read(w)),
             StopUpdate => self.updates.cancel(),
+            AutoUpdates | DisableAutoUpdates => {
+                return self.change_auto_updates(id == AutoUpdates, w, cx);
+            }
             ProjectHome | ReleaseNotes => return self.open_project(id, w, cx),
             _ => return,
         }
@@ -250,6 +255,7 @@ impl Desktop {
 
     // A deadline belongs to the host, but work and results belong to this view.
     pub(super) fn sync_updates(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.sync_startup_updates(w, cx);
         if self.page != Page::Updates {
             self.updates = Panel::default();
             return;
@@ -359,6 +365,7 @@ impl Desktop {
         let card = card
             .child(div().w_full().h(dp(1.)).bg(rgb(p.line)))
             .child(controls)
+            .child(self.auto_updates_control(cx))
             .when(!panel.checking(), |e| {
                 e.child(
                     row()
@@ -420,12 +427,9 @@ impl Desktop {
                 ("暂时无法从 GitHub 检查更新，请稍后重试。".into(), p.warning)
             }
             Some(Err(Failure::Invalid)) => ("无法核对稳定版信息，请稍后重试。".into(), p.danger),
+            Some(Err(Failure::Storage)) => ("无法核对自动检查时间，请手动检查。".into(), p.warning),
             Some(Err(
-                Failure::Integrity
-                | Failure::Exists
-                | Failure::Changed
-                | Failure::Storage
-                | Failure::Unavailable,
+                Failure::Integrity | Failure::Exists | Failure::Changed | Failure::Unavailable,
             )) => ("暂时无法获取更新，请稍后重试。".into(), p.danger),
         };
         let card = card.child(

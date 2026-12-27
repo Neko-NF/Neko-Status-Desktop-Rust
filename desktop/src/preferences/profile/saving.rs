@@ -217,6 +217,7 @@ impl Profile {
             interval: self.interval,
             rules: self.rules.clone(),
             imported: self.imported,
+            auto_updates: self.auto_updates,
             undo: self.undo.clone(),
             storage: self.storage.clone(),
             revisions: self.revisions.clone(),
