@@ -106,7 +106,9 @@ impl Desktop {
                     }
                     Err(_) => Err("截图中断或已超时，请重试。"),
                 };
-                if worker.start.remaining(21) == 0 {
+                if worker.cancel.load(Ordering::Acquire) || crate::sharing::pause_key_pending() {
+                    result = Err("已取消本次截图。");
+                } else if worker.start.remaining(21) == 0 {
                     result = Err(DISCARD);
                 }
                 if !trigger::restore(hwnd, epoch) {

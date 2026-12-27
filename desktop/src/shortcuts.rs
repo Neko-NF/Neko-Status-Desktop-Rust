@@ -16,6 +16,15 @@ fn foreground(w: &Window) -> bool {
 impl Desktop {
     pub(super) fn shortcut_allowed(&self, id: Intent, w: &Window) -> bool {
         match id {
+            #[cfg(windows)]
+            EnablePauseKey | DisablePauseKey => {
+                self.page == Page::Shortcuts
+                    && self.offer_pause_key()
+                    && !self.ask_close
+                    && w.is_visible()
+                    && w.is_window_active()
+                    && desktop_guard::Foreground::read(w).local_foreground()
+            }
             KeyboardHelp => self.page == Page::Settings && self.can_open_shortcuts(),
             ShortcutHome | ShortcutPrivacy | ShortcutAccount | ShortcutNotices
             | ShortcutSettings => self.page == Page::Shortcuts && foreground(w),
@@ -94,6 +103,98 @@ impl Desktop {
             _ => return,
         };
         self.act(destination, w, cx);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn pause_pending_sharing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let consent = self.connect.pause_share_consent();
+        let countdown = self.automatic.counting_down();
+        if countdown || (consent && self.automatic.editing()) {
+            self.cancel_automatic();
+        }
+        let picture = self.pause_picture(w);
+        if (consent || countdown || picture)
+            && !self.ask_close
+            && self.page == Page::Privacy
+            && w.is_visible()
+            && w.is_window_active()
+        {
+            let focus = if picture { CancelPicture } else { Privacy };
+            self.keys[focus as usize].focus(w, cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(windows)]
+    fn offer_pause_key(&self) -> bool {
+        self.persist && !self.rehearse && self.fixed.is_none()
+    }
+
+    #[cfg(windows)]
+    fn pause_key_control(&self, cx: &Context<Self>) -> Div {
+        use resident::pause_key::{self, Status::*};
+        let p = self.ink;
+        let (message, action) = match pause_key::status() {
+            Unavailable => ("托盘不可用。仍可在窗口内按 Ctrl+. 暂停上报。", None),
+            Off => (
+                "开启后，在其他应用中也能暂停本次上报或取消截图。退出后自动关闭。",
+                Some((
+                    EnablePauseKey,
+                    "仅本次开启",
+                    "仅本次开启全局暂停快捷键 Ctrl+Shift+F9",
+                )),
+            ),
+            Enabling => ("正在开启全局暂停快捷键…", None),
+            On => (
+                "本次已开启。按下只会暂停上报或取消截图，无法恢复上报。",
+                Some((DisablePauseKey, "关闭", "关闭全局暂停快捷键 Ctrl+Shift+F9")),
+            ),
+            Disabling => ("正在关闭全局暂停快捷键…", None),
+            Conflict => (
+                "这组快捷键已被占用。关闭冲突的快捷键后再试。",
+                Some((
+                    EnablePauseKey,
+                    "重试",
+                    "重新开启全局暂停快捷键 Ctrl+Shift+F9",
+                )),
+            ),
+            EnableFailed => (
+                "未能开启。请保持窗口在前台，稍后重试。",
+                Some((
+                    EnablePauseKey,
+                    "重试",
+                    "重新开启全局暂停快捷键 Ctrl+Shift+F9",
+                )),
+            ),
+            ReleaseFailed => (
+                "暂停快捷键已停用，但仍被占用。请重试或退出程序。",
+                Some((
+                    DisablePauseKey,
+                    "重试释放",
+                    "重新释放全局暂停快捷键 Ctrl+Shift+F9",
+                )),
+            ),
+        };
+        col()
+            .gap(dp(6.))
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap(dp(6.))
+                    .child(text("全局暂停上报", 14., p.text))
+                    .child(bold("Ctrl+Shift+F9", 13., p.text))
+                    .when_some(action, |e, (id, label, aria)| {
+                        e.child(
+                            self.button(id, aria, false, cx)
+                                .child(text(label, 14., p.accent))
+                                .a11y_disabled(false),
+                        )
+                    }),
+            )
+            .child(text(message, 13., p.quiet))
+            .child(accessibility::announcement("pause-key", message))
     }
 
     pub(super) fn shortcuts_body(
@@ -186,6 +287,10 @@ impl Desktop {
             .child(action("上一项设置分类", "Ctrl+Page Up"))
             .child(action("下一项设置分类", "Ctrl+Page Down"));
         let controls = col().gap(dp(16.)).child(view).child(window);
+        #[cfg(windows)]
+        let controls = controls.when(self.offer_pause_key(), |e| {
+            e.child(self.pause_key_control(cx))
+        });
         body.child(if narrow {
             panel.gap(dp(18.)).child(pages).child(controls)
         } else {

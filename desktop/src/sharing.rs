@@ -70,6 +70,42 @@ pub struct Sharing {
 #[cfg(any(windows, test))]
 static TRAY: Mutex<std::sync::Weak<Grant>> = Mutex::new(std::sync::Weak::new());
 
+// Stop publication and the current grant together. The UI acknowledges
+// cancellation of any pending review before another grant may be published.
+#[cfg(windows)]
+static PAUSE_KEY_PENDING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+pub(crate) fn pause_from_hotkey() -> bool {
+    let slot = TRAY.lock().unwrap_or_else(|err| err.into_inner());
+    if PAUSE_KEY_PENDING.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    if let Some(grant) = slot.upgrade() {
+        grant.stop.store(true, Ordering::Release);
+        if let Some(worker) = grant.scheduler.get() {
+            worker.unpark();
+        }
+    }
+    true
+}
+
+pub(crate) fn pause_key_pending() -> bool {
+    #[cfg(windows)]
+    {
+        PAUSE_KEY_PENDING.load(Ordering::Acquire)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn finish_hotkey_pause() {
+    PAUSE_KEY_PENDING.store(false, Ordering::Release);
+}
+
 #[cfg(windows)]
 pub fn tray_scope() -> Option<&'static str> {
     TRAY.lock()
@@ -110,6 +146,10 @@ pub(crate) fn begin_tray_exit() -> Option<ExitWait> {
 fn publish_scope(_grant: &Arc<Grant>) -> bool {
     #[cfg(windows)]
     if let Ok(mut slot) = TRAY.lock() {
+        if pause_key_pending() {
+            _grant.stop.store(true, Ordering::Release);
+            return false;
+        }
         *slot = Arc::downgrade(_grant);
     } else {
         return false;

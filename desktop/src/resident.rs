@@ -26,6 +26,7 @@ use windows_sys::{
 };
 
 pub mod notifications;
+pub(crate) mod pause_key;
 #[path = "../../src/win/tray.rs"]
 mod tray;
 
@@ -97,6 +98,7 @@ pub enum Event {
     Exit,
     TrayExit(Option<crate::sharing::ExitWait>),
     Paused,
+    PauseKeyChanged,
     Sample(History),
     Tray(bool),
 }
@@ -350,6 +352,19 @@ fn sample(tx: &Sender<Event>) {
 unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     let mut pending = PENDING.get();
     match msg {
+        pause_key::REQUEST => {}
+        WM_HOTKEY
+            if !DEMO.get() && !desktop_guard::closing() && pause_key::pressed(hwnd, wp, lp) =>
+        {
+            if crate::sharing::pause_from_hotkey() {
+                pending.tray_changed = true;
+                CHANNEL.with(|slot| {
+                    if let Some(tx) = slot.get() {
+                        let _ = tx.try_send(Event::PauseKeyChanged);
+                    }
+                });
+            }
+        }
         REFRESH => pending.tick = true,
         TRAY_CHANGED => pending.tray_changed = true,
         WM_TIMER if wp == CLOCK => pending.tick = true,
@@ -392,6 +407,8 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         || pending.restore
         || msg == WM_WTSSESSION_CHANGE
         || (msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND as usize)
+        || msg == WM_HOTKEY
+        || msg == pause_key::REQUEST
         || msg == REFRESH)
         && MENU.replace(false)
     {
@@ -431,6 +448,7 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
     let mut notifications = notifications::Shell::default();
     let mut clicked = None;
     let mut active = tray.active;
+    let mut pause_key = pause_key::Binding::new(sink, active && !DEMO.get());
     let mut tray_retries = 6;
     let mut display_retries = 6;
     let mut closing = false;
@@ -494,6 +512,7 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
                 }
                 report_tray(sink, tx, active);
             }
+            pause_key.sync(active && !DEMO.get(), tx);
             open |= pending.open;
             if pending.restore {
                 notifications.restart();
@@ -510,6 +529,7 @@ fn dispatch(owner: &mut Owner, tray: &mut tray::Tray, tx: &Sender<Event>) {
                 MENU.set(false);
                 match action {
                     Some(QUIT) => {
+                        pause_key.close();
                         notifications::shutdown();
                         let wait = crate::sharing::begin_tray_exit();
                         let _ = tx.force_send(Event::TrayExit(wait));

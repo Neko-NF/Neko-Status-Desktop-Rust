@@ -187,6 +187,23 @@ impl Panel {
 }
 
 impl Desktop {
+    #[cfg(windows)]
+    pub(super) fn pause_picture(&mut self, w: &mut Window) -> bool {
+        match &self.picture.step {
+            // Leave restoration to the capture worker's normal completion path.
+            Step::Capture(worker) => {
+                worker.cancel.store(true, Ordering::Release);
+                false
+            }
+            // A transfer has its own receipt and may already have reached the server.
+            Step::Sending(..) | Step::Done(_) | Step::Closed => false,
+            _ => {
+                self.picture.fail("已取消本次截图。", w);
+                true
+            }
+        }
+    }
+
     pub(super) fn clear_picture(&mut self, w: &mut Window) {
         self.picture.take(w);
         self.picture = Panel::default();
@@ -275,7 +292,11 @@ impl Desktop {
         std::thread::Builder::new()
             .name("capture-main-display".into())
             .spawn(move || {
-                let current = || !stop.load(Ordering::Acquire) && start.remaining(20) > 0;
+                let current = || {
+                    !stop.load(Ordering::Acquire)
+                        && !crate::sharing::pause_key_pending()
+                        && start.remaining(20) > 0
+                };
                 let unchanged = || read().is_some_and(|p| p.rules == rules && !p.rules_pending());
                 let result = if start.at.elapsed() >= Duration::from_millis(100) {
                     Err("未能及时开始截图，请重试。")

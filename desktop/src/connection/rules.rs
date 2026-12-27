@@ -20,6 +20,7 @@ pub(super) struct Editor {
     save_delay: Option<Instant>,
     handles: [FocusHandle; picker::SLOTS],
     input: Entity<InputState>,
+    trial: std::cell::OnceCell<Option<String>>,
     warning: Option<&'static str>,
 }
 
@@ -32,7 +33,32 @@ impl Editor {
             .chain(self.names.iter().filter(|n| !self.initial.contains(n)))
     }
 
+    fn trial(&self, current: &[String], cx: &Context<Desktop>) -> Option<String> {
+        self.trial
+            .get_or_init(|| {
+                let input = self.input.read(cx).value();
+                if !privacy::valid_rule(&input) {
+                    return None;
+                }
+                let saved = privacy::matched_rule(&input, current);
+                let draft = privacy::matched_rule(&input, &self.names);
+                Some(match (saved, draft) {
+                    (Some(a), Some(b)) if a != b => {
+                        format!("当前按「{a}」排除。保存后改为按「{b}」排除。")
+                    }
+                    (Some(rule), Some(_)) => format!("已按「{rule}」排除，同名程序也受保护。"),
+                    (Some(rule), None) => {
+                        format!("当前按「{rule}」排除。保存后，这个程序将不再被排除。")
+                    }
+                    (None, Some(rule)) => format!("当前名单未匹配。保存后将按「{rule}」排除。"),
+                    (None, None) => "名单未匹配这个程序。要排除它，请点击「添加」。".to_owned(),
+                })
+            })
+            .clone()
+    }
+
     fn retain_originals(&mut self) {
+        self.trial.take();
         // Re-adding a saved executable should restore its place and
         // spelling, including any suffix tracked for import rollback.
         let mut remaining = std::mem::take(&mut self.names);
@@ -277,10 +303,17 @@ impl Desktop {
             return;
         }
         if id == EditRules && !self.connect.editing() {
-            let input = field("例如 Notes.exe", false, String::new(), w, cx);
+            let input = field(
+                "输入文件名试算，例如 Notes.exe",
+                false,
+                String::new(),
+                w,
+                cx,
+            );
             cx.subscribe_in(&input, w, |s, field, event: &InputEvent, w, cx| {
                 if matches!(event, InputEvent::Change) {
                     if let Some(editor) = s.connect.editor.as_mut().filter(|e| e.input == *field) {
+                        editor.trial.take();
                         editor.warning = None;
                         cx.notify();
                     }
@@ -308,6 +341,7 @@ impl Desktop {
             self.connect.editor = Some(Editor {
                 picker: None,
                 initial: names.clone(),
+                trial: Default::default(),
                 page: 0,
                 save_delay: None,
                 handles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -470,7 +504,10 @@ impl Desktop {
                 13.,
                 p.quiet,
             ))
-            .child(Input::new(&editor.input).aria_label("程序文件名"))
+            .child(Input::new(&editor.input).aria_label("程序文件名，输入完整文件名即可试算"))
+            .when_some(editor.trial(&self.profile.rules, cx), |e, result| {
+                e.child(text(result, 14., p.text))
+            })
             .child(
                 row()
                     .flex_wrap()

@@ -117,10 +117,7 @@ impl Sharing {
                     .unwrap_or("暂时无法发送，请稍后重新截图。"));
             }
         }
-        #[cfg(windows)]
-        if let Ok(mut slot) = TRAY.lock() {
-            *slot = Arc::downgrade(&grant);
-        } else {
+        if !publish_scope(&grant) {
             self.pause();
             return Err(CHECK);
         }
