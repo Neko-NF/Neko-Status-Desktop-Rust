@@ -50,12 +50,12 @@ impl Feed {
         }
     }
 
-    fn finish(&mut self) -> bool {
+    fn finish(&mut self, w: &mut Window, cx: &mut Context<Desktop>) -> bool {
         if let Contents::Manage(Stage::Waiting(rx)) = &self.contents {
             let Ok(result) = rx.try_recv() else {
                 return false;
             };
-            self.accept(result);
+            self.accept(result, w, cx);
             return true;
         }
         let Contents::Reading(rx) = &self.contents else {
@@ -174,7 +174,7 @@ impl Desktop {
         let host = self.host.borrow();
         if let Status::Known(who) = host.account.status()
             && feed.belongs(&who, &self.user.site)
-            && feed.finish()
+            && feed.finish(w, cx)
         {
             self.user.waiting = false;
             let focus = if Operation::Follows.seconds(who.site) == 0 {
@@ -241,6 +241,15 @@ impl Desktop {
                 .child(self.account_button(FindUser, "查找用户", cx))
                 .child(self.submit_when_ready(RefreshFollows, "刷新动态", wait, cx)),
         );
+        if wait == 0 {
+            panel = panel.child(
+                row()
+                    .gap(dp(8.))
+                    .flex_wrap()
+                    .child(self.account_button(ListFollowers, "关注我的人", cx))
+                    .child(self.account_button(ListBlocked, "黑名单", cx)),
+            );
+        }
         let rows = match &feed.contents {
             Contents::Loaded(rows) if feed.fresh() => rows,
             Contents::Reading(_) => return panel.child(text("正在加载关注动态…", 14., p.quiet)),
@@ -313,11 +322,13 @@ impl Desktop {
 
 fn message(issue: Problem) -> &'static str {
     match issue {
-        Problem::Forbidden => "无权查看或修改。请刷新关注动态，确认对方已开放应用状态。",
+        Problem::Forbidden => "无权查看或修改。请刷新关注动态，核对账号和对方的公开范围。",
         Problem::Changed => "用户、关注关系或应用状态已变化，请刷新后重新选择。",
-        Problem::Conflict => "服务器未接受本次更改，请查看已有关注和提醒数量后再试。",
+        Problem::Conflict => "服务器未接受本次更改，请刷新列表后再试。",
         Problem::Missing => "没有找到这条记录，请刷新关注动态。",
-        Problem::Unconfirmed => "更改结果未确认，请刷新后查看关注关系或应用提醒，再决定是否重试。",
+        Problem::Unconfirmed => {
+            "更改结果未确认，请重新查看相关关注、提醒或黑名单，再决定是否重试。"
+        }
         Problem::UnconfirmedExpired => "登录已过期，请继续登录后重新查看更改结果。",
         Problem::Disabled => "这台服务器尚未启用关注动态。",
         Problem::Unsupported => "这台服务器暂不支持关注动态。",

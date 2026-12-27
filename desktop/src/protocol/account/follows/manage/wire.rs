@@ -207,3 +207,73 @@ pub(super) fn changed(response: Response) -> Result<(), Problem> {
     // The subsequent read of the same rule and relation determines the result.
     data(&response, 200).map(|_| ())
 }
+
+#[derive(Deserialize)]
+struct Member<'a> {
+    #[serde(borrow)]
+    user: &'a Raw,
+}
+
+#[derive(Deserialize)]
+struct Person<'a> {
+    id: i32,
+    #[serde(borrow)]
+    username: &'a Raw,
+}
+
+fn person(raw: &Raw) -> Result<Target, Problem> {
+    let member: Member = object(raw)?;
+    let user: Person = object(member.user)?;
+    if user.id <= 0 {
+        return Err(Problem::Invalid);
+    }
+    // A follower's relationship points in the opposite direction. Never
+    // offer that ID as the current account's own follow or reminder.
+    Ok(Target {
+        uid: user.id,
+        name: label(user.username)?,
+        relation: None,
+    })
+}
+
+pub(super) fn people(response: Response, group: People, own: i32) -> Result<Vec<Target>, Problem> {
+    #[derive(Deserialize)]
+    struct Followers<'a> {
+        #[serde(borrow)]
+        followers: &'a Raw,
+    }
+    #[derive(Deserialize)]
+    struct Blocks<'a> {
+        #[serde(borrow)]
+        blocks: &'a Raw,
+    }
+    let raw = data(&response, 200)?;
+    let list = match group {
+        People::Followers => object::<Followers>(raw)?.followers,
+        People::Blocked => object::<Blocks>(raw)?.blocks,
+    };
+    let mut ids = HashSet::new();
+    let mut people = Vec::new();
+    for raw in array(list, 4096)? {
+        let target = person(raw)?;
+        if target.uid == own || !ids.insert(target.uid) {
+            return Err(Problem::Invalid);
+        }
+        people.push(target);
+    }
+    Ok(people)
+}
+
+pub(super) fn blocked(response: Response, target: &Target) -> Result<(), Problem> {
+    #[derive(Deserialize)]
+    struct Created<'a> {
+        #[serde(borrow)]
+        block: &'a Raw,
+    }
+    let created: Created = object(data(&response, 201)?)?;
+    let blocked = person(created.block)?;
+    if target.uid != blocked.uid || target.name != blocked.name {
+        return Err(Problem::Invalid);
+    }
+    Ok(())
+}

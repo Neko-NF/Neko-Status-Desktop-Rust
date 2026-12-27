@@ -251,6 +251,15 @@ enum Intent {
     RefreshFollows,
     PreviousFollows,
     NextFollows,
+    ListFollowers,
+    ListBlocked,
+    RefreshPeople,
+    BlockPerson,
+    BlockSlot1,
+    BlockSlot2,
+    BlockSlot3,
+    BlockSlot4,
+    BlockSlot5,
     FindUser,
     FindByName,
     FindByUid,
@@ -988,14 +997,16 @@ impl Desktop {
                 return self.account_action(id, w, cx);
             }
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
-            | FindUser | FindByName | FindByUid | SubmitUserSearch | SelectPerson1
-            | SelectPerson2 | SelectPerson3 | SelectPerson4 | SelectPerson5 | ShowFollowApps
-            | StopFollowing | ToggleAppReminder | RemoveAppReminder | SaveFollowChange
-            | CancelFollowChange | OpenFollows | RefreshFollows | NextFollows | PreviousFollows
-            | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
-            | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
-            | CancelAccount | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar
-            | ZoomInAvatar | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
+            | ListFollowers | ListBlocked | RefreshPeople | BlockPerson | BlockSlot1
+            | BlockSlot2 | BlockSlot3 | BlockSlot4 | BlockSlot5 | FindUser | FindByName
+            | FindByUid | SubmitUserSearch | SelectPerson1 | SelectPerson2 | SelectPerson3
+            | SelectPerson4 | SelectPerson5 | ShowFollowApps | StopFollowing
+            | ToggleAppReminder | RemoveAppReminder | SaveFollowChange | CancelFollowChange
+            | OpenFollows | RefreshFollows | NextFollows | PreviousFollows | SubmitAccount
+            | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue | RenewLogin
+            | ChangePassword | SignOut | RemoveLogin | ConfirmAccount | CancelAccount
+            | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar | ZoomInAvatar
+            | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),

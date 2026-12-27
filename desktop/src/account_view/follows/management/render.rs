@@ -34,7 +34,8 @@ impl Desktop {
             Stage::Results(_) => "查找结果",
             Stage::Person(_) => "管理关注",
             Stage::Apps(_) | Stage::Rule(..) => "应用上线提醒",
-            Stage::Confirm(change, _) => prompt(change).0,
+            Stage::People(list) => list.title(),
+            Stage::Confirm(change, _) | Stage::Safety { change, .. } => prompt(change).0,
         };
         panel = panel.child(
             row()
@@ -97,6 +98,7 @@ impl Desktop {
                     .child(self.submit_when_ready(SubmitUserSearch, "查找", wait, cx))
             }
             Stage::Waiting(_) => panel,
+            Stage::People(list) => self.directory_view(panel, list, feed.page, wait, cx),
             Stage::Results(rows) => {
                 panel = panel.child(row().child(button(FindUser, "重新查找")));
                 if rows.is_empty() {
@@ -112,9 +114,13 @@ impl Desktop {
                         "关注"
                     };
                     panel = panel.child(
-                        line()
-                            .child(who(user))
-                            .child(row().child(button(SLOTS[i], action))),
+                        line().child(who(user)).child(
+                            row()
+                                .gap(dp(8.))
+                                .flex_wrap()
+                                .child(button(SLOTS[i], action))
+                                .child(button(BLOCKS[i], "拉黑")),
+                        ),
                     );
                 }
                 panel
@@ -124,7 +130,8 @@ impl Desktop {
                     .gap(dp(8.))
                     .flex_wrap()
                     .child(self.submit_when_ready(ShowFollowApps, "应用上线提醒", wait, cx))
-                    .child(button(StopFollowing, "取消关注")),
+                    .child(button(StopFollowing, "取消关注"))
+                    .child(button(BlockPerson, "拉黑")),
             ),
             Stage::Apps(catalog) => {
                 panel = panel.child(who(&catalog.owner));
@@ -169,7 +176,7 @@ impl Desktop {
                         .child(button(RemoveAppReminder, "移除提醒")),
                 )
             }
-            Stage::Confirm(change, since) => {
+            Stage::Confirm(change, since) | Stage::Safety { change, since, .. } => {
                 let (_, action, effect) = prompt(change);
                 panel = panel.child(who(change.target()));
                 if let Change::Rule(_, app, _) = change {
@@ -208,6 +215,16 @@ impl Desktop {
 
 fn prompt(change: &Change) -> (&'static str, &'static str, &'static str) {
     match change {
+        Change::Block(_, _) => (
+            "拉黑这位用户？",
+            "确认拉黑",
+            "双方会取消关注，相关应用上线提醒也会移除。解除拉黑不会自动恢复。",
+        ),
+        Change::Unblock(_) => (
+            "解除拉黑？",
+            "解除拉黑",
+            "解除后不会自动恢复关注和应用上线提醒。能否重新关注还取决于对方的设置。",
+        ),
         Change::Follow(_) => (
             "关注这位用户？",
             "确认关注",

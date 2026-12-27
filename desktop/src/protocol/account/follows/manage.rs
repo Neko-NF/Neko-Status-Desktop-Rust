@@ -117,17 +117,37 @@ pub enum Change {
     Follow(Target),
     Unfollow(Target),
     Rule(Target, Application, RuleChange),
+    Block(Target, Source),
+    Unblock(Target),
 }
 
 impl Change {
     pub fn target(&self) -> &Target {
         match self {
-            Self::Follow(t) | Self::Unfollow(t) | Self::Rule(t, ..) => t,
+            Self::Follow(t)
+            | Self::Unfollow(t)
+            | Self::Rule(t, ..)
+            | Self::Block(t, _)
+            | Self::Unblock(t) => t,
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum People {
+    Followers,
+    Blocked,
+}
+
+#[derive(Clone, Copy)]
+pub enum Source {
+    Search,
+    Following,
+    Follower,
+}
+
 pub enum Task {
+    People(People),
     Lookup(Query),
     Applications(Target),
     Confirm(Change),
@@ -135,6 +155,7 @@ pub enum Task {
 
 pub enum View {
     Matches(Vec<Target>),
+    People(People, Vec<Target>, Option<&'static str>),
     Applications(Catalog, Option<&'static str>),
     Updated(Vec<Follow>, &'static str),
 }
@@ -143,6 +164,9 @@ pub type Delivery = Result<View, Problem>;
 
 pub(in crate::protocol) enum Call<'a> {
     Search(&'a Query),
+    People(People),
+    Block(i32),
+    Unblock(i32),
     Catalog(i32),
     Rules(&'a str),
     Follow(i32),
@@ -154,7 +178,10 @@ pub(in crate::protocol) enum Call<'a> {
 
 impl Call<'_> {
     pub(in crate::protocol) fn writes(&self) -> bool {
-        !matches!(self, Self::Search(_) | Self::Catalog(_) | Self::Rules(_))
+        !matches!(
+            self,
+            Self::Search(_) | Self::Catalog(_) | Self::Rules(_) | Self::People(_)
+        )
     }
 }
 
@@ -239,8 +266,71 @@ impl<F: Fn() -> bool> Session<'_, F> {
         wire::catalog(target, catalog, rules)
     }
 
+    fn people(&mut self, group: People) -> Result<Vec<Target>, Problem> {
+        let response = self.request(Call::People(group))?;
+        wire::people(response, group, self.access.uid)
+    }
+
+    fn block(&mut self, target: &Target, source: Source) -> Delivery {
+        match source {
+            Source::Search => {
+                let query = Query::Uid(target.uid);
+                let response = self.request(Call::Search(&query))?;
+                let results = wire::search(response, &query, self.access.uid)?;
+                if results.as_slice() != std::slice::from_ref(target) {
+                    return Err(Problem::Changed);
+                }
+            }
+            Source::Following => {
+                target.current(&self.follows()?)?;
+            }
+            Source::Follower => {
+                if !self.people(People::Followers)?.contains(target) {
+                    return Err(Problem::Changed);
+                }
+            }
+        }
+        wire::blocked(self.request(Call::Block(target.uid))?, target)?;
+        let blocked = self.people(People::Blocked)?;
+        if !blocked
+            .iter()
+            .any(|row| row.uid == target.uid && row.name == target.name)
+            || self.follows()?.iter().any(|row| row.uid == target.uid)
+            || self
+                .people(People::Followers)?
+                .iter()
+                .any(|row| row.uid == target.uid)
+        {
+            return Err(Problem::Changed);
+        }
+        Ok(View::People(
+            People::Blocked,
+            blocked,
+            Some("已拉黑。双方不再互相关注。"),
+        ))
+    }
+
+    fn unblock(&mut self, target: &Target) -> Delivery {
+        if !self.people(People::Blocked)?.contains(target) {
+            return Err(Problem::Changed);
+        }
+        wire::deleted(self.request(Call::Unblock(target.uid))?)?;
+        let rows = self.people(People::Blocked)?;
+        if rows.iter().any(|row| row.uid == target.uid) {
+            return Err(Problem::Changed);
+        }
+        Ok(View::People(
+            People::Blocked,
+            rows,
+            Some("已解除拉黑，原来的关注和提醒不会自动恢复。"),
+        ))
+    }
+
     fn run(&mut self, task: Task) -> Delivery {
         let change = match task {
+            Task::People(group) => {
+                return Ok(View::People(group, self.people(group)?, None));
+            }
             Task::Lookup(query) => {
                 let response = self.request(Call::Search(&query))?;
                 return Ok(View::Matches(wire::search(
@@ -262,6 +352,8 @@ impl<F: Fn() -> bool> Session<'_, F> {
             return Err(Problem::Changed);
         }
         match &change {
+            Change::Block(_, source) => self.block(target, *source),
+            Change::Unblock(_) => self.unblock(target),
             Change::Follow(_) => {
                 let query = Query::Uid(target.uid);
                 let response = self.request(Call::Search(&query))?;
