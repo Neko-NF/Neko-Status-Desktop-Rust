@@ -54,6 +54,9 @@ impl Desktop {
         let valid = || !expands || (epoch == desktop_guard::generation() && window.valid());
         if self.profile.save_notifications(next, valid) {
             self.prefs.notifications = next;
+        } else if self.profile.preferences_pending() {
+            self.host.borrow().revisions.expedite();
+            self.save_notice = Some("偏好正在保存。通知已暂时静音，请稍后重新选择。");
         } else if !self.profile.current() {
             self.host.borrow_mut().pause();
         }

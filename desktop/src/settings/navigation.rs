@@ -14,7 +14,7 @@ impl Desktop {
             || self.rehearse
             || self.save_failed
             || self.profile.saving()
-            || !self.profile.saved()
+            || (!self.profile.saved() && !self.profile.preferences_pending())
             || self.profile.rules_pending()
             || self.automatic.busy()
             || (self.automatic.configured() && !self.automatic.reading_status())
@@ -82,7 +82,7 @@ impl Desktop {
         if !self.can_remember_page() || self.prefs.reopen == Reopen::Off {
             return true;
         }
-        if !self.profile.remember_page(target) {
+        if !self.profile.queue_page(target) {
             self.save_failed = true;
             return false;
         }
@@ -102,19 +102,14 @@ impl Desktop {
         }
         if !self.persist || self.storage_unavailable() {
             self.prefs.layout = next.layout;
-        } else if !self.profile.save(next, self.interval) {
-            self.save_failed = true;
-            if !self.profile.current() {
-                self.host.borrow_mut().pause();
-            }
-        } else {
-            if next.reopen != self.prefs.reopen {
-                self.pending_page = None;
-            }
-            self.prefs = next;
-            self.save_failed = false;
+            cx.notify();
+            return;
         }
-        cx.notify();
+        if next.reopen != self.prefs.reopen {
+            self.pending_page = None;
+        }
+        self.prefs = next;
+        self.save_preferences(cx);
     }
 
     pub(crate) fn choose_layout(&mut self, id: Intent, w: &Window, cx: &mut Context<Self>) {

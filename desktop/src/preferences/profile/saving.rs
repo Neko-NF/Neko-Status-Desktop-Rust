@@ -229,6 +229,9 @@ impl Profile {
         valid: impl Fn() -> bool + Send + 'static,
         work: impl FnOnce(&mut Self, &dyn Fn() -> bool) -> Result<()> + Send + 'static,
     ) -> Result<Saving> {
+        if self.preferences_pending() {
+            return Err(BUSY);
+        }
         let progress = Arc::new(Mutex::new(Phase::Preparing));
         let slot = &self.revisions.0.saving;
         {

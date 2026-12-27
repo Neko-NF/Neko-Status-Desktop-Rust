@@ -102,6 +102,7 @@ enum Intent {
     ToggleTheme,
     Details,
     RecoverSettings,
+    RetryPreferences,
     SystemInfo,
     UpdateCenter,
     KeyboardHelp,
@@ -380,6 +381,8 @@ struct Desktop {
     invalid: bool,
     persist: bool,
     save_failed: bool,
+    preference_task: Option<Task<()>>,
+    slow_preferences: bool,
     recovering: Option<Task<()>>,
     save_notice: Option<&'static str>,
     pending_page: Option<Reopen>,
@@ -591,11 +594,23 @@ impl Desktop {
             prefs.layout = Layout::Workbench;
         }
         if persist {
-            cx.on_release(|s, _| {
-                s.host.borrow_mut().skip_launch();
-                if !s.flush_page() {
-                    s.profile.mark_missed_page();
+            let quitting = cx.on_app_quit(|s, cx| {
+                s.submit_page();
+                let revisions = s.host.borrow().revisions.clone();
+                let executor = cx.background_executor().clone();
+                async move {
+                    for _ in 0..15 {
+                        if !revisions.writing_preferences() {
+                            break;
+                        }
+                        executor.timer(Duration::from_millis(10)).await;
+                    }
                 }
+            });
+            cx.on_release(move |s, _| {
+                drop(quitting);
+                s.host.borrow_mut().skip_launch();
+                s.submit_page();
             })
             .detach();
         }
@@ -654,6 +669,8 @@ impl Desktop {
             field,
             invalid: false,
             save_failed: profile.missed_page(),
+            preference_task: None,
+            slow_preferences: false,
             recovering: None,
             save_notice: None,
             scheme,
@@ -1033,6 +1050,19 @@ impl Desktop {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
+            RetryPreferences => {
+                if self.page == Page::Settings
+                    && self.save_failed
+                    && !self.storage_unavailable()
+                    && !self.transfer.busy()
+                    && w.is_window_active()
+                    && w.is_visible()
+                {
+                    self.save_preferences(cx);
+                    self.keys[Settings as usize].focus(w, cx);
+                }
+                return;
+            }
             AskOnClose | TrayOnClose | ExitOnClose => self.choose_close(id, cx),
             #[cfg(windows)]
             EnableStartup | DisableStartup | RefreshStartup | SystemStartup => {
@@ -1893,6 +1923,7 @@ impl Render for Desktop {
             return self.opening_view(cx);
         }
         if !self.opening.visible() {
+            self.watch_preferences(cx);
             self.recover_settings(w, cx);
         }
         self.sync_system(w, w.is_visible(), cx);
@@ -1921,7 +1952,9 @@ impl Render for Desktop {
             };
         let report = self.host.borrow().snapshot();
         let banner = report.active && self.page != Page::Overview && !self.picture.sending();
-        let feedback = if self.recovering.is_some() {
+        let feedback = if self.slow_preferences {
+            Some("正在保存偏好，仍可继续操作。")
+        } else if self.recovering.is_some() {
             Some(self.save_notice.unwrap_or("正在核对上次保存…"))
         } else if self.save_failed && self.page != Page::Settings && !self.automatic.busy() {
             Some("更改未保存。请打开「设置」核对。")

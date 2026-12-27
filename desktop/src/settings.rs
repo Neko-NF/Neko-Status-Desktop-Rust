@@ -3,6 +3,7 @@ use super::*;
 pub(crate) mod font;
 pub(crate) mod loading;
 mod navigation;
+mod ordinary;
 mod scale;
 pub(crate) mod screenshot;
 const SWATCHES: [Intent; 7] = [Blue, Iris, Graphite, Lavender, Apricot, Sakura, Ocean];
@@ -60,13 +61,11 @@ impl Desktop {
         self.sync_font(w, cx);
         let forced = system_accent::contrast(self.system_contrast.then_some(self.ink));
         self.set_palette(forced, w, cx);
-        if save && self.persist {
-            self.save_failed = !self.profile.save(self.prefs, self.interval);
-            if self.save_failed && !self.profile.current() {
-                self.host.borrow_mut().pause();
-            }
+        if save {
+            self.save_preferences(cx);
+        } else {
+            cx.notify();
         }
-        cx.notify();
     }
     pub(super) fn change_settings(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         self.invalid = false;
@@ -411,11 +410,19 @@ impl Desktop {
                 ))
             });
         let body = body.when(self.save_failed && !self.storage_unavailable(), |e| {
-            e.child(text(
-                "设置未保存。请检查文件权限或其他窗口的更改，再重新打开窗口。",
-                14.,
-                p.warning,
-            ))
+            e.child(
+                row()
+                    .gap(dp(8.))
+                    .flex_wrap()
+                    .child(text("偏好未保存。请检查文件权限后重试。", 14., p.warning))
+                    .when(!self.profile.preferences_pending(), |e| {
+                        e.child(
+                            self.button(RetryPreferences, "重新保存偏好", false, cx)
+                                .child("重新保存")
+                                .a11y_disabled(false),
+                        )
+                    }),
+            )
         });
         if wide {
             let group = || col().flex_1().gap(dp(14.));
