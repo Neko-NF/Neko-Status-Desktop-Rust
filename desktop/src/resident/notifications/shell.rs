@@ -51,6 +51,25 @@ pub fn service(notice: Notice, epoch: u64) {
     feed().transition(Instant::now(), epoch, guard::generation(), notice);
 }
 
+pub fn received_activity(tag: uuid::Uuid, epoch: u64, current: impl FnOnce() -> bool) {
+    if guard::closing() || !guard::available() {
+        return;
+    }
+    {
+        let mut f = feed();
+        if epoch != guard::generation() || !current() {
+            return;
+        }
+        f.receive(Instant::now(), epoch, tag);
+    }
+    wake();
+}
+
+pub fn withdraw_activity(tag: uuid::Uuid) {
+    feed().withdraw_activity(tag);
+    wake();
+}
+
 pub fn pause_from_tray() {
     feed().tray_pause = Some((guard::generation(), Instant::now()));
     guard::interrupt();
@@ -123,6 +142,10 @@ fn submit(sink: HWND, notice: Option<Notice>) -> bool {
 pub struct Click(Request);
 
 impl Click {
+    pub fn activity(self) -> Option<uuid::Uuid> {
+        self.0.notice.activity()
+    }
+
     pub fn valid(self) -> bool {
         !guard::closing() && guard::available() && self.current()
     }

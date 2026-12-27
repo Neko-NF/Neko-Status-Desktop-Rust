@@ -10,8 +10,8 @@ use std::{
 mod shell;
 #[cfg(windows)]
 pub use shell::{
-    Click, Shell, changed, clicked, configure, forget, hold, observe, pause_from_tray, recent,
-    service, shutdown,
+    Click, Shell, changed, clicked, configure, forget, hold, observe, pause_from_tray,
+    received_activity, recent, service, shutdown, withdraw_activity,
 };
 
 const COOLDOWN: Duration = Duration::from_secs(180);
@@ -29,11 +29,13 @@ pub enum Notice {
     Denied,
     Limited,
     Interrupted,
+    Activity(uuid::Uuid),
 }
 
 impl Notice {
     pub fn text(self) -> (&'static str, &'static str) {
         match self {
+            Self::Activity(_) => ("应用上线提醒", "有关注的应用上线了，打开关注动态查看。"),
             Self::Cpu => ("CPU 警告", "CPU 使用率超过 90%。"),
             Self::Memory => ("内存警告", "内存使用率超过 85%。"),
             Self::Both => ("系统负载较高", "CPU 使用率超过 90%，内存使用率超过 85%。"),
@@ -43,6 +45,13 @@ impl Notice {
             Self::Denied => ("设备绑定异常", "上报已停止，请核对设备配对。"),
             Self::Limited => ("请求限流", "上报已限流，请到「上报与隐私」查看状态。"),
             Self::Interrupted => ("上报已暂停", "请在「上报与隐私」中查看原因。"),
+        }
+    }
+
+    pub fn activity(self) -> Option<uuid::Uuid> {
+        match self {
+            Self::Activity(tag) => Some(tag),
+            _ => None,
         }
     }
 
@@ -246,8 +255,49 @@ impl Feed {
         }
     }
 
+    fn withdraw_activity(&mut self, tag: uuid::Uuid) {
+        if self
+            .pending
+            .is_some_and(|r| r.notice.activity() == Some(tag))
+        {
+            self.pending = None;
+        }
+        self.items
+            .retain(|item| item.notice.activity() != Some(tag));
+    }
+
+    fn receive(&mut self, now: Instant, epoch: u64, tag: uuid::Uuid) {
+        // Coalesce only activity, never supersede a service failure.
+        self.withdraw_activity(tag);
+        let queue = self.allowed && !self.unread && self.pending.is_none();
+        let notice = Notice::Activity(tag);
+        self.items.truncate(5);
+        self.items.push_front(Entry {
+            at: now,
+            notice,
+            delivery: if queue {
+                Delivery::Pending
+            } else {
+                Delivery::Local
+            },
+        });
+        if queue {
+            self.pending = Some(Request {
+                at: now,
+                notice,
+                epoch,
+                version: self.version,
+            });
+        }
+    }
+
     fn matches(&self, req: Request, now: Instant, epoch: u64, max: Duration) -> bool {
         self.version == req.version
+            && (req.notice.activity().is_none()
+                || self
+                    .items
+                    .iter()
+                    .any(|entry| entry.notice == req.notice && entry.at == req.at))
             && epoch == req.epoch
             && now.saturating_duration_since(req.at) < max
     }

@@ -176,7 +176,21 @@ impl Desktop {
                                 color,
                             )),
                     )
-                    .child(text(detail, 14., p.quiet)),
+                    .child(text(detail, 14., p.quiet))
+                    .when(
+                        item.notice
+                            .activity()
+                            .is_some_and(|tag| self.host.borrow().account.alert_click(tag)),
+                        |e| {
+                            e.child(
+                                row().child(
+                                    self.button(OpenRecentActivity, "查看关注动态", false, cx)
+                                        .child("查看关注动态")
+                                        .a11y_disabled(false),
+                                ),
+                            )
+                        },
+                    ),
             );
         }
         body.child(panel).child(recent)

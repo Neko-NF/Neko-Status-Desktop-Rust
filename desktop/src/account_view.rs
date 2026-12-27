@@ -6,6 +6,7 @@ use crate::{
     desktop_guard as guard,
     protocol::account::Operation,
 };
+mod alerts;
 mod editor;
 mod follows;
 mod photo;
@@ -19,12 +20,15 @@ struct Deadlines {
     ready: bool,
     active: bool,
     renewable: bool,
+    alerts: account::alerts::Status,
+    alert_ready: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
     editor: Option<Editor>,
     follows: Option<follows::Feed>,
+    alert_consent: Option<alerts::Consent>,
     avatar: Option<photo::EditSession>,
     icon: Option<Arc<RenderImage>>,
     confirm: Option<(Intent, Instant)>,
@@ -56,6 +60,7 @@ impl Panel {
     pub fn editing(&self) -> bool {
         self.avatar.is_some()
             || self.follows_open()
+            || self.alert_consent.is_some()
             || self.confirm.is_some()
             || self.waiting
             || self
@@ -65,7 +70,9 @@ impl Panel {
     }
 
     pub fn scroll_step(&self) -> usize {
-        if let Some(feed) = &self.follows {
+        if self.alert_consent.is_some() {
+            19
+        } else if let Some(feed) = &self.follows {
             feed.scroll_step()
         } else if self.waiting {
             7
@@ -167,6 +174,7 @@ impl Desktop {
     }
 
     pub(super) fn close_account(&mut self, cx: &mut Context<Self>) {
+        self.host.borrow().account.cancel_alert_start();
         if self.page == Page::Account && self.connect.servers_open() {
             self.connect.abandon();
         }
@@ -260,19 +268,29 @@ impl Desktop {
             ready,
             active: who.expires.is_some_and(|e| e > now),
             renewable: !who.check_password && who.renewal_until > now,
+            alerts: host.account.alerts_status(),
+            alert_ready: self
+                .user
+                .alert_consent
+                .as_ref()
+                .is_some_and(|consent| consent.ready(&who)),
         }
     }
 
     fn keep_account_focus(&self, deadlines: Deadlines, w: &mut Window, cx: &mut Context<Self>) {
         let focused = |id: Intent| self.keys[id as usize].is_focused(w);
-        if (!deadlines.active
-            && (focused(ChangePassword)
-                || focused(RefreshProfile)
-                || focused(OpenFollows)
-                || focused(EditProfile)
-                || focused(EditAvatar)
-                || (self.user.edits_profile()
-                    && (focused(SubmitAccount) || focused(ConfirmAccount)))))
+        if (!deadlines.alerts.phase.working() && focused(StopAlerts))
+            || (!deadlines.active
+                && (focused(ReviewAlerts) || focused(RevokeAlerts) || focused(BeginAlerts)))
+            || (!deadlines.alert_ready && focused(BeginAlerts))
+            || (!deadlines.active
+                && (focused(ChangePassword)
+                    || focused(RefreshProfile)
+                    || focused(OpenFollows)
+                    || focused(EditProfile)
+                    || focused(EditAvatar)
+                    || (self.user.edits_profile()
+                        && (focused(SubmitAccount) || focused(ConfirmAccount)))))
             || (!deadlines.renewable && focused(RenewLogin))
         {
             self.keys[AccountPage as usize].focus(w, cx);
@@ -479,6 +497,14 @@ impl Desktop {
                 }
             }
             return;
+        }
+        if self.user.alert_consent.is_some()
+            || matches!(
+                id,
+                ReviewAlerts | BeginAlerts | StopAlerts | RevokeAlerts | CancelAlerts
+            )
+        {
+            return self.alert_action(id, w, cx);
         }
         if self.user.follows_open()
             || matches!(

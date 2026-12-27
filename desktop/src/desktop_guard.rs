@@ -11,6 +11,7 @@ struct Gate {
     current: Weak<AtomicBool>,
     account: Weak<AtomicBool>,
     probe: Weak<AtomicBool>,
+    alerts: Weak<AtomicBool>,
     closing: bool,
 }
 
@@ -18,6 +19,7 @@ static REQUEST: Mutex<Gate> = Mutex::new(Gate {
     current: Weak::new(),
     account: Weak::new(),
     probe: Weak::new(),
+    alerts: Weak::new(),
     closing: false,
 });
 
@@ -38,7 +40,7 @@ pub fn registered(available: bool) {
 pub fn interrupt() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
     let slot = REQUEST.lock().unwrap_or_else(|p| p.into_inner());
-    for request in [&slot.current, &slot.account, &slot.probe] {
+    for request in [&slot.current, &slot.account, &slot.probe, &slot.alerts] {
         if let Some(stop) = request.upgrade() {
             stop.store(true, Ordering::Release);
         }
@@ -70,6 +72,10 @@ pub fn watch_account(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
     watch_separate(stop, epoch, |g| &mut g.account)
 }
 
+pub fn watch_alerts(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
+    watch_separate(stop, epoch, |g| &mut g.alerts)
+}
+
 pub fn watch_probe(stop: &Arc<AtomicBool>, epoch: u64) -> bool {
     watch_separate(stop, epoch, |g| &mut g.probe)
 }
@@ -97,7 +103,7 @@ pub fn close_for_tray_exit(exit: &Arc<AtomicBool>) -> Option<Arc<AtomicBool>> {
         return None;
     }
     slot.closing = true;
-    for request in [&slot.account, &slot.probe] {
+    for request in [&slot.account, &slot.probe, &slot.alerts] {
         if let Some(stop) = request.upgrade() {
             stop.store(true, Ordering::Release);
         }

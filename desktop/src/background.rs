@@ -37,6 +37,7 @@ impl Desktop {
             || self.host.borrow().narrowing_startup()
             || self.host.borrow().scope_unconfirmed()
             || self.host.borrow().pending_pair()
+            || self.host.borrow().account.alerts_pending()
             || self.profile.submitted()
             || self.profile.preferences_pending();
         let action = if self.opening.visible() {
@@ -156,6 +157,13 @@ impl Desktop {
                 14.,
                 p.text,
             ))
+            .when(self.host.borrow().account.alerts_pending(), |e| {
+                e.child(text(
+                    "退出时会停止接收。若撤销登记未获确认，退出后需联系服务器管理员处理。",
+                    14.,
+                    p.warning,
+                ))
+            })
             .when(active, |e| e.child(row().child(button(Pause, "暂停上报"))))
             .child(if narrow {
                 col()
