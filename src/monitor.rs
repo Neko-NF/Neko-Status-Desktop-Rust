@@ -13,7 +13,7 @@ pub struct Times {
 }
 
 impl Times {
-    fn usage(self, old: Self) -> Option<f64> {
+    pub(crate) fn usage(self, old: Self) -> Option<f64> {
         if self.processors == 0 || self.processors != old.processors {
             return None;
         }
@@ -92,6 +92,11 @@ pub struct History {
     previous: Option<Times>,
 }
 impl History {
+    #[cfg(windows)]
+    pub(crate) fn reset_cpu(&mut self) {
+        self.previous = None;
+    }
+
     /// One deterministic fixture for both desktop renderers.
     #[cfg_attr(all(test, not(windows)), allow(dead_code))]
     pub fn demo(&mut self, stale: bool, failed: bool) -> u64 {

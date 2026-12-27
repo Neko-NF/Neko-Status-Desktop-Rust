@@ -9,7 +9,7 @@
 
 |编号|用户任务|旧版行为与定位|实现状态|当前实现、差距和证据|完成条件与下一步|
 |---|---|---|---|---|---|
-|01|P0 看本机 CPU、内存、供电、趋势|M system-utils.js:746、main.js:1287，V platform.ts、shared/model.ts，v2 5 秒 60 点，缺测留空|IMPLEMENTED|src/monitor.rs、src/win/sensors.rs、R resident、chart，Windows 真硬件未验 · A|离线、睡眠、首样本、未知/无电池不能假装 0 或 100%|
+|01|P0 看本机 CPU、内存、供电、趋势|M system-utils.js:746、main.js:1287，V platform.ts、shared/model.ts，v2 5 秒 60 点，缺测留空|IMPLEMENTED|src/monitor.rs、src/win/sensors.rs、R resident、chart。超过 64 个逻辑处理器时在单独线程汇总各组，Windows 真硬件未验 · A、A5|离线、睡眠、首样本、未知/无电池不能假装 0 或 100%|
 |02|P0 选择服务器和测试连接|P auth:858、config，M api-service.js:258 任何 HTTP 包括错误都称在线，回退 POST report|IMPLEMENTED|R connection/probe、connection/servers、vault/servers、account_view。登录前测所填地址、配对后独立复测。按目标共享冷却，常用地址读取可停止等待 · F、H、O、R|Windows 实机验证两会话存取和改址后清空草稿。地址、就绪、认证和配对独立，探测不写报告，复测不打断上报|
 |03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R account、account_view、protocol/account、vault/account。登录前测试、注册、独立登录、记住登录、资料、续期和两种退出。读取超时可重试，保存与移除时可停止等待。换钥另行授权 · B、H、K、R、V8|同一 Windows 候选实测断网、锁屏、重启恢复、换服、同用户并发与撤销。原凭据不导入|
 |04|P1 编辑头像资料与修改密码|P auth:562–849 和 M ipc/auth.ipc.js:308，含头像裁剪、验证旧口令|IMPLEMENTED|R account_view、avatar、protocol/account/edit。编辑用户名与邮箱、头像裁剪与移除，改密验证旧密码并轮换会话。待 Windows 实机 · K、N|核对选图、拖放和主动粘贴、失焦和锁屏、跨账号、跨端并发、输入法、读屏与回执中断，确认清除后刷新和重新登录结果|
@@ -109,6 +109,7 @@
 - A2　[账号与关注](../desktop/src/account_view.rs)。初版仅离线编译。需对两个隔离账号实测搜索、跨页和同名用户、确认对象、会话失效、关联规则删除与回读冲突。规则管理不代表本机正在接收通知。
 - A3　[关注者和黑名单](../desktop/src/account_view/follows/management/directory.rs)。筛选只在本地进行。提交前确认服务器、账号和对方，解除不自动恢复关注。写入、撤销和跨用户可见性待验。
 - A4　[提醒生命周期](../desktop/src/account/alerts.rs)与[接收线程](../desktop/src/account/alerts/worker.rs)。服务同时签发发布应用和快照权限，须另行确认。客户端仅在本次运行接收，通用系统通知不含活动详情。关闭到托盘可继续，锁屏、休眠和登录到期停收。当前仅开发通道，轮询配合游标、去重和退避，未核实实服行为。撤销异常只在本进程保留重试信息。
+- A5　[处理器组](../src/win/cpu_groups.rs)。Win32 x64 GNU 离线构建和 Linux 桌面编译，仅为构建证据。需在多组 Windows 机器实测负载变化、任务管理器对照、首样、待机与唤醒。
 - W1　[首次使用](../desktop/src/welcome.rs)。隔离 GPUI 结合冷启动复测跳过、F1、重开、连接、取消预览与确认、匿名测试、已配对、倒计时优先、后台启动、无会话及配置异常。缩放时遇到其他会话变更不覆盖已有设置，焦点回到概览，可用 Ctrl+, 打开设置。只用合成数据，不替代 Windows 键盘、读屏和真实安装验收。
 - W2　[Windows 配色](../desktop/src/system_accent.rs)与[外观偏好](../desktop/src/settings.rs)。依照 [Microsoft Contrast themes](https://learn.microsoft.com/windows/apps/design/accessibility/high-contrast-themes) 与 [High Contrast Parameter](https://learn.microsoft.com/windows/win32/winauto/high-contrast-parameter) 从系统取色。在启动、重新激活和窗口可见时响应变化，不写入用户外观。真实 Windows 自定义高对比度、浅色和深色背景、输入选区、切换与读屏待验收。
 - W3　[键盘快捷键](../desktop/src/shortcuts.rs)从概览、设置进入。Esc 返回原页和可用焦点，系统对比度下 Ctrl+T 的说明随实际行为变化。不注册全局热键，也不恢复帮助页。待 Windows 键盘布局、焦点和读屏验收。

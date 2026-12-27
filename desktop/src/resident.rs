@@ -163,7 +163,7 @@ pub fn start(demo: bool, no_tray: bool) -> Result<(Guard, Receiver<Event>), Star
                 no_tray,
                 (!demo).then_some((PAUSE, sharing_menu)),
             );
-            sample(&tx);
+            sample(&tx, owner.sink, WM_TIMER);
             report_tray(owner.sink, &tx, tray.active);
             if ready.send(Ok(owner.sink as usize)).is_ok() {
                 dispatch(&mut owner, &mut tray, &tx);
@@ -330,13 +330,15 @@ thread_local! {
     static PENDING: Cell<Pending> = Cell::default();
 }
 
-fn sample(tx: &Sender<Event>) {
+fn sample(tx: &Sender<Event>, sink: HWND, message: u32) {
     if DEMO.get() || tx.is_closed() {
         return;
     }
     HISTORY.with(|history| {
         if let Ok(mut history) = history.try_borrow_mut() {
-            sensors::sample(&mut history);
+            if !sensors::sample(&mut history, sink, message) {
+                return;
+            }
             if let Some(sample) = history.current(sensors::now()) {
                 notifications::observe(sample);
             }
@@ -368,6 +370,7 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         REFRESH => pending.tick = true,
         TRAY_CHANGED => pending.tray_changed = true,
         WM_TIMER if wp == CLOCK => pending.tick = true,
+        sensors::CPU_READY => (),
         WM_WTSSESSION_CHANGE => {
             crate::desktop_guard::interrupt();
             pending.display_changed = true;
@@ -395,8 +398,8 @@ unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     let closed = CHANNEL.with(|slot| {
         let Some(tx) = slot.get() else { return true };
         // The shell's modal loop dispatches timers even while TrackPopupMenu is active.
-        if (msg == WM_TIMER || msg == WM_POWERBROADCAST) && !pending.exit {
-            sample(tx);
+        if matches!(msg, WM_TIMER | WM_POWERBROADCAST | sensors::CPU_READY) && !pending.exit {
+            sample(tx, hwnd, msg);
         }
         tx.is_closed()
     });
