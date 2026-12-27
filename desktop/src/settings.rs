@@ -404,7 +404,7 @@ impl Desktop {
             })
             .when(self.storage_unavailable(), |e| {
                 e.child(text(
-                    "本机设置无法读取，已暂停上报。请退出后检查文件权限，或从备份恢复设置。",
+                    "本机设置无法读取，已暂停上报。请检查文件权限，或在「备份与迁移」中查看本机备份。",
                     14.,
                     p.warning,
                 ))

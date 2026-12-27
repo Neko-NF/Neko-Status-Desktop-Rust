@@ -17,6 +17,7 @@ struct Record {
 #[derive(Clone)]
 pub(crate) struct Backup {
     index: usize,
+    repair: Option<[u8; 32]>,
     record: Option<Record>,
     digest: Option<[u8; 32]>,
 }
@@ -43,14 +44,15 @@ impl Backup {
         dir.join(NAMES[self.index])
     }
 
-    fn unchanged(&self, dir: &Path) -> bool {
+    pub(super) fn unchanged(&self, dir: &Path) -> bool {
         read(&self.file(dir), LIMIT)
             .is_ok_and(|bytes| bytes.map(|b| <[u8; 32]>::from(Sha256::digest(&*b))) == self.digest)
     }
 
-    fn load(index: usize, dir: &Path) -> Result<Self> {
+    fn load(index: usize, dir: &Path, repair: Option<[u8; 32]>) -> Result<Self> {
         let mut slot = Self {
             index,
+            repair,
             record: None,
             digest: None,
         };
@@ -69,6 +71,9 @@ impl Backup {
         Ok(slot)
     }
 
+    pub(crate) fn repairs(&self) -> bool {
+        self.repair.is_some()
+    }
     pub(crate) fn restore_values(
         &self,
         profile: &Profile,
@@ -76,7 +81,11 @@ impl Backup {
         let values = &self.record.as_ref().ok_or(READ)?.active;
         let rules = crate::migration::merge(&profile.rules, &values.rules)
             .map_err(|_| "合并后的排除名单超过 64 项或含无效项，当前设置未改动。")?;
-        Ok((values.validate()?, values.interval, rules))
+        let mut prefs = values.validate()?;
+        if self.repairs() {
+            prefs.notifications = Default::default();
+        }
+        Ok((prefs, values.interval, rules))
     }
 }
 
@@ -84,8 +93,19 @@ pub(crate) type Backups = [std::result::Result<Backup, &'static str>; 2];
 
 impl Profile {
     pub(crate) fn backups(&self) -> Result<Backups> {
-        let (dir, _) = self.storage.as_ref().ok_or(CHANGED)?;
-        Ok(std::array::from_fn(|i| Backup::load(i, dir)))
+        if let Some((dir, _)) = &self.storage {
+            return Ok(std::array::from_fn(|i| Backup::load(i, dir, None)));
+        }
+        if self.saving()
+            || self.preferences_pending()
+            || self.rules_pending()
+            || !self.rules.is_empty()
+        {
+            return Err(CHANGED);
+        }
+        let dir = directory().ok_or(CHANGED)?;
+        let stamp = repair::damaged(&dir)?;
+        Ok(std::array::from_fn(|i| Backup::load(i, &dir, Some(stamp))))
     }
 
     pub(crate) fn replace_backup(
@@ -165,6 +185,9 @@ impl Profile {
         approve_notifications: bool,
         valid: impl Fn() -> bool,
     ) -> Result<()> {
+        if let Some(stamp) = slot.repair {
+            return self.repair_settings(slot, stamp, valid);
+        }
         let (dir, _) = self.storage.clone().ok_or(CHANGED)?;
         if self.rules_pending() || !slot.unchanged(&dir) {
             return Err(REOPEN);

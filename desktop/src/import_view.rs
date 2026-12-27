@@ -30,6 +30,7 @@ struct Review {
     label: &'static str,
     next: Preferences,
     approve_notifications: bool,
+    rules_confirmed: bool,
     seconds: u32,
     rules: Vec<String>,
     since: Instant,
@@ -47,7 +48,13 @@ impl Review {
         }
     }
 
+    fn repairing(&self) -> bool {
+        matches!(&self.source,Source::Local(slot) if slot.repairs())
+    }
     fn actionable(&self, current: Preferences, seconds: u32, rules: &[String]) -> bool {
+        if self.repairing() {
+            return self.rules_confirmed;
+        }
         self.reverting()
             || self.selected(current) != current
             || self.seconds != seconds
@@ -268,11 +275,29 @@ impl Desktop {
     pub(super) fn import_options(&self, panel: Div, cx: &Context<Self>) -> Div {
         let p = self.ink;
         if self.storage_unavailable() {
-            return panel.child(bold("备份与迁移", 15., p.text)).child(text(
-                "排除名单不可读。恢复本机配置后才能迁移。",
-                14.,
-                p.warning,
-            ));
+            return panel
+                .child(bold("备份与迁移", 15., p.text))
+                .child(text(
+                    "排除名单不可读。恢复本机配置后才能迁移。",
+                    14.,
+                    p.warning,
+                ))
+                .when(
+                    cfg!(windows)
+                        && self.persist
+                        && !self.rehearse
+                        && !self.profile.saving()
+                        && !self.host.borrow().snapshot().active,
+                    |e| {
+                        e.child(
+                            row().child(
+                                self.button(LocalBackups, "查看本机备份", false, cx)
+                                    .child("查看本机备份")
+                                    .a11y_disabled(false),
+                            ),
+                        )
+                    },
+                );
         }
         let demo = flag("--demo");
         let undo = self.profile.can_undo() || self.transfer.sample_before.is_some();
@@ -435,6 +460,7 @@ impl Desktop {
             label,
             next,
             approve_notifications: false,
+            rules_confirmed: false,
             seconds,
             rules,
             epoch,
@@ -485,6 +511,7 @@ impl Desktop {
                 self.transfer.dismiss();
                 self.keys[Back as usize].focus(w, cx);
                 let local = matches!(review.source, Source::Local(_));
+                let repair = review.repairing();
                 let real = local || matches!(review.source, Source::File(_) | Source::Revert);
                 if real && !review.live() {
                     self.transfer.notice = Some(EXPIRED);
@@ -551,12 +578,14 @@ impl Desktop {
                             return;
                         }
                         #[cfg(windows)]
-                        if change_notices {
+                        if change_notices || repair {
                             s.profile.set_notices_muted(false);
                             notice_view::sync(&s.profile);
                         }
                         s.sync_saved_settings(w, cx);
-                        s.transfer.notice = Some(if local {
+                        s.transfer.notice = Some(if repair {
+                            "已保留原文件并恢复设置。自动检查、系统通知和启动上报已关闭。"
+                        } else if local {
                             "设置已恢复。原有排除项已保留，上报需单独授权。"
                         } else if undo {
                             "已还原导入前设置。保留配对，未恢复上报授权。"
@@ -627,7 +656,7 @@ impl Desktop {
                     .gap(dp(9.))
                     .child(Icon::Shield.draw(p.accent, 20.))
                     .child(bold(
-                        if local {
+                        if review.repairing() {"从备份修复设置"} else if local {
                             "从本机备份恢复"
                         } else if undo {
                             "还原导入前设置"
@@ -659,7 +688,7 @@ impl Desktop {
                 ))
             })
             .child(text(
-                if local {
+                if review.repairing() {"保留原文件，使用备份中的排除名单。导入前记录不会恢复。自动检查、系统通知和启动上报将关闭。"}else if local {
                     "只恢复下列更改。保留现有排除项、账号和设备配对，备份不变。"
                 } else if undo {
                     "将恢复下列设置。手动添加或移除的排除项会保留。"
@@ -917,7 +946,9 @@ impl Desktop {
                     ),
                 ))
             });
-        let changes = if undo {
+        let changes = if review.repairing() {
+            review.rules.as_slice()
+        } else if undo {
             &self.profile.rules[review.rules.len()..]
         } else {
             &review.rules[self.profile.rules.len()..]
@@ -929,7 +960,9 @@ impl Desktop {
                 .bg(rgb(p.banner))
                 .p(dp(12.))
                 .child(bold(
-                    if undo {
+                    if review.repairing() {
+                        "修复后的排除名单"
+                    } else if undo {
                         "将移除的规则"
                     } else {
                         "将新增的规则"
@@ -951,6 +984,39 @@ impl Desktop {
                 list = list.child(text(visible, 14., p.text).w_full());
             }
             panel = panel.child(list);
+        }
+        if review.repairing() {
+            let label = "我已核对修复后的排除名单";
+            let warning = if review.rules.is_empty() {
+                "这份备份没有排除任何应用。修复后请先补充排除名单，再开始上报。"
+            } else {
+                "备份可能缺少最近添加的应用。修复后请先补全排除名单，再上报。"
+            };
+            panel = panel.child(text(warning, 14., p.warning)).child(
+                row()
+                    .w_full()
+                    .gap(dp(9.))
+                    .child(text(label, 14., p.text).flex_1())
+                    .child(
+                        toggle_switch("confirm-repair-list", w)
+                            .accessibility_label(label)
+                            .checked(review.rules_confirmed)
+                            .color(rgb(p.accent))
+                            .on_change(cx.listener(|s, confirmed: &bool, w, cx| {
+                                if s.page == Page::Settings
+                                    && !s.ask_close
+                                    && w.is_visible()
+                                    && w.is_window_active()
+                                    && let Some(r) = s.transfer.review.as_mut()
+                                    && r.repairing()
+                                    && r.live()
+                                {
+                                    r.rules_confirmed = *confirmed;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
         }
         if approval {
             let label = if review.next.notifications.allowed() {
@@ -997,7 +1063,9 @@ impl Desktop {
                 panel = panel.child(text("其余设置与本机相同。", 13., p.quiet));
             }
         }
-        let action = if local {
+        let action = if review.repairing() {
+            "保留原文件并修复"
+        } else if local {
             "确认恢复"
         } else if undo {
             "确认还原"
