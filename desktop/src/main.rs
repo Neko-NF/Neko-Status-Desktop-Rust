@@ -356,6 +356,8 @@ enum Intent {
     #[cfg(windows)]
     EnableStartup,
     #[cfg(windows)]
+    WindowStartup,
+    #[cfg(windows)]
     DisableStartup,
     #[cfg(windows)]
     RefreshStartup,
@@ -438,7 +440,7 @@ struct Desktop {
     tray: bool,
     ask_close: bool,
     #[cfg(windows)]
-    startup: Option<startup::State>,
+    startup: Option<startup::Registration>,
     #[cfg(windows)]
     startup_error: Option<&'static str>,
     #[cfg(windows)]
@@ -1176,7 +1178,7 @@ impl Desktop {
             }
             AskOnClose | TrayOnClose | ExitOnClose => self.choose_close(id, cx),
             #[cfg(windows)]
-            EnableStartup | DisableStartup | RefreshStartup | SystemStartup => {
+            EnableStartup | WindowStartup | DisableStartup | RefreshStartup | SystemStartup => {
                 return self.startup_action(id, w, cx);
             }
             PreviewSettings | ChooseSource | CancelImport | CommitImport | LocalBackups

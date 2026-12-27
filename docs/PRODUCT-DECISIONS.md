@@ -31,9 +31,9 @@ KEEP 完整保留，REDESIGN 保留需求并重设流程，MERGE 合并到共同
 |12|P0 元数据与退出|REDESIGN|退出信号有助及时离线。只在授权、身份和时限仍有效时尽力通知，不跨账号重放。开关元数据单列 12b，绝不据此恢复上报。|
 |12b|P0 设备页同步上报与截图开关|BLOCKED|仅写两项关闭也会令 S 小组件把离线设备显示为在线，并把内部标记当成应用名。保留服务侧开关状态的需求，先在本机明确显示。待服务分离状态和开关、明确时效且不泄露活动，再让用户选择是否同步。不能用启动、暂停或退出自动推送开关。|
 |13|P0 托盘、切回与退出|REDESIGN|常驻是持续观察的基础。关窗释放图形资源，提供明确去向、重开和即停，保留关闭行为选择，避免第二套常驻逻辑。|
-|14|P0 Windows 登录启动|REDESIGN|登录后即用与自动发送是两项意图。只注册本安装，系统禁用优先。遇到大小写或短名差异，逐层核实系统登记的名称与对象身份，避免同一安装无法取消。无法核实则保留原项。无托盘时回到主窗。|
+|14|P0 Windows 登录启动|REDESIGN|登录后即用与自动发送是两项意图。保留旧版启动最小化的选择，使用 [Run](https://learn.microsoft.com/windows/win32/setupapi/run-and-runonce-registry-keys) 的固定参数控制主窗或托盘启动，避免偏好文件和系统登记相互矛盾。只注册本安装，系统禁用优先。遇到大小写或短名差异，逐层核实系统登记的名称与对象身份，避免同一安装无法取消。无法核实则保留原项。无托盘时回到主窗。|
 |15|P0 弱网、限流、睡眠和故障恢复|KEEP|断网和唤醒很常见是风险推断。限流、退避与新鲜采样替代旧看门狗重启，敏感数据不排队补发。|
-|16|P0 配置只读导入、回退|REDESIGN|保留有用偏好并避免扩大权限。按用户选择预览、原子提交和还原，旧文件只读，密钥和采集开关重新授权。变更分享规则、间隔、导入或还原前核对原授权。核对时可取消，绝不为回滚设置而恢复旧授权。|
+|16|P0 配置只读导入、回退|REDESIGN|保留有用偏好并避免扩大权限。旧版导入按实际差异分组，可保留本机的外观、窗口或间隔选择。新增排除项始终合并，通知扩权另行同意。按用户选择预览、原子提交和还原，旧文件只读，密钥和采集开关重新授权。变更分享规则、间隔、导入或还原前核对原授权。核对时可取消，绝不为回滚设置而恢复旧授权。仅保存过设置后提供备份。备份存在而主文件消失时先停发，用户确认名单后用 [MoveFileExW](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw) 在同目录新建，不能覆盖刚出现的主文件。|
 |17|P1 状态服务体检|REDESIGN|保留旧版一键体检和重新检测。参考 [Windows 错误信息](https://learn.microsoft.com/windows/win32/uxguide/mess-error)和 [PowerToys 常规设置](https://github.com/microsoft/PowerToys/blob/main/src/settings-ui/Settings.UI/Views/GeneralPage.xaml)，从异常直达设置与上报。未检测、不可用与关闭分开，不以截图、写测试文件或固定授权值证明正常。服务器检查和复制摘要分别由本人触发。|
 |18|P1 网络和系统信息|KEEP|沿用网络状态、下载、上传、系统运行与当前运行权限。按 [IP Helper](https://learn.microsoft.com/windows/win32/api/netioapi/nf-netioapi-getiftable2) 和 [sysinfo](https://github.com/GuillaumeGomez/sysinfo/blob/main/src/windows/network.rs) 的前后计数思路，按需合计已连接的硬件网卡，避免只看首卡或重复计算隧道。局域网也计入。保留原版 [CPU 型号](https://github.com/libuv/libuv/blob/v1.x/src/win/util.c#L622)，只显示首个处理器的型号文字。只测本机，服务延迟改由 02 主动测试，不上传身份。|
 |19|P1 Windows 通知、勿扰|REDESIGN|后台故障需要反馈，重复通知会打扰。按 [Windows 通知状态](https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shqueryusernotificationstate)和 [PowerToys 的分离激活](https://github.com/microsoft/PowerToys/blob/22ea44f880ac3d029b34fdf1a5d8bc9ece492ed4/src/common/notifications/notifications.cpp#L177-L207)，宿主去重，复用托盘，不新增冷启动或联网。尊重本应用勿扰及系统策略，保留应用内结果。通用正文不含站点、应用名、标题、图像、账号或服务响应。|

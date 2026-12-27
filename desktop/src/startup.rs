@@ -42,20 +42,53 @@ pub enum Error {
 }
 
 #[cfg(windows)]
-pub fn status() -> State {
-    win::visit(None, &|| true).unwrap_or(State::Unavailable)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Launch {
+    Tray,
+    Window,
 }
 
 #[cfg(windows)]
-pub fn set(enabled: bool, current: &impl Fn() -> bool) -> Result<State, Error> {
-    win::visit(Some(enabled), current)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Registration {
+    pub state: State,
+    pub launch: Option<Launch>,
+}
+
+#[cfg(windows)]
+impl Registration {
+    pub const UNAVAILABLE: Self = Self {
+        state: State::Unavailable,
+        launch: None,
+    };
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub struct Change {
+    pub before: Option<Launch>,
+    pub after: Option<Launch>,
+}
+
+#[cfg(windows)]
+pub fn status() -> Registration {
+    win::visit(None, &|| true).unwrap_or(Registration::UNAVAILABLE)
+}
+
+#[cfg(windows)]
+pub fn set(change: Change, current: &impl Fn() -> bool) -> Result<Registration, Error> {
+    win::visit(Some(change), current)
 }
 
 fn command(path: &str) -> Result<Vec<u8>, Error> {
+    encode(path, "--background")
+}
+
+fn encode(path: &str, option: &str) -> Result<Vec<u8>, Error> {
     if path.is_empty() || path.contains('"') || path.chars().any(char::is_control) {
         return Err(Error::Unavailable);
     }
-    let bytes: Vec<u8> = format!("\"{path}\" --background\0")
+    let bytes: Vec<u8> = format!("\"{path}\" {option}\0")
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();

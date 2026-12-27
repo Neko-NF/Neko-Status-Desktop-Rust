@@ -13,11 +13,13 @@ use windows_sys::Win32::{
 
 const UNKNOWN: &str =
     "无法核对开机自启动。请检查当前账户的启动项和读取权限，再重试。\n原启动项未改动。";
-const REGISTERED: &str =
-    "请在原程序的“设置 → 后台与启动”中关闭“开机自启动”。\n若 Windows 已禁用，请点“取消登记”。\n从托盘退出后重试。若程序缺失，请先用原安装包修复。";
+const REGISTERED: &str = "请在原程序的“设置 → 后台与启动”中关闭“开机自启动”。\n若 Windows 已禁用，请点“取消登记”。\n从托盘退出后重试。若程序缺失，请先用原安装包修复。";
 
 fn command_path(command: &str) -> Option<&str> {
-    let path = command.strip_prefix('"')?.strip_suffix("\" --background")?;
+    let quoted = command.strip_prefix('"')?;
+    let path = quoted
+        .strip_suffix("\" --background")
+        .or_else(|| quoted.strip_suffix("\" --foreground"))?;
     (!path.is_empty() && !path.contains(['"', '/']) && !path.chars().any(char::is_control))
         .then_some(path)
 }
@@ -38,7 +40,10 @@ fn short_name(long: &str) -> Result<String> {
 }
 
 fn same_spelling(long: &str, short: &str, candidate: &str) -> Result<bool> {
-    ensure(long.split('\\').count() == short.split('\\').count(), UNKNOWN)?;
+    ensure(
+        long.split('\\').count() == short.split('\\').count(),
+        UNKNOWN,
+    )?;
     if long.split('\\').count() != candidate.split('\\').count() {
         return Ok(false);
     }
@@ -93,7 +98,10 @@ fn matches_image(exe: &Path, candidate: &str) -> Result<bool> {
             if same_spelling(base, &short_name(base)?, folder)?
                 && (equal(file, super::FILES[0].2)? || file.contains('~'))
             {
-                return Err("程序文件缺失，无法核对开机自启动。请先用原安装包修复，再关闭开机自启动。".into());
+                return Err(
+                    "程序文件缺失，无法核对开机自启动。请先用原安装包修复，再关闭开机自启动。"
+                        .into(),
+                );
             }
         }
         return Ok(false);

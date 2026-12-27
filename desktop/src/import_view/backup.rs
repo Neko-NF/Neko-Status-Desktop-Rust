@@ -123,7 +123,8 @@ impl Desktop {
                         next,
                         seconds,
                         rules,
-                        approve_notifications: false,
+                        selection: Default::default(),
+                        changed: None,
                         rules_confirmed: false,
                         epoch: shelf.epoch,
                         since: Instant::now(),
@@ -139,7 +140,7 @@ impl Desktop {
             }
         } else {
             let delete = matches!(id, EraseOne | EraseTwo);
-            if delete && slot.details().is_none() {
+            if !self.profile.saved() || (delete && slot.details().is_none()) {
                 return;
             }
             let shelf = self.transfer.shelf.as_mut().unwrap();
@@ -190,8 +191,12 @@ impl Desktop {
                 .when_else(shelf.ready(),|e| e.child(button(ConfirmBackup,action,action)),|e|e.child(text(action,14.,p.quiet).a11y_disabled(true))));
         }
         panel = panel.child(text(
-            if self.storage_unavailable() {
+            if shelf.slots.iter().flatten().any(Backup::missing_original) {
+                "没有找到原设置。请先选一份备份，核对排除名单后再恢复。"
+            } else if self.storage_unavailable() {
                 "原设置已损坏。请选一份备份，核对排除名单后再修复。"
+            } else if !self.profile.saved() {
+                "还没有已保存的设置。保存偏好或排除名单后即可备份。"
             } else {
                 "恢复时会保留现有排除项。想保留当前设置，可以先存到另一个位置。"
             },
@@ -257,7 +262,7 @@ impl Desktop {
                                         ))
                                     }),
                             );
-                    } else if slot.repairs() {
+                    } else if slot.repairs() || !self.profile.saved() {
                         line = line.child(text("尚无备份", 14., p.quiet));
                     } else {
                         line = line.child(row().child(button(store, save_name, "备份当前设置")));

@@ -1,4 +1,4 @@
-use super::{LIMIT, command};
+use super::{LIMIT, Launch, command, encode};
 use std::{
     fs::File,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
@@ -10,7 +10,7 @@ use windows_sys::Win32::{
     System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE},
 };
 
-fn program(bytes: &[u8]) -> Option<String> {
+pub(super) fn program(bytes: &[u8]) -> Option<(String, Launch)> {
     if bytes.len() > LIMIT || !bytes.len().is_multiple_of(2) {
         return None;
     }
@@ -19,8 +19,17 @@ fn program(bytes: &[u8]) -> Option<String> {
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     let line = String::from_utf16(&units).ok()?;
-    let path = line.strip_prefix('"')?.strip_suffix("\" --background\0")?;
-    if command(path).ok()? != bytes {
+    let name = line.strip_prefix('"')?;
+    let (path, launch) = if let Some(path) = name.strip_suffix("\" --background\0") {
+        (path, Launch::Tray)
+    } else {
+        (name.strip_suffix("\" --foreground\0")?, Launch::Window)
+    };
+    let canonical = match launch {
+        Launch::Tray => command(path),
+        Launch::Window => encode(path, "--foreground"),
+    };
+    if canonical.ok()? != bytes {
         return None;
     }
     if !path.as_bytes().first()?.is_ascii_alphabetic()
@@ -33,7 +42,7 @@ fn program(bytes: &[u8]) -> Option<String> {
     {
         return None;
     }
-    Some(path.to_owned())
+    Some((path.to_owned(), launch))
 }
 
 fn member(path: &Path, directory: bool) -> Option<File> {
@@ -102,9 +111,9 @@ fn known_name(path: &Path, name: &str) -> bool {
 // Hold the current image and its parents against rename through the edit.
 // Never resolve a whole Run path. Only test a system-reported name under
 // the trusted parent, and require identical objects even for case changes.
-pub(super) fn lock(expected: &[u8], current: &[u8]) -> Option<Vec<File>> {
-    let image = program(expected)?;
-    let login = program(current)?;
+pub(super) fn lock(expected: &[u8], current: &[u8]) -> Option<(Launch, Vec<File>)> {
+    let (image, _) = program(expected)?;
+    let (login, actual) = program(current)?;
     if !image[..3].eq_ignore_ascii_case(&login[..3])
         || image.split('\\').count() != login.split('\\').count()
     {
@@ -139,5 +148,5 @@ pub(super) fn lock(expected: &[u8], current: &[u8]) -> Option<Vec<File>> {
         }
         held.push(file);
     }
-    Some(held)
+    Some((actual, held))
 }

@@ -169,9 +169,15 @@ impl Desktop {
         #[cfg(windows)]
         if let Some(check) = &self.health.local {
             use startup::State;
-            return match check.startup {
+            return match check.startup.state {
                 State::Off => row("已关闭", Quiet),
-                State::Registered => row("已登记", Good),
+                State::Registered => {
+                    if check.startup.launch == Some(startup::Launch::Window) {
+                        row("已登记 · 显示主窗口", Good)
+                    } else {
+                        row("已登记 · 最小化到托盘", Good)
+                    }
+                }
                 State::DisabledByWindows => {
                     row("系统已禁用", Warn).note("可从设置打开 Windows 启动应用并恢复。")
                 }

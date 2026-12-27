@@ -1,4 +1,4 @@
-use super::{Error, LIMIT, State, apply, approval, command};
+use super::{Change, Error, LIMIT, Launch, Registration, State, apply, approval, command, encode};
 use std::{
     fs::File,
     ptr::{null, null_mut},
@@ -21,12 +21,15 @@ mod alias;
 const NAME: PCWSTR = w!("NekoStatusDesktopRust");
 const APPROVAL: &[PCWSTR] = &[w!("Explorer"), w!("StartupApproved"), w!("Run")];
 
-pub(super) fn visit(action: Option<bool>, current: &impl Fn() -> bool) -> Result<State, Error> {
+pub(super) fn visit(
+    action: Option<Change>,
+    current: &impl Fn() -> bool,
+) -> Result<Registration, Error> {
     let exe = std::env::current_exe().map_err(|_| Error::Unavailable)?;
     if !exe.is_absolute() {
         return Err(Error::Unavailable);
     }
-    let expected = command(exe.to_str().ok_or(Error::Unavailable)?)?;
+    let commands = Commands::new(exe.to_str().ok_or(Error::Unavailable)?)?;
     let version = open(
         HKEY_CURRENT_USER,
         &[
@@ -38,7 +41,38 @@ pub(super) fn visit(action: Option<bool>, current: &impl Fn() -> bool) -> Result
         None,
     )?
     .ok_or(Error::Unavailable)?;
-    checked_item(version.0, &expected, action, current)
+    registration(version.0, &commands, action, current)
+}
+
+struct Commands {
+    tray: Vec<u8>,
+    window: Vec<u8>,
+}
+
+impl Commands {
+    fn new(path: &str) -> Result<Self, Error> {
+        Ok(Self {
+            tray: command(path)?,
+            window: encode(path, "--foreground")?,
+        })
+    }
+
+    fn get(&self, launch: Launch) -> &[u8] {
+        match launch {
+            Launch::Tray => &self.tray,
+            Launch::Window => &self.window,
+        }
+    }
+
+    fn recognize(&self, bytes: &[u8]) -> Option<(Launch, Vec<File>)> {
+        if bytes == self.tray.as_slice() {
+            return Some((Launch::Tray, Vec::new()));
+        }
+        if bytes == self.window.as_slice() {
+            return Some((Launch::Window, Vec::new()));
+        }
+        alias::lock(&self.tray, bytes)
+    }
 }
 
 struct Key(HKEY);
@@ -144,24 +178,21 @@ impl Key {
             _ => Err(Error::Unavailable),
         }
     }
+}
 
-    fn state(&self, expected: &[u8]) -> Result<(State, Vec<File>), Error> {
-        let state = match self.read() {
-            Ok(None) => State::Off,
-            Ok(Some((REG_SZ, data))) if data == expected => State::Registered,
-            Ok(Some((REG_SZ, data))) => {
-                if let Some(held) = alias::lock(expected, &data)
-                    && self.read()? == Some((REG_SZ, data))
-                {
-                    return Ok((State::Registered, held));
-                }
-                State::Other
-            }
-            Ok(Some(_)) | Err(Error::Other) => State::Other,
-            Err(error) => return Err(error),
-        };
-        Ok((state, Vec::new()))
-    }
+#[cfg(test)]
+fn checked_item(
+    version: HKEY,
+    expected: &[u8],
+    action: Option<bool>,
+    authorized: &impl Fn() -> bool,
+) -> Result<State, Error> {
+    let (path, mode) = alias::program(expected).ok_or(Error::Unavailable)?;
+    let change = action.map(|enable| Change {
+        before: (!enable).then_some(mode),
+        after: enable.then_some(mode),
+    });
+    registration(version, &Commands::new(&path)?, change, authorized).map(|entry| entry.state)
 }
 
 #[cfg(test)]
@@ -169,36 +200,65 @@ fn item(version: HKEY, expected: &[u8], action: Option<bool>) -> Result<State, E
     checked_item(version, expected, action, &|| true)
 }
 
-fn checked_item(
+fn registration(
     version: HKEY,
-    expected: &[u8],
-    action: Option<bool>,
+    commands: &Commands,
+    action: Option<Change>,
     authorized: &impl Fn() -> bool,
-) -> Result<State, Error> {
+) -> Result<Registration, Error> {
     if action.is_some() && !authorized() {
         return Err(Error::Unavailable);
     }
-    let Some(run) = open(version, &[w!("Run")], action)? else {
-        return Ok(State::Off);
+    let create = action.map(|edit| edit.before.is_none() && edit.after.is_some());
+    let Some(run) = open(version, &[w!("Run")], create)? else {
+        if action.is_some_and(|edit| edit.after.is_some()) {
+            return Err(Error::Other);
+        }
+        return Ok(Registration {
+            state: State::Off,
+            launch: None,
+        });
     };
-    let (current, _held) = run.state(expected)?;
-    let state = apply(current, action, |enable| {
-        // The file identity and registry reads may outlive the window.
+    let original = match run.read() {
+        Ok(value) => value,
+        Err(Error::Other) if action.is_none() => {
+            return Ok(Registration {
+                state: State::Other,
+                launch: None,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let (current, launch, _held) = match &original {
+        None => (State::Off, None, Vec::new()),
+        Some((REG_SZ, bytes)) => {
+            if let Some((mode, held)) = commands.recognize(bytes)
+                && run.read()? == original
+            {
+                (State::Registered, Some(mode), held)
+            } else {
+                (State::Other, None, Vec::new())
+            }
+        }
+        _ => (State::Other, None, Vec::new()),
+    };
+    let desired = action.map_or(launch, |edit| edit.after);
+    if action.is_some_and(|edit| edit.before != launch && edit.after != launch) {
+        return Err(Error::Other);
+    }
+    let write = |enable| {
+        if run.read()? != original {
+            return Err(Error::Other);
+        }
         if !authorized() {
             return Err(Error::Unavailable);
         }
+        let expected = desired.map(|mode| commands.get(mode));
         // SAFETY: inspect, edit and verify the same open key and fixed name.
-        // The exact REG_SZ command is bounded and includes its UTF-16 terminator.
+        // Both REG_SZ commands include the terminator and fit the Run limit.
         let code = unsafe {
-            if enable {
-                RegSetValueExW(
-                    run.0,
-                    NAME,
-                    0,
-                    REG_SZ,
-                    expected.as_ptr(),
-                    expected.len() as u32,
-                )
+            if let Some(bytes) = expected {
+                RegSetValueExW(run.0, NAME, 0, REG_SZ, bytes.as_ptr(), bytes.len() as u32)
             } else {
                 RegDeleteValueW(run.0, NAME)
             }
@@ -207,23 +267,37 @@ fn checked_item(
             return Err(Error::Save);
         }
         match run.read() {
-            Ok(Some((REG_SZ, data))) if enable && data == expected => Ok(State::Registered),
+            Ok(Some((REG_SZ, data))) if enable && expected == Some(data.as_slice()) => {
+                Ok(State::Registered)
+            }
             Ok(None) if !enable => Ok(State::Off),
             _ => Err(Error::Save),
         }
-    })?;
+    };
+    let state = if launch.is_some() && desired.is_some() && launch != desired {
+        write(true)?
+    } else {
+        apply(current, action.map(|edit| edit.after.is_some()), write)?
+    };
     if !state.registered() {
-        return Ok(state);
+        return Ok(Registration {
+            state,
+            launch: None,
+        });
     }
     let hint = match open(version, APPROVAL, None) {
         Ok(Some(key)) => key.read(),
         Ok(None) => Ok(None),
         Err(e) => Err(e),
     };
-    Ok(match hint {
+    let state = match hint {
         Ok(None) => State::Registered,
         Ok(Some((REG_BINARY, data))) => approval(&data),
         _ => State::Unconfirmed,
+    };
+    Ok(Registration {
+        state,
+        launch: desired,
     })
 }
 

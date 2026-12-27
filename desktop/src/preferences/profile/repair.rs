@@ -5,14 +5,47 @@ const STOP: &str = "无法保留原设置。请检查文件权限与可用空间
 const OLD: &str = "已有修复前的原文件，请先移到安全位置，再重试。";
 const FAILED_REPAIR: &str = "未能确认修复结果，请重新打开窗口核对。";
 
-pub(super) fn damaged(dir: &Path) -> Result<[u8; 32]> {
-    let bytes = read(&dir.join(SETTINGS), LIMIT)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Problem {
+    Missing,
+    Corrupted([u8; 32]),
+}
+
+pub(super) fn damaged(dir: &Path) -> Result<Problem> {
+    let Some(bytes) = read(&dir.join(SETTINGS), LIMIT)
         .map_err(|_| "无法安全读取原文件，请先检查文件大小与访问权限。")?
-        .ok_or("没有找到原设置，请先重新读取。")?;
+    else {
+        return if backup::present(dir)? {
+            Ok(Problem::Missing)
+        } else {
+            Err("没有找到原设置和本机备份，请先重新读取。")
+        };
+    };
     if serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_ok() {
         return Err("原文件可以读取，可能来自其他版本。请先用对应版本打开，文件已保留。");
     }
-    Ok(Sha256::digest(&*bytes).into())
+    Ok(Problem::Corrupted(Sha256::digest(&*bytes).into()))
+}
+
+// A concurrent recovery must win over our preview. Renaming with replacement
+// is only allowed for a damaged file that we preserved and recognized.
+#[cfg(windows)]
+fn publish_missing(tmp: &Path, target: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let from = wide(tmp);
+    let to = wide(target);
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err("未能创建设置。请检查权限或重新打开窗口核对已有设置。");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn publish_missing(tmp: &Path, target: &Path) -> Result<()> {
+    fs::hard_link(tmp, target).map_err(|_| CHANGED)?;
+    fs::remove_file(tmp).map_err(|_| FAILED_REPAIR)
 }
 
 fn preserve(dir: &Path, expected: [u8; 32]) -> Result<()> {
@@ -45,7 +78,7 @@ impl Profile {
     pub(super) fn repair_settings(
         &mut self,
         backup: &Backup,
-        expected: [u8; 32],
+        expected: Problem,
         valid: impl Fn() -> bool,
     ) -> Result<()> {
         if self.storage.is_some()
@@ -94,12 +127,17 @@ impl Profile {
                 return Err(CHANGED);
             }
             writer.replacing()?;
-            preserve(&dir, expected)?;
+            if let Problem::Corrupted(digest) = expected {
+                preserve(&dir, digest)?;
+            }
             if !backup.unchanged(&dir) || damaged(&dir)? != expected {
                 return Err(CHANGED);
             }
             *expected_grant = None;
-            fs::rename(&tmp, &target).map_err(|_| STOP)
+            match expected {
+                Problem::Missing => publish_missing(&tmp, &target),
+                Problem::Corrupted(_) => fs::rename(&tmp, &target).map_err(|_| STOP),
+            }
         })();
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
