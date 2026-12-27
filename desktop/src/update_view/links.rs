@@ -48,6 +48,14 @@ fn address(id: Intent) -> Option<&'static str> {
 impl Desktop {
     pub(super) fn open_project(&mut self, id: Intent, w: &Window, cx: &mut Context<Self>) {
         let Some(url) = address(id) else { return };
+        self.open_destination(url, w, cx);
+    }
+
+    pub(super) fn open_installed_apps(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.open_destination("ms-settings:appsfeatures", w, cx);
+    }
+
+    fn open_destination(&mut self, url: &'static str, w: &Window, cx: &mut Context<Self>) {
         if self.updates.checking() || matches!(self.updates.browser, Browser::Pending { .. }) {
             return;
         }

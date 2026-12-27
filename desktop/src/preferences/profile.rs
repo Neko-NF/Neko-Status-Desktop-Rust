@@ -424,6 +424,53 @@ impl Profile {
         self.save_if(prefs, interval, || true)
     }
 
+    pub(crate) fn cleanup_choices(&self) -> super::Cleanup {
+        let ordinary = super::Cleanup {
+            ordinary: true,
+            ..Default::default()
+        };
+        super::Cleanup {
+            ordinary: ordinary.apply(self.prefs) != self.prefs,
+            history: self.can_undo(),
+            updates: self.auto_updates,
+            notices: self.prefs.notifications.enabled,
+        }
+    }
+
+    pub(crate) fn cleanup_preferences(
+        &mut self,
+        choice: super::Cleanup,
+        source: &SettingsSource,
+        valid: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let allowed = self.cleanup_choices();
+        if !source.matches(self)
+            || !valid()
+            || self.rules_pending()
+            || choice == super::Cleanup::default()
+            || (choice.ordinary && !allowed.ordinary)
+            || (choice.history && !allowed.history)
+            || (choice.updates && !allowed.updates)
+            || (choice.notices && !allowed.notices)
+        {
+            return Err(CHANGED);
+        }
+        let next = Values::new(choice.apply(self.prefs), self.interval, self.rules.clone())?;
+        let undo = if choice.history {
+            None
+        } else {
+            self.undo.clone()
+        };
+        self.write(
+            next,
+            undo,
+            || true,
+            valid,
+            WriteKind::Confirmed,
+            self.auto_updates && !choice.updates,
+        )
+    }
+
     pub(crate) fn save_update_choice(
         &mut self,
         enabled: bool,

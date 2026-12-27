@@ -156,6 +156,14 @@ fn verify(
     file.sync_all()
         .and_then(|_| file.rewind())
         .map_err(|_| Failure::Storage)?;
+    verify_contents(file, offer, valid)
+}
+
+pub(super) fn verify_contents(
+    file: &mut std::fs::File,
+    offer: &Offer,
+    valid: impl Fn() -> Result<(), Failure>,
+) -> Result<(), Failure> {
     if file.metadata().map_err(|_| Failure::Storage)?.len() != offer.size {
         return Err(Failure::Integrity);
     }

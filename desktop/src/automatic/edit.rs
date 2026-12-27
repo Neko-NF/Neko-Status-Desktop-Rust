@@ -309,6 +309,14 @@ impl Desktop {
             Some(save) if save.committed() => ("正在核对保存结果…", "停止等待"),
             Some(_) => ("正在保存设置…", "取消保存"),
             None if self.profile.preferences_pending() => ("正在保存偏好…", "取消保存"),
+            None if self
+                .automatic
+                .edit
+                .as_ref()
+                .is_some_and(|edit| edit.focus == OpenCleanup) =>
+            {
+                ("正在准备清理…", "取消保存")
+            }
             None if self.page == Page::Updates => ("正在保存设置…", "取消保存"),
             None => ("正在核对启动上报…", "取消保存"),
         };

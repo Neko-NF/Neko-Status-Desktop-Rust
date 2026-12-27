@@ -99,7 +99,7 @@ impl Desktop {
                 }
                 let panel = &mut s.startup_updates.panel;
                 match reserved {
-                    Ok(true) => panel.start(false, window),
+                    Ok(true) => panel.start(Step::Check, window),
                     Ok(false) => return false,
                     Err(_) => panel.complete(Reply::Checked(Err(Failure::Storage))),
                 }

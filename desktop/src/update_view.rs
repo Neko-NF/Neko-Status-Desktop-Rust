@@ -1,6 +1,8 @@
 use super::*;
 mod licenses;
 mod links;
+mod maintenance;
+pub(super) use maintenance::Maintenance;
 mod startup;
 use crate::{
     desktop_guard as guard,
@@ -10,14 +12,22 @@ use gpui_kit::component::live_region::LiveRegion;
 pub(super) use startup::Startup;
 use std::{sync::mpsc, thread};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Check,
+    Download,
+    Locate,
+}
+
 enum Reply {
     Checked(Outcome),
     Downloaded(Result<(), Failure>),
+    Located(Result<(), Failure>),
 }
 
 struct Request {
     progress: Arc<Progress>,
-    download: bool,
+    step: Step,
     epoch: u64,
     response: mpsc::Receiver<Reply>,
 }
@@ -36,6 +46,7 @@ pub(super) struct Panel {
     result: Option<Outcome>,
     checked: Option<String>,
     saved: Option<Result<(), Failure>>,
+    located: Option<Result<(), Failure>>,
     received: u64,
     publishing: bool,
     seconds: u64,
@@ -71,7 +82,15 @@ impl Panel {
     }
 
     fn downloading(&self) -> bool {
-        self.pending.as_ref().is_some_and(|job| job.download)
+        self.pending
+            .as_ref()
+            .is_some_and(|job| job.step == Step::Download)
+    }
+
+    fn can_locate(&self) -> bool {
+        !self.checking()
+            && self.offer().is_some()
+            && matches!(self.saved, Some(Ok(()) | Err(Failure::Exists)))
     }
 
     fn has_action(&self) -> bool {
@@ -99,19 +118,26 @@ impl Panel {
                 self.result = Some(reply);
             }
             Reply::Downloaded(result) => self.saved = Some(result),
+            Reply::Located(result) => self.located = Some(result),
         }
     }
 
-    fn start(&mut self, download: bool, window: guard::Foreground) {
-        if self.checking() || update::remaining() > 0 || (download && !self.can_download()) {
-            return;
+    fn start(&mut self, step: Step, window: guard::Foreground) {
+        match step {
+            Step::Check if self.checking() || update::remaining() > 0 => return,
+            Step::Download if !self.can_download() => return,
+            Step::Locate if !self.can_locate() => return,
+            _ => (),
         }
-        if !download {
+        if step == Step::Check {
             self.checked = None;
             self.result = None;
         }
         let package = self.offer().cloned();
-        self.saved = None;
+        if step != Step::Locate {
+            self.saved = None;
+        }
+        self.located = None;
         self.received = 0;
         let epoch = guard::generation();
         let progress = Arc::new(Progress::default());
@@ -119,17 +145,21 @@ impl Panel {
         let (send, response) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name(
-                if download {
-                    "download-update"
-                } else {
-                    "check-update"
+                match step {
+                    Step::Download => "download-update",
+                    Step::Check => "check-update",
+                    Step::Locate => "locate-update",
                 }
                 .into(),
             )
             .spawn(move || {
                 let session = || epoch == guard::generation() && window.valid();
                 let result = if let Some(package) = package {
-                    Reply::Downloaded(update::download(&package, &signal, session))
+                    if step == Step::Locate {
+                        Reply::Located(update::locate(&package, || signal.active() && session()))
+                    } else {
+                        Reply::Downloaded(update::download(&package, &signal, session))
+                    }
                 } else if session() {
                     Reply::Checked(update::check(|| signal.active() && session()))
                 } else {
@@ -139,7 +169,7 @@ impl Panel {
             });
         let job = Request {
             progress,
-            download,
+            step,
             epoch,
             response,
         };
@@ -180,10 +210,10 @@ impl Panel {
 
 impl Request {
     fn failure(&self, reason: Failure) -> Reply {
-        if self.download {
-            Reply::Downloaded(Err(reason))
-        } else {
-            Reply::Checked(Err(reason))
+        match self.step {
+            Step::Check => Reply::Checked(Err(reason)),
+            Step::Download => Reply::Downloaded(Err(reason)),
+            Step::Locate => Reply::Located(Err(reason)),
         }
     }
 }
@@ -206,6 +236,8 @@ impl Desktop {
     pub(super) fn update_title(&self) -> &'static str {
         if let Some(reader) = &self.updates.reader {
             reader.title()
+        } else if self.maintaining() {
+            "版本维护"
         } else if self.updates_enabled() {
             "更新中心"
         } else {
@@ -219,6 +251,7 @@ impl Desktop {
 
     pub(super) fn update_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Updates
+            || self.maintaining()
             || self.ask_close
             || !self.updates_enabled()
             || !w.is_window_active()
@@ -234,9 +267,14 @@ impl Desktop {
             return;
         }
         match id {
-            CheckUpdate | DownloadUpdate => self
-                .updates
-                .start(id == DownloadUpdate, guard::Foreground::read(w)),
+            CheckUpdate | DownloadUpdate | LocateUpdate => self.updates.start(
+                match id {
+                    DownloadUpdate => Step::Download,
+                    LocateUpdate => Step::Locate,
+                    _ => Step::Check,
+                },
+                guard::Foreground::read(w),
+            ),
             StopUpdate => self.updates.cancel(),
             AutoUpdates | DisableAutoUpdates => {
                 return self.change_auto_updates(id == AutoUpdates, w, cx);
@@ -257,7 +295,9 @@ impl Desktop {
     pub(super) fn sync_updates(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.sync_startup_updates(w, cx);
         if self.page != Page::Updates {
-            self.updates = Panel::default();
+            if self.maintenance_section().is_none() {
+                self.updates = Panel::default();
+            }
             return;
         }
         if self.ask_close || !w.is_visible() || !w.is_window_active() {
@@ -308,6 +348,9 @@ impl Desktop {
         if let Some(reader) = &self.updates.reader {
             return body.child(self.reader_view(reader, card, narrow, cx));
         }
+        if self.maintaining() {
+            return self.maintenance_view(body, card, narrow, cx);
+        }
         let track = match env!("CARGO_PKG_VERSION_PRE") {
             "" => "稳定版",
             pre if pre.starts_with("dev.") => "开发版",
@@ -340,7 +383,8 @@ impl Desktop {
                 .child(text("稳定版 · GitHub", 14., p.quiet)),
         );
         let (id, label) = match (&panel.pending, &panel.result) {
-            (Some(job), _) if job.download => (StopUpdate, "取消下载"),
+            (Some(job), _) if job.step == Step::Locate => (StopUpdate, "取消定位"),
+            (Some(job), _) if job.step == Step::Download => (StopUpdate, "取消下载"),
             (Some(_), _) => (StopUpdate, "取消检查"),
             (_, Some(Err(Failure::Cancelled)) | None) => (CheckUpdate, "检查更新"),
             (_, Some(Err(_))) => (CheckUpdate, "重试"),
@@ -366,6 +410,21 @@ impl Desktop {
             .child(div().w_full().h(dp(1.)).bg(rgb(p.line)))
             .child(controls)
             .child(self.auto_updates_control(cx))
+            .when(!panel.checking(), |e| {
+                e.child(
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap(dp(8.))
+                        .child(text("升级、回退与卸载", 14., p.text))
+                        .child(
+                            self.button(VersionMaintenance, "版本维护", false, cx)
+                                .child("版本维护")
+                                .a11y_disabled(false),
+                        ),
+                )
+            })
             .when(!panel.checking(), |e| {
                 e.child(
                     row()
@@ -501,6 +560,32 @@ impl Desktop {
                 ("未能下载更新，请稍后重试。", p.danger)
             }
         };
+        let status = if panel
+            .pending
+            .as_ref()
+            .is_some_and(|r| r.step == Step::Locate)
+        {
+            ("正在核对「下载」中的便携包…", p.accent)
+        } else {
+            match panel.located {
+                None => status,
+                Some(Ok(())) => (
+                    "文件与发布记录一致，已请求在资源管理器中显示。尚未验证发布者签名。",
+                    p.success,
+                ),
+                Some(Err(Failure::Integrity)) => (
+                    "同名文件与发布记录不符，请勿使用。请移走后重新下载。",
+                    p.danger,
+                ),
+                Some(Err(Failure::Cancelled)) => ("已停止定位。可以在「下载」中查看。", p.quiet),
+                Some(Err(Failure::Timeout)) => ("定位超时，请稍后重试。", p.warning),
+                Some(Err(Failure::Storage)) => (
+                    "无法读取同名文件。若已移动或删除，可重新检查更新。",
+                    p.warning,
+                ),
+                Some(Err(_)) => ("资源管理器未响应，请稍后重试。", p.warning),
+            }
+        };
         let caption = if saving {
             format!(
                 "{} / {}  ·  {}%",
@@ -539,6 +624,20 @@ impl Desktop {
                         .line_height(dp(20.))
                         .text_color(rgb(status.1)),
                 )
+                .when(panel.can_locate(), |view| {
+                    let locate = if matches!(panel.saved, Some(Err(Failure::Exists))) {
+                        "核对并定位同名文件"
+                    } else {
+                        "在文件夹中显示"
+                    };
+                    view.child(
+                        row().child(
+                            self.button(LocateUpdate, locate, false, cx)
+                                .child(locate)
+                                .a11y_disabled(false),
+                        ),
+                    )
+                })
                 .when(can_save, |view| {
                     view.child(
                         row()
