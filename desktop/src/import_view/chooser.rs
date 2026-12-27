@@ -208,7 +208,8 @@ impl Desktop {
             || self.rehearse
             || self.host.borrow().snapshot().active
             || !(demo || (cfg!(windows) && self.persist))
-            || self.storage_unavailable()
+            || (self.storage_unavailable()
+                && (!matches!(request, Request::Local) || self.profile.saving()))
         {
             return;
         }
@@ -252,7 +253,9 @@ impl Desktop {
                     }
                     let found = request.run(demo, local.as_ref(), &fonts, &live)?;
                     if let Some(profile) = local
-                        && (!live() || !profile.current())
+                        && (!live()
+                            || ((profile.available() || !matches!(found, Found::Local(_)))
+                                && !profile.current()))
                     {
                         return Err("本机设置尚未保存或已更改，请重新打开窗口核对。");
                     }

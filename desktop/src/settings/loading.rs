@@ -311,6 +311,20 @@ impl Desktop {
         match id {
             CancelRestore if self.opening.pending.is_some() => self.fail_opening(CANCELLED, w, cx),
             RetryRestore if self.opening.problem.is_some() => self.open_settings_file(false, w, cx),
+            LocalBackups
+                if self.opening.problem == Some(FAILED)
+                    && !self.profile.saving()
+                    && cfg!(windows)
+                    && self.persist
+                    && !self.rehearse =>
+            {
+                self.opening = Opening::default();
+                self.host.borrow_mut().skip_launch();
+                self.page = Page::Settings;
+                self.keys[Back as usize].focus(w, cx);
+                self.transfer_action(LocalBackups, w, cx);
+                cx.notify();
+            }
             Home if self.opening.problem.is_some() && !self.profile.saving() => {
                 self.opening = Opening::default();
                 self.keys[Home as usize].focus(w, cx);
@@ -365,6 +379,14 @@ impl Desktop {
             } else {
                 button(CancelRestore, "取消读取")
             })
+            .when(
+                problem == Some(FAILED)
+                    && !self.profile.saving()
+                    && cfg!(windows)
+                    && self.persist
+                    && !self.rehearse,
+                |e| e.child(button(LocalBackups, "查看备份")),
+            )
             .when(problem.is_some() && !self.profile.saving(), |e| {
                 e.child(button(Home, "仅查看本机"))
             })

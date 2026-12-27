@@ -42,10 +42,12 @@ impl Desktop {
             || !cfg!(windows)
             || flag("--demo")
             || self.ask_close
-            || self.storage_unavailable()
+            || self.profile.saving()
+            || self.profile.preferences_pending()
+            || (self.storage_unavailable() && !matches!(id, LocalBackups | RecallOne | RecallTwo))
             || self.profile.rules_pending()
-            || self.save_failed
-            || self.prefs != self.profile.prefs
+            || (!self.storage_unavailable()
+                && (self.save_failed || self.prefs != self.profile.prefs))
         {
             self.expire_import("请先保存设置并核对排除名单。", w, cx);
             return;
@@ -107,7 +109,10 @@ impl Desktop {
             let preview = slot
                 .restore_values(&self.profile)
                 .and_then(|(next, seconds, rules)| {
-                    if next == self.prefs && self.interval == seconds && rules == self.profile.rules
+                    if !slot.repairs()
+                        && next == self.prefs
+                        && self.interval == seconds
+                        && rules == self.profile.rules
                     {
                         return Err("这份备份与本机设置相同，无需恢复。");
                     }
@@ -119,6 +124,7 @@ impl Desktop {
                         seconds,
                         rules,
                         approve_notifications: false,
+                        rules_confirmed: false,
                         epoch: shelf.epoch,
                         since: Instant::now(),
                     })
@@ -184,7 +190,11 @@ impl Desktop {
                 .when_else(shelf.ready(),|e| e.child(button(ConfirmBackup,action,action)),|e|e.child(text(action,14.,p.quiet).a11y_disabled(true))));
         }
         panel = panel.child(text(
-            "恢复时会保留现有排除项。想保留当前设置，可以先存到另一个位置。",
+            if self.storage_unavailable() {
+                "原设置已损坏。请选一份备份，核对排除名单后再修复。"
+            } else {
+                "恢复时会保留现有排除项。想保留当前设置，可以先存到另一个位置。"
+            },
             14.,
             p.quiet,
         ));
@@ -239,9 +249,16 @@ impl Desktop {
                                     .gap(dp(8.))
                                     .flex_wrap()
                                     .child(button(recall, restore_name, "预览恢复"))
-                                    .child(button(store, save_name, "替换"))
-                                    .child(button(erase, delete_name, "删除")),
+                                    .when(!slot.repairs(), |e| {
+                                        e.child(button(store, save_name, "替换")).child(button(
+                                            erase,
+                                            delete_name,
+                                            "删除",
+                                        ))
+                                    }),
                             );
+                    } else if slot.repairs() {
+                        line = line.child(text("尚无备份", 14., p.quiet));
                     } else {
                         line = line.child(row().child(button(store, save_name, "备份当前设置")));
                     }

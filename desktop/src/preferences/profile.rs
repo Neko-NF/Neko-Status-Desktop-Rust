@@ -19,6 +19,7 @@ use std::{
 };
 
 mod backup;
+mod repair;
 pub(crate) use backup::{Backup, Backups};
 mod ordinary;
 mod saving;
