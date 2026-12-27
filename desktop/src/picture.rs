@@ -117,13 +117,15 @@ enum Step {
     #[default]
     Closed,
     Choose,
+    Preparing(preferences::FileCheck, Method),
     Capture(Taking),
     Restoring {
         since: Start,
         result: Captured,
     },
+    Inspecting(preferences::FileCheck, (manual::Frame, PixelsBgra), Start),
     Review(Preview),
-    Checking(device::preflight::Preflight, Box<single::Request>, Start),
+    Checking(device::preflight::ShareCheck, Box<single::Request>, Start),
     Sending(single::Transfer, Start),
     Done(single::Feedback),
 }
@@ -133,12 +135,16 @@ pub(super) struct Panel {
     epoch: u64,
     hwnd: isize,
     recipient: Option<(uuid::Uuid, String)>,
+    source: Option<preferences::SettingsSource>,
     task: Option<Task<()>>,
 }
 
 impl Panel {
     pub fn open(&self) -> bool {
         !matches!(self.step, Step::Closed)
+    }
+    pub(crate) fn preparing(&self) -> bool {
+        matches!(self.step, Step::Preparing(..))
     }
     pub(super) fn sending(&self) -> bool {
         matches!(self.step, Step::Checking(..) | Step::Sending(..))
@@ -155,7 +161,10 @@ impl Panel {
         match self.step {
             Step::Closed => 0,
             Step::Choose => 1,
-            Step::Capture(_) | Step::Restoring { .. } => 2,
+            Step::Preparing(..)
+            | Step::Capture(_)
+            | Step::Restoring { .. }
+            | Step::Inspecting(..) => 2,
             Step::Review(_) => 3,
             Step::Checking(..) | Step::Sending(..) => 4,
             Step::Done(_) => 5,
@@ -186,7 +195,12 @@ impl Desktop {
     pub(super) fn picture_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(
             self.picture.step,
-            Step::Choose | Step::Review(_) | Step::Checking(..) | Step::Sending(..)
+            Step::Choose
+                | Step::Preparing(..)
+                | Step::Inspecting(..)
+                | Step::Review(_)
+                | Step::Checking(..)
+                | Step::Sending(..)
         ) {
             self.clear_picture(w);
             self.keys[Privacy as usize].focus(w, cx);
@@ -219,20 +233,41 @@ impl Desktop {
     fn start_picture(&mut self, method: Method, w: &Window) -> Result<(), &'static str> {
         let window = guard::Foreground::read(w);
         let epoch = self.picture.epoch;
-        let hwnd = window.handle();
         if !self.ready_for_picture()
             || !trigger::preview_allowed(window)
             || epoch != guard::generation()
-            || !self
-                .profile
-                .prepare_grant(|| trigger::preview_allowed(window) && epoch == guard::generation())
+        {
+            return Err(UNAVAILABLE);
+        }
+        let check = self.profile.prepare_file(move || {
+            trigger::preview_allowed(window) && epoch == guard::generation()
+        })?;
+        self.picture.hwnd = window.handle();
+        self.picture.recipient = self.target();
+        self.picture.step = Step::Preparing(check, method);
+        Ok(())
+    }
+
+    fn take_picture(
+        &mut self,
+        method: Method,
+        file: preferences::FileProof,
+        window: guard::Foreground,
+    ) -> Result<(), &'static str> {
+        let epoch = self.picture.epoch;
+        let hwnd = self.picture.hwnd;
+        if !self.ready_for_picture()
+            || self.target() != self.picture.recipient
+            || !trigger::preview_allowed(window)
+            || window.handle() != hwnd
+            || epoch != guard::generation()
+            || !file.matches(&self.profile)
         {
             return Err(UNAVAILABLE);
         }
         let read = self.profile.share_reader().ok_or(UNAVAILABLE)?;
         let rules = self.profile.rules.clone();
-        self.picture.hwnd = hwnd;
-        self.picture.recipient = self.target();
+        self.picture.source = Some(self.profile.settings_source());
         let start = Start::now();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -269,8 +304,11 @@ impl Desktop {
             || window.handle() != self.picture.hwnd
             || self.picture.epoch != guard::generation()
             || self.target() != self.picture.recipient
-            || !self.profile.current()
-            || !trigger::preview_allowed(window)
+            || !self
+                .picture
+                .source
+                .as_ref()
+                .is_some_and(|s| s.matches(&self.profile))
         {
             return Err(DISCARD);
         }
@@ -292,7 +330,7 @@ impl Desktop {
         };
         // Keep the approved image in the window until the OS has replied.
         // Leaving the view can still drop it immediately during a stalled read.
-        let check = device::preflight::Preflight::begin(&self.host.borrow(), request.epoch)?;
+        let check = device::preflight::ShareCheck::begin(&self.host.borrow(), request.epoch, None)?;
         self.picture.step = Step::Checking(check, Box::new(request), start);
         Ok(())
     }

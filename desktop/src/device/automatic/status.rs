@@ -1,5 +1,6 @@
 //! Read-only menu status. A result cannot arm a countdown or change a grant.
 use super::*;
+use crate::preferences::FileCheck;
 
 const DELAYED: &str = "暂时无法确认启动上报状态，请稍后重试。";
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -14,6 +15,7 @@ impl Drop for Reader {
 
 pub(crate) struct Status {
     receiver: Receiver<Result<Option<Ticket>, Storage>>,
+    pending: Option<(Ticket, FileCheck)>,
     epoch: u64,
     identity: Option<uuid::Uuid>,
     state: State,
@@ -31,6 +33,7 @@ impl Status {
         let (send, receiver) = mpsc::sync_channel(1);
         let request = Self {
             receiver,
+            pending: None,
             identity: host.identity.as_ref().map(|id| id.id),
             state: host.state,
             started: Instant::now(),
@@ -53,7 +56,7 @@ impl Status {
     }
 
     pub fn poll(
-        &self,
+        &mut self,
         host: &Device,
         profile: &Profile,
     ) -> Option<Result<Option<(Ticket, Plan)>, &'static str>> {
@@ -68,11 +71,26 @@ impl Status {
         if profile.preferences_pending() {
             return None;
         }
-        match self.receiver.try_recv() {
-            Ok(observed) => Some(host.resolve_startup(observed, profile)),
-            Err(TryRecvError::Disconnected) => Some(Err(DELAYED)),
-            Err(TryRecvError::Empty) => None,
+        if self.pending.is_none() {
+            let ticket = match self.receiver.try_recv() {
+                Ok(Ok(Some(ticket))) => ticket,
+                Ok(Ok(None)) => return Some(Ok(None)),
+                Ok(Err(error)) => return Some(Err(storage_message(error))),
+                Err(TryRecvError::Disconnected) => return Some(Err(DELAYED)),
+                Err(TryRecvError::Empty) => return None,
+            };
+            match profile.check_file() {
+                Ok(check) => self.pending = Some((ticket, check)),
+                Err(_) => return Some(Err(CHANGED)),
+            }
         }
+        let (_, check) = self.pending.as_ref()?;
+        let result = check.poll_read(profile)?;
+        let (ticket, _) = self.pending.take()?;
+        Some(match result {
+            Ok(proof) if proof.matches(profile) => host.resolve_startup(Ok(Some(ticket)), profile),
+            _ => Err(CHANGED),
+        })
     }
 }
 

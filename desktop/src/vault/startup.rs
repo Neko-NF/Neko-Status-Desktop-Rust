@@ -67,6 +67,12 @@ impl Ticket {
         self.version.binding().is_some_and(|value| value == bytes)
     }
 
+    // Foreground half of a worker-verified file handoff.
+    pub(crate) fn checked_plan(&self, profile: &Profile) -> Option<Plan> {
+        (profile.ready_to_share() && !profile.rules_pending() && self.choice.matches(profile))
+            .then_some(self.choice.plan)
+    }
+
     pub fn plan(&self, profile: &Profile) -> Option<Plan> {
         (self.choice.matches(profile) && usable(profile)).then_some(self.choice.plan)
     }

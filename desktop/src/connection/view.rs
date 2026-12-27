@@ -1,6 +1,10 @@
 use super::*;
 
 fn waiting(label: &'static str, p: Ink) -> impl IntoElement {
+    waiting_for(label, p, None)
+}
+
+fn waiting_for(label: &'static str, p: Ink, reason: Option<&'static str>) -> impl IntoElement {
     row()
         .h(dp(36.))
         .flex_none()
@@ -15,6 +19,7 @@ fn waiting(label: &'static str, p: Ink) -> impl IntoElement {
         .id("confirm-wait")
         .role(Role::Button)
         .aria_label(label)
+        .when_some(reason, |e, reason| e.aria_description(reason))
         .child(label)
         .a11y_disabled(true)
 }
@@ -61,7 +66,19 @@ impl Desktop {
             div()
                 .py(dp(8.))
                 .my(dp(-8.))
-                .child(self.button(id, label, false, cx).child(label))
+                .child(
+                    self.button(id, label, false, cx)
+                        .when(id == StartShare, |b| {
+                            b.aria_description(if *startup {
+                                "只核对设备，确认后才会记住启动授权。"
+                            } else if preview {
+                                "离线示例，不会发送数据。"
+                            } else {
+                                "开始前会核对设备，之后按所选范围上报。"
+                            })
+                        })
+                        .child(label),
+                )
                 .a11y_disabled(false)
         };
         let action = if *startup {
@@ -163,7 +180,16 @@ impl Desktop {
                         if *base && available && since.is_none() && !needs_review && !too_short {
                             button(StartShare, action).into_any_element()
                         } else {
-                            waiting(action, p).into_any_element()
+                            let reason = if !*base {
+                                "请先勾选设备状态。"
+                            } else if needs_review {
+                                "请先核对排除名单。"
+                            } else if too_short {
+                                "请延长上报时长，或缩短上报间隔。"
+                            } else {
+                                "暂时无法开始，请稍候。"
+                            };
+                            waiting_for(action, p, Some(reason)).into_any_element()
                         },
                     ),
             );
@@ -282,6 +308,7 @@ impl Desktop {
         let title = match self.connect.stage {
             Step::Servers(ref list) => return self.server_panel(panel, list, cx),
             Step::Preflight(..) => "正在核对本机凭据",
+            Step::CheckingFile(_) => "正在核对本机设置",
             Step::Saving(_) => "正在保存设备密钥",
             Step::Closed if state == State::Local && host.saving() => "正在清理本机密钥",
             Step::Consent { startup: true, .. } => "启动后上报",
@@ -350,6 +377,9 @@ impl Desktop {
                 .child(actions().child(button(CancelDevice, "取消配对"))),
             Step::Closed if state == State::Local && host.saving() => panel
                 .child(note("未完成配对。正在核对是否已清理本机密钥。")),
+            Step::CheckingFile(_) => panel
+                .child(note("尚未开始上报。"))
+                .child(actions().child(button(CancelDevice, "取消"))),
             Step::Preflight(_, action, _) => panel
                 .child(note(match action {
                     StartShare => "尚未开始上报。",
@@ -395,6 +425,11 @@ impl Desktop {
                     } else {
                         fields.child(
                             row()
+                                .id(("disabled-scope", id as usize))
+                                .role(Role::CheckBox)
+                                .aria_label(name)
+                                .aria_description("请先勾选设备状态。")
+                                .aria_toggled(false.into())
                                 .h(dp(36.))
                                 .px(dp(17.))
                                 .rounded(dp(8.))

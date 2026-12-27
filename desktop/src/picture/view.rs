@@ -88,6 +88,13 @@ impl Desktop {
                 .when(self.target().is_none(), |e| {
                     e.child(note("当前未配对，只能在本机预览。"))
                 }),
+            Step::Preparing(..) | Step::Inspecting(..) => panel
+                .child(self.picture_title("正在核对排除名单"))
+                .child(controls().child(cancel(if self.picture.preparing() {
+                    "取消截图"
+                } else {
+                    "丢弃截图"
+                }))),
             Step::Capture(_) | Step::Restoring { .. } => panel
                 .child(self.picture_title("主屏截图"))
                 .child(note(
@@ -100,7 +107,7 @@ impl Desktop {
                 .child(controls().child(cancel("取消截图"))),
             Step::Review(view) => self.review_picture(panel, view, w, cx),
             Step::Checking(..) => panel
-                .child(self.picture_title("正在核对本机凭据"))
+                .child(self.picture_title("正在核对设备和排除名单"))
                 .child(note("截图尚未发出。"))
                 .child(controls().child(cancel("停止发送"))),
             Step::Sending(..) => {

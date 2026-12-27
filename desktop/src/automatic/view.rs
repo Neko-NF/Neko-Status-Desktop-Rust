@@ -16,6 +16,16 @@ impl Panel {
 impl Desktop {
     fn auto_button(&self, id: Intent, label: &'static str, cx: &Context<Self>) -> AnyElement {
         self.button(id, label, false, cx)
+            .when(
+                matches!(self.automatic.phase, Phase::Countdown(_)),
+                |b| match id {
+                    CancelStartup => {
+                        b.aria_description("按 Esc 取消本次上报，保留以后的启动设置。")
+                    }
+                    ForgetStartup => b.aria_description("取消本次上报，以后启动时也不上报。"),
+                    _ => b,
+                },
+            )
             .when(id != SaveStartup, |e| e.border_color(rgb(self.ink.muted)))
             .child(label)
             .a11y_disabled(false)
@@ -133,11 +143,12 @@ impl Desktop {
         if let Some((message, warning)) = self.automatic.note
             && !matches!(&self.automatic.stored,Stored::Unknown(reason) if *reason == message)
         {
-            panel = panel.child(text(
-                message,
-                13.,
-                if warning { p.warning } else { p.quiet },
-            ));
+            panel = panel.child(
+                gpui_kit::component::live_region::LiveRegion::new("startup-result", message)
+                    .text_size(dp(13.))
+                    .line_height(dp(19.))
+                    .text_color(rgb(if warning { p.warning } else { p.quiet })),
+            );
         }
         left.child(panel)
     }
@@ -211,6 +222,15 @@ impl Desktop {
         let content = match &self.automatic.phase {
             Phase::Countdown(pending) => {
                 let left = pending.left;
+                let message = if pending.preflight.is_some() {
+                    "正在核对启动上报授权，按 Esc 可取消。"
+                } else if pending.counter.is_none() {
+                    ""
+                } else if left <= 5 {
+                    "启动上报倒计时进入最后 5 秒，按 Esc 可取消。"
+                } else {
+                    "启动上报倒计时已开始，按 Esc 可取消。"
+                };
                 let label = if pending.preflight.is_some() {
                     "正在核对启动上报授权".to_owned()
                 } else {
@@ -230,6 +250,7 @@ impl Desktop {
                     );
                 let panel = panel
                     .relative()
+                    .child(accessibility::announcement("startup-countdown", message).assertive())
                     .child(title(label))
                     .child(progress)
                     .child(target());

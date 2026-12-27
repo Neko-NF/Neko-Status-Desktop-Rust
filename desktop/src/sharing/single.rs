@@ -72,7 +72,7 @@ impl Sharing {
             || !protocol::valid_key(key)
             || protocol::origin(origin).as_deref() != Some(origin)
             || profile.rules_pending()
-            || !profile.current()
+            || !profile.ready_to_share()
         {
             return Err(CHECK);
         }

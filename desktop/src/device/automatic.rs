@@ -91,7 +91,7 @@ impl Device {
         if self.state != (State::Paired { remembered: true }) {
             return Err(CHANGED);
         }
-        let plan = ticket.plan(profile).ok_or(CHANGED)?;
+        let plan = ticket.checked_plan(profile).ok_or(CHANGED)?;
         Ok(Some((ticket, plan)))
     }
 
@@ -105,7 +105,7 @@ impl Device {
         if self.state != (State::Paired { remembered: true })
             || self.sharing.active()
             || !window.valid()
-            || !profile.current()
+            || !profile.ready_to_share()
             || profile.rules_pending()
             || epoch != guard::generation()
         {

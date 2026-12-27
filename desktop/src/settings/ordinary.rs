@@ -3,6 +3,7 @@ use super::*;
 impl Desktop {
     pub(crate) fn save_preferences(&mut self, cx: &mut Context<Self>) {
         if self.persist {
+            self.save_result = None;
             self.save_failed = !self.profile.queue_display(self.prefs);
             if self.save_failed && !self.profile.available() {
                 self.host.borrow_mut().pause();
@@ -31,6 +32,9 @@ impl Desktop {
                 let pending = weak.update(cx, |s, cx| {
                     if let Some(saved) = s.profile.finish_preferences() {
                         s.save_failed = !saved;
+                        if s.page == Page::Settings {
+                            s.save_result = Some(saved);
+                        }
                         if !saved && !s.profile.available() {
                             s.host.borrow_mut().pause();
                         }

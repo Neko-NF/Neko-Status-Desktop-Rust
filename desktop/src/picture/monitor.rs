@@ -27,8 +27,10 @@ impl Desktop {
                             cx.notify()
                         }
                         let clock = match &s.picture.step {
-                            Step::Capture(_)
+                            Step::Preparing(..)
+                            | Step::Capture(_)
                             | Step::Restoring { .. }
+                            | Step::Inspecting(..)
                             | Step::Checking(..)
                             | Step::Sending(..) => None,
                             Step::Review(p) => Some((p.start.remaining(SECONDS), p.can_send())),
@@ -66,7 +68,36 @@ impl Desktop {
             self.clear_picture(w);
             return true;
         }
+        if matches!(
+            self.picture.step,
+            Step::Inspecting(..) | Step::Review(_) | Step::Checking(..)
+        ) && (!self
+            .picture
+            .source
+            .as_ref()
+            .is_some_and(|s| s.matches(&self.profile))
+            || !self.ready_for_picture()
+            || self.target() != self.picture.recipient)
+        {
+            self.picture.fail(DISCARD, w);
+            return true;
+        }
         match &mut self.picture.step {
+            Step::Preparing(check, method) => {
+                if !foreground() {
+                    self.clear_picture(w);
+                    return true;
+                }
+                let method = *method;
+                let Some(result) = check.poll(&mut self.profile) else {
+                    return false;
+                };
+                if let Err(reason) = result.and_then(|file| self.take_picture(method, file, window))
+                {
+                    self.picture.fail(reason, w);
+                }
+                true
+            }
             Step::Capture(worker) => {
                 let mut result = match worker.rx.try_recv() {
                     Ok(result) => result,
@@ -96,13 +127,31 @@ impl Desktop {
                 if !foreground() {
                     return false;
                 }
-                let Step::Restoring { result, .. } = self.picture.take(w) else {
+                let Step::Restoring { result, since } = self.picture.take(w) else {
                     return false;
                 };
-                let preview = result.and_then(|(frame, pixels)| {
-                    if !self.ready_for_picture()
-                        || self.target() != self.picture.recipient
-                        || !self.profile.current()
+                match result.and_then(|frame| {
+                    let check = self.profile.check_file()?;
+                    Ok(Step::Inspecting(check, frame, since))
+                }) {
+                    Ok(pending) => self.picture.step = pending,
+                    Err(reason) => self.picture.fail(reason, w),
+                }
+                true
+            }
+            Step::Inspecting(check, _, since) => {
+                if !foreground() || since.remaining(15) == 0 {
+                    self.picture.fail(DISCARD, w);
+                    return true;
+                }
+                let Some(result) = check.poll_read(&self.profile) else {
+                    return false;
+                };
+                let Step::Inspecting(_, (frame, pixels), _) = self.picture.take(w) else {
+                    return false;
+                };
+                let preview = result.and_then(|file| {
+                    if !file.matches(&self.profile)
                         || !trigger::preview_allowed(window)
                         || epoch != guard::generation()
                     {
@@ -144,7 +193,7 @@ impl Desktop {
                     self.picture.fail(DISCARD, w);
                     return true;
                 }
-                let Some(result) = check.poll(&mut self.host.borrow_mut()) else {
+                let Some(result) = check.poll(&mut self.host.borrow_mut(), &self.profile) else {
                     return false;
                 };
                 let Step::Checking(_, request, start) = self.picture.take(w) else {

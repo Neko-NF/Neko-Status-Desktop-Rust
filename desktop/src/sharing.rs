@@ -51,6 +51,7 @@ pub struct Snapshot {
     pub start_issue: Option<&'static str>,
     pub can_retry: bool,
     pub status: &'static str,
+    pub(crate) spoken_status: &'static str,
     pub detail: String,
     pub receipt: String,
     pub scope: Scope,
@@ -264,7 +265,7 @@ impl Sharing {
             || protocol::origin(origin).as_deref() != Some(origin)
             || !protocol::valid_key(key)
             || (scope.any() && profile.rules_pending())
-            || !profile.current()
+            || !profile.ready_to_share()
         {
             return false;
         }
@@ -272,7 +273,7 @@ impl Sharing {
             return false;
         };
         let startup = if let Some((ticket, area)) = startup {
-            let Some(plan) = ticket.plan(profile) else {
+            let Some(plan) = ticket.checked_plan(profile) else {
                 return false;
             };
             if plan.minutes != minutes || plan.scope != scope || lock(&self.state).cooldown(origin)

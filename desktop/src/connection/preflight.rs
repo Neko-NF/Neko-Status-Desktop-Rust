@@ -1,9 +1,20 @@
 use super::*;
 use device::preflight::Preflight;
 
+pub(super) struct PendingFile {
+    check: preferences::FileCheck,
+    verified: Option<device::preflight::Verified>,
+    recipient: uuid::Uuid,
+    form: Step,
+}
+
 impl Form {
+    pub(crate) fn checking_file(&self) -> bool {
+        matches!(self.stage, Step::CheckingFile(_))
+    }
+
     pub(crate) fn checking_device(&self) -> bool {
-        matches!(self.stage, Step::Preflight(..) | Step::Saving(_))
+        self.checking_file() || matches!(self.stage, Step::Preflight(..) | Step::Saving(_))
     }
 
     fn needs_check(&self, id: Intent) -> bool {
@@ -34,7 +45,7 @@ impl Desktop {
             return;
         }
         if !self.connect.needs_check(id) || self.host.borrow().preview() {
-            return self.checked_action(id, None, w, cx);
+            return self.checked_action(id, None, None, w, cx);
         }
         if !self.device_window(w) {
             self.cancel_device_check(w, cx);
@@ -66,6 +77,38 @@ impl Desktop {
                 self.keys[CancelDevice as usize].focus(w, cx);
             }
             Err(reason) => self.connect.error = Some(reason),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn begin_share_check(
+        &mut self,
+        verified: Option<device::preflight::Verified>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.host.borrow().recipient().map(|(id, _)| id);
+        let Some(recipient) = target.filter(|_| self.device_window(w)) else {
+            self.cancel_device_check(w, cx);
+            return;
+        };
+        let window = guard::Foreground::read(w);
+        let epoch = self.connect.epoch;
+        match self
+            .profile
+            .prepare_file(move || window.valid() && epoch == guard::generation())
+        {
+            Ok(check) => {
+                let form = std::mem::take(&mut self.connect.stage);
+                self.connect.stage = Step::CheckingFile(Box::new(PendingFile {
+                    check,
+                    verified,
+                    recipient,
+                    form,
+                }));
+                self.keys[CancelDevice as usize].focus(w, cx);
+            }
+            Err(reason) => self.connect.fail(reason),
         }
         cx.notify();
     }
@@ -112,6 +155,43 @@ impl Desktop {
             self.cancel_device_check(w, cx);
             return;
         }
+        if let Step::CheckingFile(pending) = &mut self.connect.stage {
+            let epoch = self.connect.epoch;
+            let current = {
+                let host = self.host.borrow();
+                !host.snapshot().active
+                    && host
+                        .recipient()
+                        .is_some_and(|(id, _)| id == pending.recipient)
+                    && pending
+                        .verified
+                        .as_ref()
+                        .is_none_or(|v| v.current(&host, epoch))
+            };
+            let result = if current {
+                let Some(result) = pending.check.poll(&mut self.profile) else {
+                    return;
+                };
+                result
+            } else {
+                Err("未开始上报，请重新核对本机配对。")
+            };
+            let Step::CheckingFile(pending) = std::mem::take(&mut self.connect.stage) else {
+                return;
+            };
+            match result {
+                Ok(file) => {
+                    self.connect.stage = pending.form;
+                    self.checked_action(StartShare, pending.verified, Some(file), w, cx);
+                }
+                Err(reason) => {
+                    self.connect.fail(reason);
+                    self.keys[Privacy as usize].focus(w, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
         if let Step::Saving(save) = &mut self.connect.stage {
             let active = || w.is_visible() && w.is_window_active() && guard::monitor_ready();
             let Some(result) = save.poll(&mut self.host.borrow_mut(), active) else {
@@ -138,7 +218,7 @@ impl Desktop {
         match result {
             Ok(verified) => {
                 self.connect.stage = *form;
-                self.checked_action(action, Some(verified), w, cx);
+                self.checked_action(action, Some(verified), None, w, cx);
                 cx.notify();
             }
             Err(reason) => {

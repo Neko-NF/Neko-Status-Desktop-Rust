@@ -16,7 +16,7 @@
 |05|P0 设备密钥、换钥、绑定冲突|P auth:300、config，M api-service.js:495，V protocol:112，M 与 V 通过指纹检查，v1 不同入口的指纹不一致|PARTIAL|R protocol、device/preflight、device/removal、vault、conflict。后台核对与保存均可取消。确认后才记住设备，移除先停发，托盘显示未确认状态。旧 Rust v1 可读，回退前需移除新记录。空绑定见 05b · B、V1、V2、V6|不自动接管。校验相符/明确未绑定，记住设备需另选，换机风险先告知，换服不复用|
 |05b|P0 手输空绑定密钥的首次远端绑定|S device/validate 与 v2/status/report:129–163，携带非空指纹可能触发重绑|MISSING|手输只完成本机配对。账号换钥走 auth/device-key|与另一设备竞争时不能覆盖历史或新绑定，成功后独立回读|
 |06|P2 扫码配对|M ipc/api.ipc.js:7 有 handshake，renderer 仅桥和 API 包装器，未见可操作扫码页|MISSING|不能按旧 IPC 宣称交付|先验证令牌来源、同源和服务支持。保留账号/密钥双路径|
-|07|P0 设备上报、授权、限时与回执|M status-service.js:245–536、api-service.js:120。V engine:273,515，V protocol:149。空闲 5 分钟 away，电源，版本，会话，报告与图像分离|PARTIAL|R sharing、power_status、protocol。按授权记住目标，逐轮核对设备、图像路径与大小。迟到回执不计成功。电源和屏幕未知省略。硬件待验 · F、V1、V3|配对不授权，逐轮验绑定，时间双检。验证无电池、接电未充、暗屏和恢复，取消后迟到不计成功|
+|07|P0 设备上报、授权、限时与回执|M status-service.js:245–536、api-service.js:120。V engine:273,515，V protocol:149。空闲 5 分钟 away，电源，版本，会话，报告与图像分离|PARTIAL|R sharing、power_status、protocol。按授权记住目标，逐轮核对设备、图像路径与大小。迟到回执不计成功。电源和屏幕未知省略。分享前文件核对改为后台，硬件待验 · F、V1、V3、V14|配对不授权，逐轮验绑定，时间双检。验证无电池、接电未充、暗屏和恢复，取消后迟到不计成功|
 |08|P0 应用在线与标题|M status-service.js:278–329,430–450。V privacy、protocol:149 的进程与标题捆绑|IMPLEMENTED|R privacy/attachment、native、protocol/transport。仅应用不读标题及长度，可从标题模式单独停发标题，数据库已验 · F|允许分别选择应用名和窗口标题。仅授权应用时不得先读标题，应用与标题都受排除规则保护，确认服务端显示和分组|
 |09|P0 用户主动图像分享|P screenshot:604–754，M status-service.js:310–426、system-utils.js:573，V privacy。旧版可清晰主屏、定时压缩、全局/命中模糊，模糊异常会回落原图|IMPLEMENTED|R privacy/native、mosaic、sharing/timing、picture。自动或定时仅 16×10 保护图，清晰图仅手动，回执分开。真实显示器、撤销与重连待验 · C、I、L、M1、V3|默认关闭。手动清晰图先看成图、核对目标后单次确认。自动和定时只发隐私保护图。排除命中、锁屏、跨桌面或保护失败时跳过|
 |10|P0 立即截图、手动模式|P screenshot:622–754、M ipc/system.ipc.js:25，立即截图只本地预览，模糊用 CSS。主进程定时仅读 enableScreenshot/syncScreenshotInterval/screenshotInterval|IMPLEMENTED|R privacy/manual、picture、sharing/single、protocol/bound。倒计时或临时快捷键，本机连续显示完整预览后另行确认一次。预览裁切、置顶遮挡、移出屏幕或检查中断会重新计时。发送前再检查确认按钮。S 已配对且绑定相符才能发送。Windows 主屏取图、恢复及多桌面待验 · M1|单次预览与单次发送分别确认。手动模式绝不能后台定时上传。不可沿用七天本地保留/已模糊等未核实文案|
@@ -30,7 +30,7 @@
 |17|P1 状态服务体检|M ipc/service.ipc.js:67，权限、进程、存储、延迟、重启策略。部分权限直接常量 granted，屏幕探测会取图|IMPLEMENTED|R health、connection/probe、conflict。本机提醒 → 一键体检，检测采样、设置、启动项、托盘、锁屏检测、旧版冲突，区分已授权和实际状态。主动测试、复制摘要和去处理 · R|Windows 实测托盘和会话恢复、旧版开机项、复制与剪贴板占用。区分未检查、关闭、不可用、失败和正常。体检无截图、试写或主动外联|
 |18|P1 网络和系统信息|P device-status，M system-utils.js:746，首个非空网卡速度、服务延迟、系统版本、CPU、内存、uptime、权限|IMPLEMENTED|R overview、system_view、network_info，本机按需统计收发、CPU 型号与系统数据，权限只看当前进程是否提升。服务延迟见 02，关键功能诊断见 17。Windows 多网卡待验 · P|启停、拔插、换卡、回绕、待机和慢驱动不显示旧速率。核对同一网卡同一时间窗，虚拟网卡无流量不误报断网。外部请求由用户触发|
 |19|P1 Windows 通知、勿扰|P device-status:391，M main.js:483,1204，内存>85%、CPU>90% 分别冷却三分钟，服务启停与密钥异常，勿扰和系统联动|IMPLEMENTED|R resident/notifications、notice_view、session。本机提醒、按需 Windows 通知与勿扰，分开冷却并合并高负载提醒。上报服务变化有独立反馈。提交给 Windows 不代表用户看见。冷启动首条提醒在后台核对偏好。托盘主动暂停仅提交本次暂停，锁屏无补发 · N1|宿主负责冷却和去重。用户可关闭、勿扰不改系统设置，点击回到相关页面。锁屏隐藏敏感信息|
-|20|P1 明暗、强调色、字体、缩放、动效、无障碍|P settings，renderer/js/core/theme.js、app-init-runtime，V web/panels、shared/model|PARTIAL|R preferences、settings、palette、motion、system_accent。明暗定时和自选色、已安装字体搜索与样张、八档缩放、键盘与窄窗自适应。系统对比度主题优先且不覆盖本机选择。普通外观改为后台合并保存。待读屏、系统强制色和混合 DPI 实测 · D、Q、W2、V12|本地预览和重启恢复，系统减动、高对比、键盘、读屏、混合 DPI、跨日定时均需核对。不同于淘汰旧皮肤|
+|20|P1 明暗、强调色、字体、缩放、动效、无障碍|P settings，renderer/js/core/theme.js、app-init-runtime，V web/panels、shared/model|PARTIAL|R preferences、settings、palette、motion、system_accent。明暗定时和自选色、已安装字体搜索与样张、八档缩放、键盘与窄窗自适应。系统对比度主题优先且不覆盖本机选择。普通外观改为后台合并保存。关键授权、保存和倒计时提供读屏反馈，待讲述人、强制色和混合 DPI 实测 · D、Q、W2、W4、V12|本地预览和重启恢复，系统减动、高对比、键盘、读屏、混合 DPI、跨日定时均需核对。不同于淘汰旧皮肤|
 |21|P1 快捷操作、布局与初次使用|P dashboard:383–620 可分区拖放换面，auth:858。V web/panels:228。初次可跳过登录|PARTIAL|R main、placement、overview、welcome、settings/navigation。三种布局可记住，默认不恢复页面，开启也只恢复概览或网络与系统信息。可跳过首次引导，未配对时可在概览按 F1 重开。设置和 Ctrl+/ 可打开分组快捷键并直达页面。窗口与托盘恢复待实测 · A、S1、W1、W3|保留可跳过引导、快捷键、关窗重开和布局选择。仅恢复非敏感页面，跨 DPI 焦点可达|
 |22|P1 通用更新、升级、完整性与回退|P update:1178–1248,1559–1624，M ipc/update.ipc.js:258–311、startup-update-gate。v1 完整性入口主要测环境，下载后用自身算出的 SHA 复读，回滚取第二个稳定版。V update:61、web/panels:191 实际 Electron 仅查询和手动核对|PARTIAL|R update、update_view。手动或单独开启的前台检查、GitHub 稳定版发布记录、下载进度、取消、拒绝覆盖与校验后保存。未验证发布者，未接安装和回退 · U、U4|版本来源、目标包、独立可信摘要和签名、取消与坏包拒绝，保留上一可用版本且配置兼容，更新后默认不分享。拒绝旧版任意本地 EXE/ZIP/7z 直装或强迫静默执行|
 |23|P1 双包、卸载、关于和许可|实发 Setup+ZIP，M update-installer、windows-app-identity，P about|PARTIAL|更新中心查版本、GitHub 项目主页和发行说明，离线搜索第三方声明和 PulsoIcon 协议。开发 ZIP 可本地生成当前用户 MSI，未签名、不上传 · E、U、U2、U3|按同一候选核验干净安装、便携目录、登录项清理、卸载数据选择、回退与查看真实版本、许可|
@@ -51,7 +51,7 @@
 |35|P3 旧外观、实验室、数学曲线、辅助线和控制台|P ui-lab、renderer/js/components/{loading-curves,developer-mode,developer-console}、M app-shell|MISSING|无旧实验入口。R palette、motion 继续承担新版品质|旧预设和调试入口不进入普通模式。保持 GPUI 图标、主题、高对比和状态反馈。开发诊断另隔离|
 |36|P3 Chromium 缓存和本地测试账号|M main.js:207–248、ipc/auth.ipc.js:117、P settings。多处开关分别写同一配置|MISSING|R main 仅显式 --demo、--pair-lab 启用 Windows 演示。普通模式若继承旧版隔离变量则停止，手动启动有恢复提示。无假账号回退|普通模式无虚假登录和演示数据。开发模式不能写真实凭据或发送数据|
 |36b|P3 重复入口、重复设置|M app-shell.js 与 P dashboard、settings 共享多处开关|PARTIAL|R main、resident 复用部分动作，菜单与窗口状态仍需联验|修改后所有入口同步显示同一状态，旧入口无额外权限|
-|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，倒计时结束后再次核对本机授权，首条仅状态，后续可选应用名、标题、保护图。读取和记住时可取消。关闭时先停发，收起托盘后重开仍核对结果。待 Windows 实机 · M2、V2、V4、V5、V7、V10|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
+|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，倒计时结束后再次核对本机授权，首条仅状态，后续可选应用名、标题、保护图。读取和记住时可取消。关闭时先停发，收起托盘后重开仍核对结果。待 Windows 实机 · M2、V2、V4、V5、V7、V10、V14|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
 
 ## 证据索引
 
@@ -99,6 +99,7 @@
 - V11　[本机备份](../desktop/src/import_view/backup.rs)和[本地保存](../desktop/src/preferences/profile/backup.rs)。固定两个位置，替换与删除需确认。恢复沿用前台确认和授权关闭流程，合并现有名单，并保留原有导入回退。当前配置不可读时不提供盲目覆盖。需实测满盘、权限变化、替换、取消和还原。
 - V12　[普通偏好后台保存](../desktop/src/preferences/profile/ordinary.rs)和[等待、重试及状态](../desktop/src/settings/ordinary.rs)。短时间内连续输入合并，修改授权相关设置前等待写入结束，关闭催交，重开读取磁盘结果。待 Windows 慢目录、退出与通知冲突验收。
 - V13　[原件保留与修复](../desktop/src/preferences/profile/repair.rs)。仅处理大小和路径允许、但 JSON 不完整的设置。打开备份，逐项核对排除名单，手动确认。先处理启动授权并保存原件，再切换为备份内容。不自动修复，不直接覆盖其他版本、超限或不可读文件。待 Windows ACL、另存失败、磁盘满和并发修改验收。
+- V14　[分享前的文件核对](../desktop/src/preferences/profile/admission.rs)。主动上报、截图前后、单次发送、启动授权和倒计时结束时等待后台读取，文件读取线程不接触图像。限两项并行、8 秒内完成，原窗口仅接受 1 秒内的结果，保留发送前核验。待 Windows 慢目录、换名单、锁屏和取消验收。
 - A1　[关注动态](../desktop/src/account_view.rs)。集成前在授权离线服务、临时账号及真实 Linux GPUI 窗口中主动进入或刷新 14 次，另有 1 次夹具预热。覆盖空列表、私密、无匹配、公开应用、切页、失焦清空、隐藏、取消关注后刷新与退出。查看方无须登记设备。Windows 实机、超时、长名单与账号变更仍待验收。
 - A2　[账号与关注](../desktop/src/account_view.rs)。初版仅离线编译。需对两个隔离账号实测搜索、跨页和同名用户、确认对象、会话失效、关联规则删除与回读冲突。规则管理不代表本机正在接收通知。
 - A3　[关注者和黑名单](../desktop/src/account_view/follows/management/directory.rs)。筛选只在本地进行。提交前确认服务器、账号和对方，解除不自动恢复关注。写入、撤销和跨用户可见性待验。
@@ -106,3 +107,4 @@
 - W1　[首次使用](../desktop/src/welcome.rs)。隔离 GPUI 结合冷启动复测跳过、F1、重开、连接、取消预览与确认、匿名测试、已配对、倒计时优先、后台启动、无会话及配置异常。缩放时遇到其他会话变更不覆盖已有设置，焦点回到概览，可用 Ctrl+, 打开设置。只用合成数据，不替代 Windows 键盘、读屏和真实安装验收。
 - W2　[Windows 配色](../desktop/src/system_accent.rs)与[外观偏好](../desktop/src/settings.rs)。依照 [Microsoft Contrast themes](https://learn.microsoft.com/windows/apps/design/accessibility/high-contrast-themes) 与 [High Contrast Parameter](https://learn.microsoft.com/windows/win32/winauto/high-contrast-parameter) 从系统取色。在启动、重新激活和窗口可见时响应变化，不写入用户外观。真实 Windows 自定义高对比度、浅色和深色背景、输入选区、切换与读屏待验收。
 - W3　[键盘快捷键](../desktop/src/shortcuts.rs)从概览、设置进入。Esc 返回原页和可用焦点，系统对比度下 Ctrl+T 的说明随实际行为变化。不注册全局热键，也不恢复帮助页。待 Windows 键盘布局、焦点和读屏验收。
+- W4　[读屏反馈](../desktop/src/accessibility.rs)。授权选项和时长提供选中状态，倒计时仅在关键变化时提示取消。状态反馈不包含窗口内容和账号信息。加载、保存及失败结果仍需用 Windows 讲述人确认播报频率、焦点和中断。

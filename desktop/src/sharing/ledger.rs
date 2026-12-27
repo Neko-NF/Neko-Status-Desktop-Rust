@@ -487,6 +487,7 @@ impl Ledger {
             can_retry: active
                 && self.narrowing.is_none()
                 && matches!(self.stage, Stage::Waiting(_)),
+            spoken_status: self.spoken_status(active, once),
             status,
             detail,
             receipt: self.receipt(active, interval),
@@ -498,6 +499,33 @@ impl Ledger {
                 .map(|item| format!("最近一次上报内容 · {}", item.detail))
                 .unwrap_or_default(),
             history,
+        }
+    }
+
+    fn spoken_status(&self, active: bool, once: bool) -> &'static str {
+        match self.stage {
+            Stage::Idle => "",
+            _ if active && self.narrowing.is_some() => "正在更新上报范围，确认前暂停发送。",
+            Stage::Checking | Stage::Sending if once => "正在处理单次截图发送。",
+            Stage::Single(_) => "单次发送已结束，请核对结果。",
+            Stage::Reduced => "已缩小上报范围，其他内容继续上报。",
+            Stage::Limited => "服务限流，稍后重试。",
+            Stage::Waiting(_) => "上报遇到问题，正在等待重试。",
+            Stage::Checking | Stage::Sending if self.failures > 0 => "上报遇到问题，正在等待重试。",
+            Stage::Checking if self.last_ack.is_none() || self.prior => {
+                "正在核对设备，本次尚未发送。"
+            }
+            Stage::Sending if self.last_ack.is_none() || self.prior => {
+                "已开始上报，等待服务器确认。"
+            }
+            Stage::Checking | Stage::Sending | Stage::Confirmed => "服务器已确认上报。",
+            Stage::Paused => "已暂停上报。继续前需重新授权。",
+            Stage::Expired => "授权已到期，已停止上报。",
+            Stage::ScopeFailure => "已暂停上报，请核对下次启动的上报范围。",
+            Stage::Denied | Stage::Storage => "已停止上报，请重新核对设备绑定。",
+            Stage::Profile => "配置已变化，已暂停上报。请重新打开窗口核对设置。",
+            Stage::Legacy(_) => "已暂停上报，请核对旧版客户端是否仍在运行。",
+            Stage::Blocked(_) => "已暂停上报。请在上报与隐私中查看原因。",
         }
     }
 

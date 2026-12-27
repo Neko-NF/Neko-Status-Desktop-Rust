@@ -215,7 +215,10 @@ impl Device {
         const CHANGED: &str = "设备配对已变化。请核对后重新截图。";
         // The transfer worker checks the credential, desktop and foreground
         // both before validation and immediately before the only dispatch.
-        if !verified.consume(self, request.epoch) || !matches!(self.state, State::Paired { .. }) {
+        if !verified.file_matches(profile)
+            || !verified.consume(self, request.epoch)
+            || !matches!(self.state, State::Paired { .. })
+        {
             return Err(CHANGED);
         }
         let id = self
@@ -380,6 +383,9 @@ impl Device {
             screen_interval,
             ..
         } = consent;
+        if !self.preview() && !checked.as_ref().is_some_and(|v| v.file_matches(profile)) {
+            return false;
+        }
         let confirmed = match &consent.startup {
             Some((ticket, _)) => {
                 self.state == (State::Paired { remembered: true })
@@ -476,6 +482,7 @@ impl Device {
                 start_issue: None,
                 history,
                 can_retry: self.retry_demo && active && !recovered,
+                spoken_status: "",
                 scope: if active { scope } else { Default::default() },
                 screen_interval: screen_interval.filter(|_| active && scope.screen),
                 grant_id: id,

@@ -72,6 +72,10 @@ impl Desktop {
             cx.notify();
             return;
         }
+        let finish = move |s: &mut Self, result: Result, w: &mut Window, cx: &mut Context<Self>| {
+            s.save_result = Some(result.is_ok());
+            finish(s, result, w, cx);
+        };
         if self.profile.saving() {
             finish(self, Err("正在核对上次保存，请稍后再试。"), w, cx);
             cx.notify();
@@ -313,7 +317,12 @@ impl Desktop {
                 .w_full()
                 .flex_wrap()
                 .gap(dp(12.))
-                .child(text(message, 14., self.ink.text))
+                .child(
+                    gpui_kit::component::live_region::LiveRegion::new("save-progress", message)
+                        .text_size(dp(14.))
+                        .line_height(dp(20.))
+                        .text_color(rgb(self.ink.text)),
+                )
                 .child(
                     self.button(CancelStartup, button, false, cx)
                         .child(button)
@@ -323,7 +332,12 @@ impl Desktop {
     }
 
     pub(crate) fn recover_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.recovering.is_some() || self.automatic.editing() || !self.profile.saving() {
+        if self.recovering.is_some()
+            || self.automatic.editing()
+            || self.connect.checking_file()
+            || self.picture.preparing()
+            || !self.profile.saving()
+        {
             return;
         }
         self.recovering = Some(cx.spawn_in(w, async move |weak, cx| {
