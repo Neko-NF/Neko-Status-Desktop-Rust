@@ -1,31 +1,10 @@
 //! Only explicit actions may open one of these public pages. No response
 //! fields, update assets, server settings or local text reach the shell.
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-const PROJECT: &str = "https://github.com/Neko-NF/Neko-Status-Desktop-Rust";
-static OPENING: AtomicBool = AtomicBool::new(false);
-
-#[derive(Default)]
-pub(super) enum Browser {
-    #[default]
-    Idle,
-    Pending {
-        _task: Task<()>,
-        view: Option<Arc<()>>,
-    },
-    Slow,
-    Inactive,
-    Failed,
-}
+pub(super) use crate::external_link::Handoff as Browser;
+use crate::external_link::{INSTALLED_APPS, PROJECT};
 
 impl Browser {
-    pub(super) fn stop_handoff(&mut self) {
-        if let Self::Pending { view, .. } = self {
-            view.take();
-        }
-    }
-
     pub(super) fn message(&self) -> Option<&'static str> {
         match self {
             Self::Idle => None,
@@ -52,81 +31,14 @@ impl Desktop {
     }
 
     pub(super) fn open_installed_apps(&mut self, w: &Window, cx: &mut Context<Self>) {
-        self.open_destination("ms-settings:appsfeatures", w, cx);
+        self.open_destination(INSTALLED_APPS, w, cx);
     }
 
     fn open_destination(&mut self, url: &'static str, w: &Window, cx: &mut Context<Self>) {
-        if self.updates.checking() || matches!(self.updates.browser, Browser::Pending { .. }) {
-            return;
+        if !self.updates.checking() {
+            self.open_external(url, |s| &mut s.updates.browser, w, cx);
         }
-        if OPENING.swap(true, Ordering::AcqRel) {
-            self.updates.browser = Browser::Slow;
-            cx.notify();
-            return;
-        }
-        let owner = guard::Foreground::read(w);
-        let epoch = guard::generation();
-        let view = Arc::new(());
-        let pending = Arc::downgrade(&view);
-        let (send, receive) = mpsc::sync_channel(1);
-        let started = Instant::now();
-        let run = thread::Builder::new()
-            .name("project-link".into())
-            .spawn(move || {
-                let mut active = true;
-                let ok = launch(url, || {
-                    active = owner.valid()
-                        && pending.upgrade().is_some()
-                        && epoch == guard::generation()
-                        && started.elapsed() < Duration::from_secs(8);
-                    active
-                });
-                OPENING.store(false, Ordering::Release);
-                let _ = send.send(active.then_some(ok));
-            });
-        if run.is_err() {
-            OPENING.store(false, Ordering::Release);
-            self.updates.browser = Browser::Failed;
-        } else {
-            let task = cx.spawn(async move |weak, cx| {
-                let status = loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(80))
-                        .await;
-                    match receive.try_recv() {
-                        Ok(Some(true)) => break Browser::Idle,
-                        Ok(None) => break Browser::Inactive,
-                        Err(mpsc::TryRecvError::Empty)
-                            if started.elapsed() < Duration::from_secs(8) =>
-                        {
-                            continue;
-                        }
-                        Err(mpsc::TryRecvError::Empty) => break Browser::Slow,
-                        _ => break Browser::Failed,
-                    }
-                };
-                let _ = weak.update(cx, |s, cx| {
-                    s.updates.browser = status;
-                    cx.notify();
-                });
-            });
-            self.updates.browser = Browser::Pending {
-                _task: task,
-                view: Some(view),
-            };
-        }
-        cx.notify();
     }
-}
-
-#[cfg(windows)]
-fn launch(url: &'static str, current: impl FnOnce() -> bool) -> bool {
-    crate::system_link::open(url, current)
-}
-
-#[cfg(not(windows))]
-fn launch(_: &'static str, _: impl FnOnce() -> bool) -> bool {
-    false
 }
 
 #[cfg(test)]
