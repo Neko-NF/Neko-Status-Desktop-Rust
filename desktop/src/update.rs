@@ -40,6 +40,40 @@ pub enum Failure {
 
 pub type Outcome = Result<Version, Failure>;
 pub use download::{Progress, download};
+
+pub(crate) fn locate(offer: &Offer, valid: impl Fn() -> bool) -> Result<(), Failure> {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static OPENING: AtomicBool = AtomicBool::new(false);
+        if OPENING.swap(true, Ordering::AcqRel) {
+            return Err(Failure::Unavailable);
+        }
+        struct Busy;
+        impl Drop for Busy {
+            fn drop(&mut self) {
+                OPENING.store(false, Ordering::Release);
+            }
+        }
+        let _busy = Busy;
+        let start = std::time::Instant::now();
+        storage::reveal(offer, || {
+            if !valid() {
+                Err(Failure::Cancelled)
+            } else if start.elapsed() > std::time::Duration::from_secs(30) {
+                Err(Failure::Timeout)
+            } else {
+                Ok(())
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (offer, valid);
+        Err(Failure::Unavailable)
+    }
+}
+
 pub use transport::{check, remaining};
 
 const MAX_SIZE: u64 = 256 * 1024 * 1024;

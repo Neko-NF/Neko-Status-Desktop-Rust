@@ -3,6 +3,7 @@ use super::*;
 use crate::desktop_guard as guard;
 mod backup;
 mod chooser;
+mod cleanup;
 
 const PERIODS: [(Intent, u32, &str); 7] = [
     (Every5, 5, "5 秒"),
@@ -77,6 +78,7 @@ pub(super) struct Transfer {
     review: Option<Review>,
     choices: Option<chooser::Choices>,
     shelf: Option<backup::Shelf>,
+    cleanup: Option<cleanup::Draft>,
     reading: bool,
     task: Option<Task<()>>,
     notice: Option<&'static str>,
@@ -105,6 +107,7 @@ impl Transfer {
         self.review = None;
         self.choices = None;
         self.shelf = None;
+        self.cleanup = None;
         self.reading = false;
         self.task = None;
         self.notice = None;
@@ -325,7 +328,7 @@ impl Desktop {
         let panel = panel.child(heading);
 
         let prompt = if self.host.borrow().snapshot().active {
-            "暂停上报后可备份、预览或还原设置。"
+            "暂停上报后可备份、导入、还原或清理设置。"
         } else if self.rehearse || (!demo && (!cfg!(windows) || !self.persist)) {
             "请在 Windows 上导入旧版设置。"
         } else if demo {
@@ -365,6 +368,19 @@ impl Desktop {
                             .child(
                                 self.button(LocalBackups, "本机备份", false, cx)
                                     .child("本机备份")
+                                    .a11y_disabled(false),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(dp(6.))
+                            .child(text("卸载前可选择清理范围", 14., p.quiet))
+                            .child(
+                                self.button(OpenCleanup, "清理本机偏好", false, cx)
+                                    .child("清理本机偏好")
                                     .a11y_disabled(false),
                             ),
                     )
@@ -484,8 +500,14 @@ impl Desktop {
             return;
         }
         match id {
+            LocalBackups if self.transfer.cleanup.is_some() => {
+                self.transfer.dismiss();
+                self.backup_action(id, w, cx);
+            }
             LocalBackups | StoreOne | StoreTwo | RecallOne | RecallTwo | EraseOne | EraseTwo
             | BackupBack | ConfirmBackup => self.backup_action(id, w, cx),
+            OpenCleanup | CleanOrdinary | CleanHistory | CleanUpdates | CleanNotices
+            | PreviewCleanup | EditCleanup | ConfirmCleanup => self.cleanup_action(id, w, cx),
             PreviewSettings if !self.transfer.busy() => self.start_transfer(w, cx),
             ChooseSource
                 if self.transfer.choosing()
@@ -630,6 +652,9 @@ impl Desktop {
             .button(CancelImport, "取消预览", false, cx)
             .child("取消")
             .a11y_disabled(false);
+        if let Some(draft) = &self.transfer.cleanup {
+            return self.cleanup_panel(panel, draft, cx);
+        }
         if let Some(shelf) = &self.transfer.shelf {
             return self.backups_panel(panel, shelf, cx);
         }

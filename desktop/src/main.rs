@@ -106,6 +106,17 @@ enum Intent {
     RetryPreferences,
     SystemInfo,
     UpdateCenter,
+    VersionMaintenance,
+    PrepareUpgrade,
+    PrepareRollback,
+    PrepareUninstall,
+    MaintenanceBackups,
+    MaintenanceCleanup,
+    MaintenanceLogin,
+    MaintenanceReporting,
+    MaintenancePairing,
+    MaintenanceAccount,
+    InstalledApps,
     KeyboardHelp,
     ShortcutHome,
     ShortcutPrivacy,
@@ -119,6 +130,7 @@ enum Intent {
     FindLicense,
     CheckUpdate,
     DownloadUpdate,
+    LocateUpdate,
     StopUpdate,
     AutoUpdates,
     DisableAutoUpdates,
@@ -314,6 +326,14 @@ enum Intent {
     EraseTwo,
     BackupBack,
     ConfirmBackup,
+    OpenCleanup,
+    CleanOrdinary,
+    CleanHistory,
+    CleanUpdates,
+    CleanNotices,
+    PreviewCleanup,
+    EditCleanup,
+    ConfirmCleanup,
     PreviewSettings,
     ChooseSource,
     CancelImport,
@@ -384,6 +404,7 @@ struct Desktop {
     device_info: system_view::Panel,
     updates: update_view::Panel,
     startup_updates: update_view::Startup,
+    maintenance: Option<update_view::Maintenance>,
     scheme: Scheme,
     system_contrast: bool,
     prefs: Preferences,
@@ -669,6 +690,7 @@ impl Desktop {
             device_info: Default::default(),
             updates: Default::default(),
             startup_updates: Default::default(),
+            maintenance: None,
             host,
             connect: Default::default(),
             trial: Default::default(),
@@ -961,6 +983,9 @@ impl Desktop {
         if id == Back && self.page == Page::Shortcuts && !self.ask_close {
             return self.close_shortcuts(w, cx);
         }
+        if self.maintenance_navigation(id, w, cx) {
+            return;
+        }
         if self.page == Page::Updates
             && !self.ask_close
             && matches!(
@@ -991,6 +1016,7 @@ impl Desktop {
                     | QuickStart
                     | PreviewSettings
                     | LocalBackups
+                    | OpenCleanup
                     | Pause
             )
         {
@@ -1013,6 +1039,14 @@ impl Desktop {
                     | EraseTwo
                     | BackupBack
                     | ConfirmBackup
+                    | OpenCleanup
+                    | CleanOrdinary
+                    | CleanHistory
+                    | CleanUpdates
+                    | CleanNotices
+                    | PreviewCleanup
+                    | EditCleanup
+                    | ConfirmCleanup
             )
         {
             self.transfer.dismiss();
@@ -1111,7 +1145,8 @@ impl Desktop {
             }
             PreviewSettings | ChooseSource | CancelImport | CommitImport | LocalBackups
             | StoreOne | StoreTwo | RecallOne | RecallTwo | EraseOne | EraseTwo | BackupBack
-            | ConfirmBackup => {
+            | ConfirmBackup | OpenCleanup | CleanOrdinary | CleanHistory | CleanUpdates
+            | CleanNotices | PreviewCleanup | EditCleanup | ConfirmCleanup => {
                 return self.transfer_action(id, w, cx);
             }
             ScreenshotAuto | ScreenshotTimed | Screenshot10 | Screenshot30 | Screenshot60
@@ -1132,6 +1167,8 @@ impl Desktop {
                     CancelClose
                 } else if self.page == Page::Privacy {
                     Privacy
+                } else if self.maintaining() {
+                    Back
                 } else {
                     self.page = Page::Overview;
                     Details
@@ -1161,8 +1198,14 @@ impl Desktop {
                 focus = Back;
             }
             CancelAutoCheck => return self.cancel_startup_check(w, cx),
-            CheckUpdate | DownloadUpdate | StopUpdate | ProjectHome | ReleaseNotes | ThirdParty
-            | IconLicense | FindLicense | AutoUpdates | DisableAutoUpdates => {
+            VersionMaintenance | PrepareUpgrade | PrepareRollback | PrepareUninstall
+            | MaintenanceBackups | MaintenanceCleanup | MaintenanceLogin | MaintenanceReporting
+            | MaintenancePairing | MaintenanceAccount | InstalledApps => {
+                return self.maintenance_action(id, w, cx);
+            }
+            CheckUpdate | DownloadUpdate | LocateUpdate | StopUpdate | ProjectHome
+            | ReleaseNotes | ThirdParty | IconLicense | FindLicense | AutoUpdates
+            | DisableAutoUpdates => {
                 return self.update_action(id, w, cx);
             }
             SystemInfo => {
@@ -1494,6 +1537,7 @@ impl Desktop {
                 | ReviewShare
                 | StartShare
                 | CommitImport
+                | PreviewCleanup
                 | SaveRules
                 | ReviewServer
                 | SaveServer
@@ -1599,6 +1643,7 @@ impl Desktop {
                         | FindLicense
                         | CheckUpdate
                         | DownloadUpdate
+                        | LocateUpdate
                         | StopUpdate
                         | CancelStartup
                         | SaveStartup
@@ -1626,6 +1671,14 @@ impl Desktop {
                         | EraseTwo
                         | BackupBack
                         | ConfirmBackup
+                        | OpenCleanup
+                        | CleanOrdinary
+                        | CleanHistory
+                        | CleanUpdates
+                        | CleanNotices
+                        | PreviewCleanup
+                        | EditCleanup
+                        | ConfirmCleanup
                         | ChooseSource
                         | CancelImport
                         | CommitImport
@@ -1787,6 +1840,7 @@ impl Desktop {
             Page::Health => "服务体检",
             Page::Updates => self.update_title(),
             Page::Shortcuts => "键盘快捷键",
+            Page::Settings if self.maintenance_section() == Some(MaintenanceLogin) => "后台与启动",
             _ => "设置",
         };
         let line = |name: &'static str, value: &'static str| {
@@ -1801,8 +1855,10 @@ impl Desktop {
         };
         let back_label = if self.page == Page::Account && self.user.follows_open() {
             "返回账号"
-        } else if self.page == Page::Updates && self.updates.reading() {
+        } else if self.page == Page::Updates && (self.updates.reading() || self.maintaining()) {
             "返回更新中心"
+        } else if self.can_return_maintenance() {
+            "返回版本维护"
         } else if self.page == Page::Updates
             || (self.page == Page::Shortcuts && self.shortcut_origin.0 == Page::Settings)
         {
@@ -1822,7 +1878,11 @@ impl Desktop {
                 .child(
                     self.button(Back, back_label, false, cx)
                         .child(Icon::Back.draw(p.text, 18.))
-                        .child("返回")
+                        .child(if !narrow && self.can_return_maintenance() {
+                            "返回版本维护"
+                        } else {
+                            "返回"
+                        })
                         .a11y_disabled(false),
                 )
                 .child(bold(title, if narrow { 18. } else { 22. }, p.text))
@@ -1831,6 +1891,7 @@ impl Desktop {
                 })
                 .when(
                     self.page == Page::Settings
+                        && self.maintenance_section() != Some(MaintenanceLogin)
                         && !self.transfer.busy()
                         && !self.automatic.editing(),
                     |e| {
@@ -1875,6 +1936,12 @@ impl Desktop {
             Page::Updates => return self.updates_view(body, box_area, narrow, cx),
             Page::Shortcuts => return self.shortcuts_body(body, box_area, area < 680., cx),
             Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
+            Page::Settings if self.maintenance_section() == Some(MaintenanceLogin) => {
+                return body.child(self.background_preferences(box_area.gap(dp(12.)), cx));
+            }
+            Page::Privacy if self.maintenance_reporting() => {
+                return self.automatic_entry(body, box_area.gap(dp(12.)), cx);
+            }
             Page::Settings => {
                 let viewport = w.viewport_size();
                 let factor = ui_factor(w);

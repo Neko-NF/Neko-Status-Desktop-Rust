@@ -88,6 +88,7 @@ impl Choices {
 }
 
 enum Request {
+    Cleanup,
     Local,
     Discover,
     Read(Choice),
@@ -95,6 +96,7 @@ enum Request {
 }
 
 enum Found {
+    Cleanup,
     Local(Box<preferences::Backups>),
     Options(Vec<Choice>),
     Preview(Option<migration::Preview>, bool),
@@ -109,6 +111,7 @@ impl Request {
         live: impl Fn() -> bool,
     ) -> Result<Found, &'static str> {
         match self {
+            Self::Cleanup if !demo && local.is_some() => Ok(Found::Cleanup),
             Self::Local if !demo => Ok(Found::Local(Box::new(local.ok_or(EXPIRED)?.backups()?))),
             Self::Discover if demo => Ok(Found::Options(vec![
                 Choice::Example { backup: false },
@@ -140,6 +143,8 @@ impl Transfer {
             0
         } else if self.reading {
             1
+        } else if let Some(draft) = &self.cleanup {
+            draft.phase()
         } else if let Some(s) = &self.shelf {
             s.phase()
         } else if self.review.is_some() {
@@ -154,6 +159,10 @@ impl Transfer {
 }
 
 impl Desktop {
+    pub(super) fn start_cleanup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.read_source(Request::Cleanup, w, cx);
+    }
+
     pub(super) fn start_backups(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.read_source(Request::Local, w, cx);
     }
@@ -277,6 +286,12 @@ impl Desktop {
                     s.transfer.reading = false;
                     let result = result.and_then(|found| {
                         match found {
+                            Found::Cleanup => {
+                                if !revision.matches(&s.profile) || !s.cleanup_available() {
+                                    return Err(EXPIRED);
+                                }
+                                s.transfer.cleanup = Some(cleanup::Draft::new(revision, epoch));
+                            }
                             Found::Local(slots) => {
                                 if !revision.matches(&s.profile) {
                                     return Err(EXPIRED);
@@ -324,6 +339,23 @@ impl Desktop {
                     .await;
                 if !weak
                     .update_in(cx, |s, w, cx| {
+                        if let Some(draft) = &s.transfer.cleanup {
+                            if !draft.live(&s.profile)
+                                || !s.cleanup_available()
+                                || !w.is_visible()
+                                || !w.is_window_active()
+                                || !window.valid()
+                                || s.page != Page::Settings
+                            {
+                                s.expire_import(EXPIRED, w, cx);
+                                return false;
+                            }
+                            if ready != draft.ready() {
+                                ready = draft.ready();
+                                cx.notify();
+                            }
+                            return true;
+                        }
                         if let Some(shelf) = &s.transfer.shelf
                             && shelf.live()
                         {

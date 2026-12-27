@@ -234,3 +234,71 @@ pub(super) fn publish(file: &File, target: &Path) -> Result<(), Failure> {
         Err(Failure::Storage)
     }
 }
+
+pub(crate) fn reveal(
+    offer: &crate::update::Offer,
+    valid: impl Fn() -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    use windows_sys::Win32::{
+        System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        },
+        UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName},
+    };
+    valid()?;
+    let root = downloads()?;
+    let path = root.join(offer.filename());
+    let _lock = lock_local(&root, &path)?;
+    valid()?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
+        .open(&path)
+        .map_err(|_| Failure::Storage)?;
+    let info = file.metadata().map_err(|_| Failure::Storage)?;
+    if !info.is_file()
+        || info.file_attributes()
+            & (FILE_ATTRIBUTE_REPARSE_POINT
+                | FILE_ATTRIBUTE_DEVICE
+                | FILE_ATTRIBUTE_OFFLINE
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+            != 0
+    {
+        return Err(Failure::Storage);
+    }
+    identity(&file)?;
+    crate::update::download::verify_contents(&mut file, offer, &valid)?;
+    valid()?;
+    let wide = path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    let mut item = null_mut();
+    // SAFETY: On this worker thread initialize one apartment for the absolute, local
+    // item. The path and its parents stay pinned until Explorer accepts the selection.
+    unsafe {
+        if CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        ) < 0
+        {
+            return Err(Failure::Unavailable);
+        }
+        let parsed = SHParseDisplayName(wide.as_ptr(), null_mut(), &mut item, 0, null_mut());
+        let result = if parsed < 0 || item.is_null() {
+            Err(Failure::Storage)
+        } else if let Err(err) = valid() {
+            Err(err)
+        } else if SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0) < 0 {
+            Err(Failure::Unavailable)
+        } else {
+            Ok(())
+        };
+        CoTaskMemFree(item.cast());
+        CoUninitialize();
+        result
+    }
+}

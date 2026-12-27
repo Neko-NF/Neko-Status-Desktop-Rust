@@ -214,6 +214,35 @@ impl Default for Preferences {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Cleanup {
+    pub ordinary: bool,
+    pub history: bool,
+    pub updates: bool,
+    pub notices: bool,
+}
+
+impl Cleanup {
+    pub(crate) fn apply(self, mut prefs: Preferences) -> Preferences {
+        if self.ordinary {
+            let defaults = Preferences::default();
+            prefs.layout = defaults.layout;
+            prefs.reopen = defaults.reopen;
+            prefs.close = CloseAction::Ask;
+            prefs.font = defaults.font;
+            prefs.scale = defaults.scale;
+            prefs.mode = defaults.mode;
+            prefs.night = defaults.night;
+            prefs.accent = defaults.accent;
+            prefs.swatch = None;
+        }
+        if self.notices {
+            prefs.notifications.enabled = false;
+        }
+        prefs
+    }
+}
+
 fn directory() -> Option<PathBuf> {
     if std::env::var_os("NEKO_NEXT_HOME").is_some()
         || std::env::args_os().any(|arg| arg == "--demo" || arg == "--pair-lab")
