@@ -168,18 +168,18 @@ fn enqueue(event: u32, wp: usize, lp: isize) {
 
 // A modal menu/resize loop still dispatches WM_TIMER. Observe here and coalesce
 // notifications; the outer loop owns rendering and never replays missed ticks.
-fn observe() {
-    if !DEMO.get() {
-        LIVE.with_borrow_mut(sensors::sample);
+fn observe(sink: HWND, message: u32) {
+    if DEMO.get() || LIVE.with_borrow_mut(|history| sensors::sample(history, sink, message)) {
+        enqueue(TICK, 0, 0);
     }
-    enqueue(TICK, 0, 0);
 }
 
 unsafe extern "system" fn resident(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
-        WM_TIMER if wp == 1 => observe(),
+        WM_TIMER if wp == 1 => observe(hwnd, msg),
+        sensors::CPU_READY if !DEMO.get() => observe(hwnd, msg),
         WM_POWERBROADCAST if wp == PBT_APMRESUMEAUTOMATIC as usize => {
-            observe();
+            observe(hwnd, msg);
             return 1;
         }
         WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || wp != 0 => enqueue(QUIT, 0, 0),
@@ -273,7 +273,7 @@ pub fn run() {
             None,
         );
         if !demo {
-            LIVE.with_borrow_mut(sensors::sample);
+            LIVE.with_borrow_mut(|history| sensors::sample(history, sink, WM_TIMER));
         }
         let history = LIVE.with_borrow(Clone::clone);
         let state = view::Snapshot::new(
