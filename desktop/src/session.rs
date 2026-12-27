@@ -68,6 +68,7 @@ fn show_notice(view: &View, click: notifications::Click, cx: &mut AsyncApp) {
                         s.page,
                         super::Page::Overview | super::Page::System | super::Page::Privacy
                     )
+                    && !s.opening.visible()
                     && !s.ask_close
                     && !s.automatic.busy()
                     && !s.picture.open()

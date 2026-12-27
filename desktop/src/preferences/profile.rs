@@ -19,7 +19,7 @@ use std::{
 };
 
 mod saving;
-pub(crate) use saving::Saving;
+pub(crate) use saving::{Recovered, Saving};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: usize = 128 * 1024;

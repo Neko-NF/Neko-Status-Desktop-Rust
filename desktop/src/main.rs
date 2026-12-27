@@ -345,6 +345,7 @@ impl ClickGuard {
 struct Desktop {
     clicks: ClickGuard,
     offer_pending: bool,
+    opening: settings::loading::Opening,
     welcome: bool,
     health: health::Panel,
     user: account_view::Panel,
@@ -408,6 +409,28 @@ fn flag(name: &str) -> bool {
     std::env::args_os().any(|a| a == name)
 }
 
+fn initial_prefs(mut prefs: Preferences) -> Preferences {
+    if flag("--dark") {
+        prefs.mode = Mode::Dark;
+    }
+    if flag("--light") {
+        prefs.mode = Mode::Light;
+    }
+    if flag("--still") {
+        prefs.still = true;
+    }
+    if flag("--contrast") {
+        prefs.contrast = true;
+    }
+    if let Some(n) = std::env::args_os()
+        .find_map(|a| a.to_str()?.strip_prefix("--accent=")?.parse::<usize>().ok())
+        .filter(|&n| n < PRESETS.len())
+    {
+        prefs.accent = Accent::Preset(n);
+    }
+    prefs
+}
+
 impl Desktop {
     fn new(
         demo: bool,
@@ -467,31 +490,7 @@ impl Desktop {
         if persist {
             notice_view::sync(&profile);
         }
-        // A long reporting interval may leave the worker asleep. A visible
-        // settings failure must stop that grant even if the file is repaired
-        // before the next attempt.
-        if persist && host.borrow().snapshot().active && !profile.matches_grant() {
-            host.borrow_mut().pause();
-        }
-        let mut prefs = profile.prefs;
-        if flag("--dark") {
-            prefs.mode = Mode::Dark;
-        }
-        if flag("--light") {
-            prefs.mode = Mode::Light;
-        }
-        if flag("--still") {
-            prefs.still = true;
-        }
-        if flag("--contrast") {
-            prefs.contrast = true;
-        }
-        if let Some(n) = std::env::args_os()
-            .find_map(|a| a.to_str()?.strip_prefix("--accent=")?.parse::<usize>().ok())
-            .filter(|&n| n < PRESETS.len())
-        {
-            prefs.accent = Accent::Preset(n);
-        }
+        let mut prefs = initial_prefs(profile.prefs);
         let forced = system_accent::contrast(None);
         let scheme = if forced.is_some() {
             Scheme::Contrast
@@ -614,7 +613,8 @@ impl Desktop {
         });
         let mut app = Self {
             clicks: ClickGuard::default(),
-            offer_pending: persist && !demo && !flag("--background") && profile.first_window(),
+            offer_pending: false,
+            opening: Default::default(),
             welcome: false,
             health: Default::default(),
             user: Default::default(),
@@ -675,10 +675,12 @@ impl Desktop {
         };
         app.sync_font(window, cx);
         app.apply(window, cx);
-        if app.host.borrow().state() == device::State::Reading {
+        if persist {
+            app.open_settings_file(true, window, cx);
+        } else if app.host.borrow().state() == device::State::Reading {
             app.watch_restore(window, cx);
         } else {
-            app.finish_restore(true, window, cx);
+            app.finish_restore(true, None, window, cx);
         }
         if app.host.borrow().snapshot().active {
             Self::observe_reports(window, cx);
@@ -788,6 +790,7 @@ impl Desktop {
     }
 
     fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.opening.interrupt();
         if self.page == Page::Updates || self.updates.checking() {
             self.updates.cancel();
             cx.notify();
@@ -809,6 +812,10 @@ impl Desktop {
             self.save_notice = None;
         }
         self.host.borrow_mut().skip_launch();
+        if self.opening.visible() && !self.ask_close {
+            self.opening.interrupt();
+            return self.opening_action(id, w, cx);
+        }
         if !self.shortcut_allowed(id, w) {
             return;
         }
@@ -1142,6 +1149,10 @@ impl Desktop {
     // This shortcut may open a review, never select scope or commit anything.
     fn capture_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.host.borrow_mut().skip_launch();
+        if self.opening.visible() {
+            self.opening.interrupt();
+            return;
+        }
         let key = &e.keystroke;
         if self.scale_shortcut(e, w, cx) {
             return;
@@ -1211,6 +1222,10 @@ impl Desktop {
             return;
         }
         let action = match (key.modifiers.control, key.key.as_str()) {
+            (true, ".") if self.opening.visible() && self.host.borrow().snapshot().active => Pause,
+            (true, ".") | (false, "escape") if self.opening.visible() && !self.ask_close => {
+                CancelRestore
+            }
             (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
             (true, ".") | (false, "escape")
                 if self.host.borrow().state() == device::State::Reading
@@ -1828,7 +1843,13 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.recover_settings(w, cx);
+        if self.opening.visible() && !self.ask_close {
+            scale_window(w, self.prefs.scale);
+            return self.opening_view(cx);
+        }
+        if !self.opening.visible() {
+            self.recover_settings(w, cx);
+        }
         self.sync_system(w, w.is_visible(), cx);
         scale_window(w, self.prefs.scale);
         self.sync_updates(w, cx);
@@ -2049,6 +2070,10 @@ fn main() {
             session::isolated_launch();
         }
         std::process::exit(2);
+    }
+    #[cfg(windows)]
+    if !flag("--demo") && !flag("--pair-lab") {
+        placement::preload();
     }
     let app = gpui_kit::application();
     #[cfg(not(windows))]

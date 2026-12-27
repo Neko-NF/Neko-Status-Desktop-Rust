@@ -1,6 +1,7 @@
 //! Appearance and accent are independent. Save the user's seed, never the derived palette.
 use super::*;
 pub(crate) mod font;
+pub(crate) mod loading;
 mod navigation;
 mod scale;
 pub(crate) mod screenshot;

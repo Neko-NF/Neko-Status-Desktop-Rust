@@ -8,7 +8,7 @@ mod profile;
 pub use font::UiFont;
 pub use notifications::Notifications;
 mod scale;
-pub(crate) use profile::{FileStatus, Saving, SettingsSource};
+pub(crate) use profile::{FileStatus, Recovered, Saving, SettingsSource};
 pub use profile::{Profile, Revisions};
 pub use scale::UiScale;
 

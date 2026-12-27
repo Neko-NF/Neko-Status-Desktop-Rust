@@ -186,13 +186,10 @@ impl Profile {
     }
 
     pub(crate) fn for_window(revisions: Revisions) -> Self {
-        if revisions.0.saving.current().is_some() {
-            return Self {
-                revisions,
-                ..Self::default()
-            };
+        Self {
+            revisions,
+            ..Self::default()
         }
-        Self::load(revisions)
     }
 
     // A previous view may have been closed even after rename. Re-open the

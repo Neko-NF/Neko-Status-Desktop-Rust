@@ -10,6 +10,8 @@ use std::{
     io::{Read, Write},
     path::PathBuf,
     rc::Rc,
+    sync::Mutex,
+    time::Duration,
 };
 
 pub(crate) const WINDOW_FILE: &str = "window-v1";
@@ -35,7 +37,7 @@ fn work_area(display: &dyn PlatformDisplay) -> Rect {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Placement {
     display: Origin,
     restore: Rect,
@@ -142,8 +144,97 @@ fn fit(work: Rect, screen: Origin, saved: Option<Placement>) -> WindowBounds {
     }
 }
 
+// Geometry is independent of consent. The first window must not wait on
+// the same directory that may be stalling the settings reader.
+struct Location {
+    started: bool,
+    applied: bool,
+    ready: bool,
+    latest: Option<Placement>,
+    queued: Option<Placement>,
+    writing: bool,
+}
+
+static LOCATION: Mutex<Location> = Mutex::new(Location {
+    started: false,
+    applied: false,
+    ready: false,
+    latest: None,
+    queued: None,
+    writing: false,
+});
+
+fn location() -> std::sync::MutexGuard<'static, Location> {
+    LOCATION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn preload() {
+    {
+        let mut cache = location();
+        if cache.started {
+            return;
+        }
+        cache.started = true;
+    }
+    if std::thread::Builder::new()
+        .name("read-window".into())
+        .spawn(|| {
+            let saved = Placement::read();
+            let mut cache = location();
+            cache.latest = saved;
+            cache.ready = true;
+        })
+        .is_err()
+    {
+        location().started = false;
+    }
+}
+
+fn remember_position(next: Placement) {
+    {
+        let mut cache = location();
+        if !cache.ready || cache.latest == Some(next) {
+            return;
+        }
+        cache.latest = Some(next);
+        cache.queued = Some(next);
+        if cache.writing {
+            return;
+        }
+        cache.writing = true;
+    }
+    if std::thread::Builder::new()
+        .name("save-window".into())
+        .spawn(|| {
+            loop {
+                let next = {
+                    let mut cache = location();
+                    let Some(next) = cache.queued.take() else {
+                        cache.writing = false;
+                        return;
+                    };
+                    next
+                };
+                if let Some(path) = path() {
+                    let _ = next.save(path);
+                }
+            }
+        })
+        .is_err()
+    {
+        location().writing = false;
+    }
+}
+
 pub fn options(cx: &App, remember: bool) -> WindowOptions {
-    let saved = remember.then(Placement::read).flatten();
+    let saved = remember
+        .then(|| {
+            preload();
+            let mut cache = location();
+            cache.applied = cache.ready;
+            cache.latest
+        })
+        .flatten();
     let display = saved
         .and_then(|p| {
             cx.displays()
@@ -166,7 +257,11 @@ pub fn track<T: 'static>(window: &mut Window, cx: &mut Context<T>, remember: boo
     if !remember {
         return;
     }
-    let Some(path) = path() else { return };
+    if !location().applied {
+        // Do not replace the user's position with the fallback window
+        // when the very first read hasn't finished.
+        return;
+    }
     let Some(display) = window.display(cx) else {
         return;
     };
@@ -203,10 +298,22 @@ pub fn track<T: 'static>(window: &mut Window, cx: &mut Context<T>, remember: boo
         }
     })
     .detach();
-    // The content entity lives exactly as long as this window. A read-only profile
-    // may lose a preference, but must never keep the window from closing.
+    let quitting = last.clone();
+    let subscription = cx.on_app_quit(move |_, cx| {
+        remember_position(quitting.get());
+        let executor = cx.background_executor().clone();
+        async move {
+            for _ in 0..10 {
+                if !location().writing {
+                    break;
+                }
+                executor.timer(Duration::from_millis(10)).await;
+            }
+        }
+    });
     cx.on_release(move |_, _| {
-        let _ = last.get().save(path);
+        drop(subscription);
+        remember_position(last.get());
     })
     .detach();
 }

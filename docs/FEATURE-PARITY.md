@@ -23,7 +23,7 @@
 |11|P0 隐私规则、排除与撤销|P screenshot，M app-shell.js:515–623、system-utils.js:693。V privacy、engine:551。点窗口、选 EXE、快捷预设、手填、全局保护|PARTIAL|R connection/rules、privacy。手填、窗口列表、选文件、拖到窗口和快捷添加。同名排除，兼容无歧义旧路径和截短名，可连续停发标题、应用或截图，托盘提示未确认的撤回 · C、F、I、S2、S3、V5、V7|本地先检查进程，命中直接省略，按需点选不扫标题。试算与执行同规则，主窗/托盘停发，部分撤回保留原期限|
 |12b|P0 让设备页反映真实开关|M ipc/api.ipc.js:70，app-init-runtime.js:590、app-event-runtime.js:116、screenshot.page.js:609。S device/meta:18–80|MISSING|本机仅显示实际授权范围与回执。独立同步未接，服务写入会使已停发设备显示在线 · M3|无普通状态时同步关闭仍离线，开关不计入应用历史。再测更新、过期与清除。不得自动补发或继承旧授权|
 |12|P0 元数据与退出|M ipc/api.ipc.js:70、main.js:1263、lifecycle-service.js:25、V engine:719。v1 启动可同步上报/截图开关，退出队列按当前密钥补发。V 只在活跃授权内尽力退出|PARTIAL|R sharing::exit、protocol::exit，独立 meta 未覆盖 · B|开关元数据另验实际服务存储和副作用，禁止启动附送。退出在有效时限内按原会话发送，断网不跨授权重放|
-|13|P0 托盘、切回与退出|M app-shell.js:337–460，v1 关闭可询问、隐藏、退出，托盘支持启停上报和代理单独暂停/退出。V main:244 仅开启窗口、暂停、退出|IMPLEMENTED|单次清晰截图开始与结束主动刷新托盘。R resident、session、background。单实例、关窗三选项、托盘退出先停。丢失图标回前台并重试，Explorer 和睡眠待实测 · A、F、G|单实例、关窗释放、菜单即停、图标消失有退路，重开恢复读数，退出撤销本次授权。禁止无确认重新分享|
+|13|P0 托盘、切回与退出|M app-shell.js:337–460，v1 关闭可询问、隐藏、退出，托盘支持启停上报和代理单独暂停/退出。V main:244 仅开启窗口、暂停、退出|IMPLEMENTED|单次清晰截图开始与结束主动刷新托盘。R resident、session、background。单实例、关窗三选项、托盘退出先停。丢失图标回前台并重试，托盘重开异步读配置。Explorer 和睡眠待实测 · A、F、G、V10|单实例、关窗释放、菜单即停、图标消失有退路，重开恢复读数，退出撤销本次授权。禁止无确认重新分享|
 |14|P0 Windows 登录启动|M ipc/service.ipc.js、main.js:1215，自启持 key 即启动上报，30 秒兜底覆盖停发意图。V startup.ts 精确核对 HKCU Run 路径和 --background|IMPLEMENTED|R startup、background/login 在后台核对和回读。能确认同一副本的本地短名和大小写差异也可取消登记。注销重登、系统策略与卸载待验 · G/G2|独立开关，只改确认为本机当前副本且参数一致的项。失败和超时可以重查，不写 StartupApproved。登录最多静默本机采样，无托盘显示窗口|
 |15|P0 弱网、限流、睡眠和故障恢复|M status-service.js:207–245,509、report-recovery-policy。V main:440、engine:273，恢复重试、不补发敏感数据|PARTIAL|R sharing、desktop_guard、resident。限流与弱网重验、锁屏、WTS 重试、异设备停发。真实休眠未验 · F、V3|瞬断与内部故障分开，429 不可早试，断点重采，锁屏、退出、时钟回拨均不得重放。watchdog 并回调度|
 |16|P0 配置只读导入、回退|M user-data-path.js、config-store.helpers.js、resilient-json-store.js，V store:399,451。v1 可自动覆盖/修复旧文件，v2 导入支持有限|PARTIAL|R migration、import_view、preferences/profile。可选 v2 和四个 v1 目录的主文件或备份，含主题、定时、自定义色、v1 字体与缩放、v2 减动、关闭方式、页面恢复、上报与截图间隔、名单。授权核对与保存可取消，已提交时重读。余项和 Windows 待验 · D、J、L、Q、S1、V7、V9|仅按需读取，逐字段前后值、忽略原因、预览期间源变更拒绝、确认原子写入、保留手改和可还原，不继承任何敏感授权|
@@ -51,7 +51,7 @@
 |35|P3 旧外观、实验室、数学曲线、辅助线和控制台|P ui-lab、renderer/js/components/{loading-curves,developer-mode,developer-console}、M app-shell|MISSING|无旧实验入口。R palette、motion 继续承担新版品质|旧预设和调试入口不进入普通模式。保持 GPUI 图标、主题、高对比和状态反馈。开发诊断另隔离|
 |36|P3 Chromium 缓存和本地测试账号|M main.js:207–248、ipc/auth.ipc.js:117、P settings。多处开关分别写同一配置|MISSING|R main 仅显式 --demo、--pair-lab 启用 Windows 演示。普通模式若继承旧版隔离变量则停止，手动启动有恢复提示。无假账号回退|普通模式无虚假登录和演示数据。开发模式不能写真实凭据或发送数据|
 |36b|P3 重复入口、重复设置|M app-shell.js 与 P dashboard、settings 共享多处开关|PARTIAL|R main、resident 复用部分动作，菜单与窗口状态仍需联验|修改后所有入口同步显示同一状态，旧入口无额外权限|
-|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，倒计时结束后再次核对本机授权，首条仅状态，后续可选应用名、标题、保护图。读取和记住时可取消。关闭时先停发，收起托盘后重开仍核对结果。待 Windows 实机 · M2、V2、V4、V5、V7|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
+|37|P0 启动后自动上报及延迟|M main.js:1215，src/renderer/index.html:825–840|IMPLEMENTED|R automatic、device/automatic、vault/startup、sharing/resume。单独核对与确认，绑定本机副本、设备和设置。前台可取消 15 秒，倒计时结束后再次核对本机授权，首条仅状态，后续可选应用名、标题、保护图。读取和记住时可取消。关闭时先停发，收起托盘后重开仍核对结果。待 Windows 实机 · M2、V2、V4、V5、V7、V10|默认关闭。实测换包、用户切换、计时中通知或辅助工具遮挡、失焦、取消、停发、改规则、锁屏、凭据半写失败、断电和卸载。倒计时中不验证、不采集、不上报。不得恢复清晰图授权|
 
 ## 证据索引
 
@@ -94,6 +94,7 @@
 - V7　[设置保存](../desktop/src/automatic/edit.rs)、[后台核对](../desktop/src/device/preflight/edit.rs)和[授权版本](../desktop/src/vault/startup.rs)。隔离 Linux GPUI 用临时配置和凭据验证上报及截图间隔重开、导入、还原、名单与确认分享前取消。另在删除前的前台检查内制造阻塞，取消后释放，观察到零次删除。检查原文件变更拒绝。变更通知偏好时，确认后先静音。磁盘写入与回读后续见 V9，Windows 凭据、NTFS 竞争、真实通知与托盘重开待验。
 - V8　[账号操作](../desktop/src/account.rs)、[记住与移除](../desktop/src/vault/account.rs)。集成前用临时凭据与回环服务模拟读取、写入、删除和续期阻塞，覆盖取消、超时与重试。此前授权服务隔离副本完成注册、重名和账号会话路径，见 PR 交接。最终 Windows 登录重开、凭据服务、断网和锁屏未验收。
 - V9　[写入与回读](../desktop/src/preferences/profile/saving.rs)。上报和截图间隔、排除名单、导入及还原改为后台保存。原窗口授权后才能提交替换，提交后不承诺撤回。集成前仅离线编译，未做交互、协议或数据复测。待实测文件占用、取消与替换竞争、关窗重开和多会话改写。
+- V10　[读取设置](../desktop/src/settings/loading.rs)与[位置记忆](../desktop/src/placement.rs)。启动和重开先显示读取状态。慢目录可停止等待、仅查看本机或重试，均不恢复本次启动上报。正常读取不占用倒计时。窗口位置预取和合并写入改为后台进行，异常退出时可能丢失最后一次移动。Linux 离线编译，待 Windows 慢盘和会话切换。
 - A1　[关注动态](../desktop/src/account_view.rs)。集成前在授权离线服务、临时账号及真实 Linux GPUI 窗口中主动进入或刷新 14 次，另有 1 次夹具预热。覆盖空列表、私密、无匹配、公开应用、切页、失焦清空、隐藏、取消关注后刷新与退出。查看方无须登记设备。Windows 实机、超时、长名单与账号变更仍待验收。
 - A2　[账号与关注](../desktop/src/account_view.rs)。初版仅离线编译。需对两个隔离账号实测搜索、跨页和同名用户、确认对象、会话失效、关联规则删除与回读冲突。规则管理不代表本机正在接收通知。
 - W1　[首次使用](../desktop/src/welcome.rs)。隔离 GPUI 结合冷启动复测跳过、F1、重开、连接、取消预览与确认、匿名测试、已配对、倒计时优先、后台启动、无会话及配置异常。缩放时遇到其他会话变更不覆盖已有设置，焦点回到概览，可用 Ctrl+, 打开设置。只用合成数据，不替代 Windows 键盘、读屏和真实安装验收。
