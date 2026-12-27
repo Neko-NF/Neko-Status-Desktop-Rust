@@ -9,6 +9,20 @@ pub(super) struct PendingFile {
 }
 
 impl Form {
+    #[cfg(windows)]
+    pub(crate) fn pause_share_consent(&mut self) -> bool {
+        let form = match &self.stage {
+            Step::Preflight(_, StartShare, form) => form.as_ref(),
+            Step::CheckingFile(pending) => &pending.form,
+            other => other,
+        };
+        if !matches!(form, Step::Consent { startup: false, .. }) {
+            return false;
+        }
+        self.fail("已取消本次上报。");
+        true
+    }
+
     pub(crate) fn checking_file(&self) -> bool {
         matches!(self.stage, Step::CheckingFile(_))
     }

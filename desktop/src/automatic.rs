@@ -69,6 +69,11 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    #[cfg(windows)]
+    pub(super) fn counting_down(&self) -> bool {
+        matches!(self.phase, Phase::Countdown(_))
+    }
+
     pub fn busy(&self) -> bool {
         self.editing() || !matches!(self.phase, Phase::Idle)
     }

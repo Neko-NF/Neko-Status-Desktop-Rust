@@ -25,14 +25,21 @@ impl Exclusions {
     }
 
     pub(super) fn contains(&self, name: &str) -> bool {
+        self.matched(name).is_some()
+    }
+
+    pub(super) fn matched(&self, name: &str) -> Option<usize> {
         if self.0.is_empty() {
-            return false;
+            return None;
         }
-        let listed = |s: &str| self.0.contains(&Zeroizing::new(exclusion_key(s)));
+        let listed = |s: &str| {
+            let key = Zeroizing::new(exclusion_key(s));
+            self.0.iter().position(|rule| rule == &key)
+        };
         let legacy = name.trim_start_matches('\'');
         listed(name)
-            || (legacy != name && listed(legacy))
-            || legacy_prefix(legacy).is_some_and(listed)
+            .or_else(|| if legacy == name { None } else { listed(legacy) })
+            .or_else(|| legacy_prefix(legacy).and_then(listed))
     }
 
     #[cfg(any(windows, test))]

@@ -122,6 +122,10 @@ enum Intent {
     MaintenanceAccount,
     InstalledApps,
     KeyboardHelp,
+    #[cfg(windows)]
+    EnablePauseKey,
+    #[cfg(windows)]
+    DisablePauseKey,
     ShortcutHome,
     ShortcutPrivacy,
     ShortcutAccount,
@@ -1087,6 +1091,15 @@ impl Desktop {
             self.welcome = false;
         }
         match id {
+            #[cfg(windows)]
+            EnablePauseKey | DisablePauseKey => {
+                resident::pause_key::request(
+                    id == EnablePauseKey,
+                    desktop_guard::Foreground::read(w),
+                );
+                cx.notify();
+                return;
+            }
             KeyboardHelp => {
                 self.open_shortcuts(Some(KeyboardHelp), w, cx);
                 return;
@@ -1552,6 +1565,8 @@ impl Desktop {
     ) -> Stateful<Div> {
         let p = self.ink;
         let handle = self.keys[match id {
+            #[cfg(windows)]
+            DisablePauseKey => EnablePauseKey,
             StopTest => TestServer,
             StopUpdate => CheckUpdate,
             DisableAutoUpdates => AutoUpdates,
@@ -1732,8 +1747,10 @@ impl Desktop {
                         | CancelImport
                         | CommitImport
                         | AccountPage
-                ) || matches!(s.page, Page::Account | Page::Health | Page::Notices)
-                {
+                ) || matches!(
+                    s.page,
+                    Page::Account | Page::Health | Page::Notices | Page::Shortcuts
+                ) {
                     s.clicks.protect(event);
                 }
                 if let Some(grant_id) = bound_grant {

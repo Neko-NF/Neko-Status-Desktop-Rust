@@ -147,6 +147,27 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                 host.borrow_mut().skip_launch();
                 awaiting_pairing = host.borrow().state() == crate::device::State::Reading;
             }
+            // A busy channel can coalesce the hotkey wakeup with any resident event.
+            if crate::sharing::pause_key_pending()
+                && !matches!(&event, Event::Exit | Event::TrayExit(_))
+            {
+                host.borrow_mut().skip_launch();
+                let _ = host.borrow().snapshot();
+                let applied = if let Some((window, weak)) = &view
+                    && let Some(v) = weak.upgrade()
+                {
+                    window
+                        .update(cx, |_, w, cx| {
+                            v.update(cx, |s, cx| s.pause_pending_sharing(w, cx));
+                        })
+                        .is_ok()
+                } else {
+                    true
+                };
+                if applied {
+                    crate::sharing::finish_hotkey_pause();
+                }
+            }
             let notice = match &event {
                 Event::Notice(click) if click.valid() => Some(*click),
                 Event::Notice(_) => continue,
@@ -175,6 +196,14 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                     host.borrow_mut().finish_withdrawals(started);
                     host.borrow().account.finish_alerts(started);
                     break;
+                }
+                Event::PauseKeyChanged => {
+                    if let Some((_, weak)) = &view
+                        && let Some(v) = weak.upgrade()
+                    {
+                        v.update(cx, |_, cx| cx.notify());
+                    }
+                    continue;
                 }
                 Event::Paused => {
                     host.borrow_mut().skip_launch();

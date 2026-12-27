@@ -63,7 +63,7 @@ pub struct Preview {
     pub cells: Option<[[u32; 16]; 10]>,
 }
 
-fn valid_rule(name: &str) -> bool {
+pub(crate) fn valid_rule(name: &str) -> bool {
     let hidden = CodePointSetData::new::<DefaultIgnorableCodePoint>();
     name.len() > 4
         && name.encode_utf16().count() <= 128
@@ -82,6 +82,11 @@ pub fn valid_rules(rules: &[String]) -> bool {
         && rules
             .iter()
             .all(|name| valid_rule(name) && names.insert(name.to_lowercase()))
+}
+
+pub(crate) fn matched_rule<'a>(name: &str, rules: &'a [String]) -> Option<&'a str> {
+    let index = program::Exclusions::new(rules).matched(name)?;
+    rules.get(index).map(String::as_str)
 }
 
 pub(super) fn exclusion_key(name: &str) -> String {
