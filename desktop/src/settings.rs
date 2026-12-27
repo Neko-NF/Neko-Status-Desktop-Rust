@@ -3,6 +3,8 @@ use super::*;
 pub(crate) mod font;
 pub(crate) mod loading;
 mod navigation;
+mod sections;
+pub(crate) use sections::Section;
 mod ordinary;
 mod scale;
 pub(crate) mod screenshot;
@@ -170,6 +172,79 @@ impl Desktop {
         }
         if self.transfer.busy() {
             return body.child(self.import_review(section(), w, cx));
+        }
+        let body = body
+            .max_w(dp(if wide { 1020. } else { 780. }))
+            .child(self.section_list(narrow, cx));
+        let body = body
+            .when_some(self.transfer.feedback(), |e, message| {
+                #[cfg(windows)]
+                let message = if self.profile.notices_muted() {
+                    format!("{message} 本次运行已静音，重启后将使用上次保存的通知设置。")
+                } else {
+                    message
+                };
+                e.child(
+                    text(message, 14., p.text)
+                        .bg(rgb(p.banner))
+                        .rounded(dp(8.))
+                        .p(dp(12.))
+                        .w_full(),
+                )
+            })
+            .when(self.storage_unavailable(), |e| {
+                e.child(text(
+                    "本机设置无法读取，已暂停上报。请检查文件权限，或在「备份与迁移」中查看本机备份。",
+                    14.,
+                    p.warning,
+                ))
+            });
+        let body = body.when(self.save_failed && !self.storage_unavailable(), |e| {
+            e.child(
+                row()
+                    .gap(dp(8.))
+                    .flex_wrap()
+                    .child(text("偏好未保存。请检查文件权限后重试。", 14., p.warning))
+                    .when(!self.profile.preferences_pending(), |e| {
+                        e.child(
+                            self.button(RetryPreferences, "重新保存偏好", false, cx)
+                                .child("重新保存")
+                                .a11y_disabled(false),
+                        )
+                    }),
+            )
+        });
+        let content = col()
+            .id("settings-content")
+            .role(Role::TabPanel)
+            .aria_label(self.settings_section.label())
+            .w_full()
+            .gap(dp(14.));
+        let group = || col().flex_1().min_w_0().gap(dp(14.));
+        match self.settings_section {
+            Section::Background => {
+                return body.child(content.child(self.background_preferences(section(), cx)));
+            }
+            Section::Backups => {
+                return body.child(content.child(self.import_options(section(), cx)));
+            }
+            Section::Reporting => {
+                let reporting = self.report_preferences(section(), narrow, cx);
+                if self.storage_unavailable() || self.host.borrow().snapshot().active {
+                    return body.child(content.child(reporting));
+                }
+                let pictures = self.screenshot_timing(section(), narrow, cx);
+                return body.child(if wide {
+                    content
+                        .flex_row()
+                        .items_start()
+                        .child(group().child(reporting))
+                        .child(group().child(pictures))
+                } else {
+                    content.child(reporting).child(pictures)
+                });
+            }
+            Section::Appearance => (),
         }
         let choices = responsive("主题模式").child(modes);
         let divider = || div().h(px(1.)).bg(rgb(p.line)).w_full().flex_none();
@@ -378,71 +453,15 @@ impl Desktop {
                     ))
                     .child(text("仅恢复概览或网络与系统信息。", 13., p.quiet))
             });
-        let background = self.background_preferences(section(), cx);
-        let reporting = self.report_preferences(section(), narrow, cx);
-        let reporting = if self.storage_unavailable() || self.host.borrow().snapshot().active {
-            reporting
+        body.child(if wide {
+            content
+                .flex_row()
+                .items_start()
+                .child(group().child(appearance))
+                .child(group().child(colors).child(layout))
         } else {
-            self.screenshot_timing(reporting, narrow, cx)
-        };
-        let transfer = self.import_options(section(), cx);
-        let body = body
-            .when_some(self.transfer.feedback(), |e, message| {
-                #[cfg(windows)]
-                let message = if self.profile.notices_muted() {
-                    format!("{message} 本次运行已静音，重启后将使用上次保存的通知设置。")
-                } else {
-                    message
-                };
-                e.child(
-                    text(message, 14., p.text)
-                        .bg(rgb(p.banner))
-                        .rounded(dp(8.))
-                        .p(dp(12.))
-                        .w_full(),
-                )
-            })
-            .when(self.storage_unavailable(), |e| {
-                e.child(text(
-                    "本机设置无法读取，已暂停上报。请检查文件权限，或在「备份与迁移」中查看本机备份。",
-                    14.,
-                    p.warning,
-                ))
-            });
-        let body = body.when(self.save_failed && !self.storage_unavailable(), |e| {
-            e.child(
-                row()
-                    .gap(dp(8.))
-                    .flex_wrap()
-                    .child(text("偏好未保存。请检查文件权限后重试。", 14., p.warning))
-                    .when(!self.profile.preferences_pending(), |e| {
-                        e.child(
-                            self.button(RetryPreferences, "重新保存偏好", false, cx)
-                                .child("重新保存")
-                                .a11y_disabled(false),
-                        )
-                    }),
-            )
-        });
-        if wide {
-            let group = || col().flex_1().gap(dp(14.));
-            body.max_w(dp(1020.)).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    .gap(dp(16.))
-                    .child(group().child(appearance).child(colors).child(layout))
-                    .child(group().child(reporting).child(background).child(transfer)),
-            )
-        } else {
-            body.child(appearance)
-                .child(colors)
-                .child(reporting)
-                .child(background)
-                .child(transfer)
-                .child(layout)
-        }
+            content.child(appearance).child(colors).child(layout)
+        })
     }
 }
 

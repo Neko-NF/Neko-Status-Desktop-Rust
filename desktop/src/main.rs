@@ -104,6 +104,10 @@ enum Intent {
     Details,
     RecoverSettings,
     RetryPreferences,
+    AppearanceTab,
+    ReportingTab,
+    BackgroundTab,
+    BackupsTab,
     SystemInfo,
     UpdateCenter,
     VersionMaintenance,
@@ -354,6 +358,10 @@ enum Intent {
     SystemStartup,
     #[cfg(windows)]
     ManageNotices,
+    #[cfg(windows)]
+    RetryNotices,
+    #[cfg(windows)]
+    ResumeNotices,
     ServiceHealth,
     RefreshHealth,
     CopyHealth,
@@ -447,6 +455,7 @@ struct Desktop {
     history_open: bool,
     shortcut_down: bool,
     shortcut_release: Option<Instant>,
+    settings_section: settings::Section,
     shortcut_origin: (Page, usize),
     art: [Arc<Image>; 4],
     keys: [FocusHandle; Forget as usize + 1],
@@ -740,6 +749,7 @@ impl Desktop {
             history_open: false,
             shortcut_down: false,
             shortcut_release: None,
+            settings_section: Default::default(),
             shortcut_origin: (Page::Overview, Home as usize),
             art: std::array::from_fn(|i| window_art(i % 2 != 0, i >= 2)),
             keys,
@@ -881,7 +891,10 @@ impl Desktop {
 
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
         let id = match id {
-            ToggleTheme if self.system_contrast => Settings,
+            ToggleTheme if self.system_contrast => {
+                self.settings_section = settings::Section::Appearance;
+                Settings
+            }
             other => other,
         };
         if !self.profile.saving() {
@@ -893,15 +906,21 @@ impl Desktop {
             self.opening.interrupt();
             return self.opening_action(id, w, cx);
         }
+        if matches!(
+            id,
+            AppearanceTab | ReportingTab | BackgroundTab | BackupsTab
+        ) {
+            return self.show_section(id, w, cx);
+        }
         if !self.shortcut_allowed(id, w) {
             return;
         }
         if matches!(id, QuickStart | SkipSetup | SetupServer | SetupImport) && !self.can_welcome() {
             return;
         }
-        let pause_from_updates = self.page == Page::Updates && id == Pause;
+        let pause_during_save = matches!(self.page, Page::Updates | Page::Notices) && id == Pause;
         if self.dismiss_settings_edit(w, cx)
-            && !pause_from_updates
+            && !pause_during_save
             && !matches!(id, Back | Home | Privacy | Settings | Notices | AccountPage)
         {
             return;
@@ -1080,6 +1099,8 @@ impl Desktop {
                 return self.welcome_action(id, w, cx);
             }
             #[cfg(windows)]
+            RetryNotices | ResumeNotices => return self.retry_notices(id, w, cx),
+            #[cfg(windows)]
             ManageNotices => {
                 if self.page == Page::Settings && self.persist {
                     self.act(Notices, w, cx);
@@ -1125,6 +1146,7 @@ impl Desktop {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
+            AppearanceTab | ReportingTab | BackgroundTab | BackupsTab => return,
             RetryPreferences => {
                 if self.page == Page::Settings
                     && self.save_failed
@@ -1253,6 +1275,15 @@ impl Desktop {
                     _ => Page::Privacy,
                 };
                 if self.page == Page::Settings {
+                    if id == RecoverSettings {
+                        self.settings_section = if self.storage_unavailable() {
+                            settings::Section::Backups
+                        } else if self.save_failed {
+                            settings::Section::Appearance
+                        } else {
+                            settings::Section::Background
+                        };
+                    }
                     self.sync_font(w, cx);
                     #[cfg(windows)]
                     self.refresh_startup(w, cx);
@@ -1357,6 +1388,12 @@ impl Desktop {
         if key.modifiers != gpui::Modifiers::control() && key.modifiers.modified() {
             return;
         }
+        if let Some(id) = self.section_key(key.modifiers.control, &key.key, w, cx) {
+            self.show_section(id, w, cx);
+            w.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         // The server address can span more than one screen. Keep some
         // context between pages when reading it without a pointing device.
         if !key.modifiers.control
@@ -1378,7 +1415,10 @@ impl Desktop {
             (true, ".") | (false, "escape") if self.opening.visible() && !self.ask_close => {
                 CancelRestore
             }
-            (true, ".") if self.page == Page::Updates && self.host.borrow().snapshot().active => {
+            (true, ".")
+                if matches!(self.page, Page::Updates | Page::Notices)
+                    && self.host.borrow().snapshot().active =>
+            {
                 Pause
             }
             (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
@@ -1398,6 +1438,15 @@ impl Desktop {
                 self.updates.cancel();
                 self.clear_picture(w);
                 self.leave_lab(cx);
+                if self.notice_exit_warning() {
+                    self.host.borrow().revisions.expedite();
+                    self.ask_close = true;
+                    self.keys[CancelClose as usize].focus(w, cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 self.host.borrow_mut().exit(false);
                 cx.quit();
                 return;
@@ -2020,6 +2069,12 @@ impl Desktop {
         // Reopen at the live controls on start, or the stopped state
         // even when reading older reports.
         let section = self.page as usize
+            + 32_768
+                * if self.page == Page::Settings {
+                    self.settings_section as usize
+                } else {
+                    0
+                }
             + 32 * (self.connect.scroll_step()
                 + self.transfer.scroll_step()
                 + self.user.scroll_step())

@@ -295,7 +295,13 @@ impl Desktop {
         self.sync_local_settings(initial_prefs(self.profile.prefs), w, cx);
         self.save_failed = missed;
         #[cfg(windows)]
-        notice_view::sync(&self.profile);
+        {
+            self.finish_notice_limit();
+            if self.profile.notices_muted() && self.profile.requested_limit().is_none() {
+                self.save_notice = Some("本次仍静音，请在「本机提醒」核对通知偏好。");
+            }
+            notice_view::sync(&self.profile);
+        }
         if !self.ask_close {
             self.keys[Home as usize].focus(w, cx);
         }
@@ -321,6 +327,7 @@ impl Desktop {
                 self.opening = Opening::default();
                 self.host.borrow_mut().skip_launch();
                 self.page = Page::Settings;
+                self.settings_section = Section::Backups;
                 self.keys[Back as usize].focus(w, cx);
                 self.transfer_action(LocalBackups, w, cx);
                 cx.notify();

@@ -201,6 +201,8 @@ struct Resident {
     missed_page: AtomicBool,
     #[cfg(any(windows, test))]
     notices_muted: AtomicBool,
+    #[cfg(windows)]
+    requested_limit: Mutex<Option<super::Notifications>>,
     expected: Mutex<Option<[u8; 32]>>,
     // Never put a failed draft, even its program names, into resident state.
     // Serialize explicit rule edits independently of background grant reads.
@@ -505,6 +507,10 @@ impl Profile {
 
     #[cfg(any(windows, test))]
     pub(crate) fn set_notices_muted(&self, muted: bool) {
+        #[cfg(windows)]
+        if let Ok(mut request) = self.revisions.0.requested_limit.lock() {
+            *request = None;
+        }
         self.revisions
             .0
             .notices_muted
@@ -524,9 +530,13 @@ impl Profile {
         let saved = Values::new(next, self.interval, self.rules.clone())
             .and_then(|active| self.commit(active, self.undo.clone(), || true, valid))
             .is_ok();
-        // Keep failed opt-outs silent until the user successfully saves a
-        // notification choice. Reopening a tray window must not undo this.
-        self.set_notices_muted(!saved);
+        // A background writer cannot lift the resident mute. The original
+        // foreground window must accept the exact result while still eligible.
+        if self.writer.is_none() {
+            self.set_notices_muted(!saved);
+        } else if !saved && !self.current() {
+            self.storage = None;
+        }
         saved
     }
 

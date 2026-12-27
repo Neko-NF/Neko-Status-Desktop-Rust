@@ -32,7 +32,8 @@ impl Desktop {
         self.updates.cancel();
         self.clear_picture(w);
         self.leave_lab(cx);
-        let pending = self.host.borrow().removal_unconfirmed()
+        let pending = self.notice_exit_warning()
+            || self.host.borrow().removal_unconfirmed()
             || self.host.borrow().startup_close_unconfirmed
             || self.host.borrow().narrowing_startup()
             || self.host.borrow().scope_unconfirmed()
@@ -99,6 +100,17 @@ impl Desktop {
         }
     }
 
+    pub(super) fn notice_exit_warning(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.profile.requested_limit().is_some()
+                || (self.profile.notices_muted()
+                    && (self.profile.submitted() || self.profile.prefs.notifications.allowed()))
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
     pub(super) fn close_dialog(&self, narrow: bool, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let active = self.host.borrow().snapshot().active;
@@ -157,6 +169,13 @@ impl Desktop {
                 14.,
                 p.text,
             ))
+            .when(self.notice_exit_warning(), |e| {
+                e.child(text(
+                    "系统通知本次已静音。退出后，下次启动会使用最后保存的通知偏好。",
+                    14.,
+                    p.warning,
+                ))
+            })
             .when(self.host.borrow().account.alerts_pending(), |e| {
                 e.child(text(
                     "退出时会停止接收。若撤销登记未获确认，退出后需联系服务器管理员处理。",
