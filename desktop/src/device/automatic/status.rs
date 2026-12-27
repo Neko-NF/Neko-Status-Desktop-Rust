@@ -120,6 +120,7 @@ mod tests {
         assert!(send.send(Ok(None)).is_ok());
         let mut status = Status {
             receiver,
+            pending: None,
             epoch: guard::generation(),
             identity: Some(uuid::Uuid::new_v4()),
             state: host.state,
