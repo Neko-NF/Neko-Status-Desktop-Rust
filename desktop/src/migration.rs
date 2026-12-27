@@ -14,7 +14,9 @@ use std::{
 use zeroize::Zeroizing;
 
 mod parse;
+mod selection;
 mod sources;
+pub(crate) use selection::{Group, Selection};
 pub use sources::{MAX_SOURCES, Source, sources};
 
 type Result<T> = std::result::Result<T, &'static str>;

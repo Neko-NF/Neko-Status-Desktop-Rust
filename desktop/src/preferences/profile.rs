@@ -2,7 +2,7 @@
 //! values are committed in the same rename. Electron data remains read-only.
 use super::{CloseAction, Preferences, directory};
 use crate::{
-    migration::{Preview, read},
+    migration::{Preview, Selection, read},
     privacy::valid_rules,
 };
 use serde::{Deserialize, Serialize};
@@ -330,6 +330,9 @@ impl Profile {
 
     fn open(dir: PathBuf) -> Result<Self> {
         let Some(bytes) = read(&dir.join(SETTINGS), LIMIT)? else {
+            if backup::present(&dir)? {
+                return Err(CHANGED);
+            }
             // An older appearance file is a read-only seed, never a fallback
             // for a damaged settings file which could contain exclusions.
             let legacy = read(&dir.join("appearance-v1"), 64)?;
@@ -613,25 +616,36 @@ impl Profile {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn import(
         &mut self,
         preview: &Preview,
         approve_notifications: bool,
         valid: impl Fn() -> bool,
     ) -> Result<()> {
+        let mut selection = Selection::default();
+        selection.approve_notifications = approve_notifications;
+        self.import_selected(preview, &selection, valid)
+    }
+
+    pub(crate) fn import_selected(
+        &mut self,
+        preview: &Preview,
+        selection: &Selection,
+        valid: impl Fn() -> bool,
+    ) -> Result<()> {
         if self.imported || self.undo.is_some() {
             return Err("已经导入过旧配置。");
         }
         let prior = Values::new(self.prefs, self.interval, self.rules.clone())?;
-        let mut prefs = preview.portable.apply(self.prefs);
-        prefs.notifications = prefs
-            .notifications
-            .reviewed(self.prefs.notifications, approve_notifications);
-        let next = Values::new(
-            prefs,
-            preview.interval.unwrap_or(self.interval),
-            preview.merged_rules(&self.rules)?,
-        )?;
+        let (prefs, interval) = selection.apply(
+            (self.prefs, self.interval),
+            (
+                preview.portable.apply(self.prefs),
+                preview.interval.unwrap_or(self.interval),
+            ),
+        );
+        let next = Values::new(prefs, interval, preview.merged_rules(&self.rules)?)?;
         if !valid() {
             return Err(STALE);
         }

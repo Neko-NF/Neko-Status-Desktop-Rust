@@ -1,6 +1,6 @@
 use super::*;
 use crate::desktop_guard as guard;
-use startup::{Error, State};
+use startup::{Change, Error, Launch, Registration, State};
 use std::{
     sync::{
         Arc,
@@ -24,7 +24,7 @@ impl Drop for Busy {
 #[derive(Clone, Copy)]
 enum Action {
     Check,
-    Set(bool),
+    Set(Change),
     Settings,
 }
 
@@ -38,12 +38,12 @@ impl Action {
                     read()
                 } else {
                     (
-                        State::Unavailable,
+                        Registration::UNAVAILABLE,
                         Some("请在 Windows 设置 → 应用 → 启动中查看。"),
                     )
                 }
             }
-            Self::Set(enable) => match startup::set(enable, &current) {
+            Self::Set(change) => match startup::set(change, &current) {
                 Ok(state) => (state, None),
                 Err(Error::Unavailable) if !current() => read(),
                 Err(problem) => {
@@ -59,7 +59,7 @@ impl Action {
     }
 }
 
-type Reply = (State, Option<&'static str>);
+type Reply = (Registration, Option<&'static str>);
 
 #[derive(Clone)]
 struct Lifetime {
@@ -90,8 +90,9 @@ impl StartupRequest {
     pub(super) fn label(&self) -> &'static str {
         match self.action {
             Action::Check => "正在检查…",
-            Action::Set(true) => "正在开启…",
-            Action::Set(false) => "正在关闭…",
+            Action::Set(change) if change.after.is_none() => "正在关闭…",
+            Action::Set(change) if change.before.is_none() => "正在开启…",
+            Action::Set(_) => "正在更改启动方式…",
             Action::Settings => "正在打开系统设置…",
         }
     }
@@ -138,14 +139,17 @@ impl StartupRequest {
     fn poll(&self) -> Option<Reply> {
         if !self.lifetime.timely() {
             return Some((
-                State::Unavailable,
+                Registration::UNAVAILABLE,
                 Some("Windows 响应较慢。请稍后重新检查启动项。"),
             ));
         }
         match self.rx.try_recv() {
             Ok(reply) => Some(reply),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(_) => Some((State::Unavailable, Some("检查中断。请重新检查启动项。"))),
+            Err(_) => Some((
+                Registration::UNAVAILABLE,
+                Some("检查中断。请重新检查启动项。"),
+            )),
         }
     }
 }
@@ -164,7 +168,7 @@ impl Desktop {
     }
 
     pub(crate) fn startup_action(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.startup else { return };
+        let Some(entry) = self.startup else { return };
         if self.page != Page::Settings
             || self.transfer.busy()
             || self.host.borrow().preview()
@@ -177,10 +181,22 @@ impl Desktop {
         let action = match id {
             RefreshStartup => Action::Check,
             SystemStartup => Action::Settings,
-            EnableStartup | DisableStartup
-                if state.editable() && state.registered() == (id == DisableStartup) =>
-            {
-                Action::Set(id == EnableStartup)
+            EnableStartup | WindowStartup | DisableStartup => {
+                let after = match id {
+                    EnableStartup => Some(Launch::Tray),
+                    WindowStartup => Some(Launch::Window),
+                    _ => None,
+                };
+                if !entry.state.editable()
+                    || entry.launch == after
+                    || (after.is_some() && !matches!(entry.state, State::Off | State::Registered))
+                {
+                    return;
+                }
+                Action::Set(Change {
+                    before: entry.launch,
+                    after,
+                })
             }
             _ => return,
         };
@@ -192,8 +208,8 @@ impl Desktop {
             return;
         }
         self.startup_error = None;
-        self.startup = Some(State::Unavailable);
-        if [EnableStartup, DisableStartup, SystemStartup]
+        self.startup = Some(Registration::UNAVAILABLE);
+        if [EnableStartup, WindowStartup, DisableStartup, SystemStartup]
             .iter()
             .any(|&id| self.keys[id as usize].is_focused(w))
         {
@@ -216,23 +232,22 @@ impl Desktop {
                     let Some(request) = &s.startup_request else {
                         return false;
                     };
-                    let Some((state, note)) = request.poll() else {
+                    let Some((entry, note)) = request.poll() else {
                         return true;
                     };
                     s.startup_request = None;
-                    s.startup = Some(state);
+                    s.startup = Some(entry);
                     s.startup_error = note;
                     if s.page == Page::Settings
                         && !s.ask_close
                         && !s.transfer.busy()
                         && s.keys[RefreshStartup as usize].is_focused(w)
                     {
-                        let focus = if state == State::Off {
-                            EnableStartup
-                        } else if state.registered() {
-                            DisableStartup
-                        } else {
-                            RefreshStartup
+                        let focus = match (entry.state, entry.launch) {
+                            (State::Registered, Some(Launch::Tray)) => EnableStartup,
+                            (State::Registered, Some(Launch::Window)) => WindowStartup,
+                            (state, _) if state.editable() => DisableStartup,
+                            _ => RefreshStartup,
                         };
                         s.keys[focus as usize].focus(w, cx);
                     }

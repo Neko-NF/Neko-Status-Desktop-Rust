@@ -286,8 +286,8 @@ impl Desktop {
 #[cfg(windows)]
 impl Desktop {
     fn startup_panel(&self, panel: Div, cx: &Context<Self>) -> Div {
-        use startup::State;
-        let Some(state) = self.startup else {
+        use startup::{Launch, State};
+        let Some(entry) = self.startup else {
             return panel;
         };
         let p = self.ink;
@@ -308,61 +308,68 @@ impl Desktop {
                 )
                 .child(div().h(px(1.)).w_full().bg(rgb(p.line)));
         }
-        let (action, label, note) = match state {
-            State::Off => (
-                EnableStartup,
-                "开启",
-                "登录 Windows 后在托盘运行。启动上报需在隐私中单独开启。",
-            ),
-            State::Registered => (
-                DisableStartup,
-                "关闭",
-                "登录 Windows 后在托盘运行。若已开启启动上报，会先显示倒计时。",
-            ),
-            State::DisabledByWindows => (
-                DisableStartup,
-                "取消登记",
-                "Windows 已禁用。可在系统启动应用中恢复。",
-            ),
-            State::Unconfirmed => (
-                DisableStartup,
-                "取消登记",
-                "已登记，请在 Windows 中确认是否启用。",
-            ),
-            State::Other => (
-                RefreshStartup,
-                "重新检查",
-                "已有其他同名启动项。请先在原位置关闭。",
-            ),
-            State::Unavailable => (RefreshStartup, "重新检查", "无法核对程序位置或启动项。"),
-        };
+        let state = entry.state;
         let show_system = matches!(
             state,
             State::Unconfirmed | State::DisabledByWindows | State::Other
         );
+        let window = entry.launch == Some(Launch::Window);
+        let note = match state {
+            State::Off => "登录 Windows 后不自动打开 Neko。",
+            State::Registered if window => {
+                "登录 Windows 后显示主窗口。若已开启启动上报，会先显示倒计时。"
+            }
+            State::Registered => "登录 Windows 后在托盘运行。若已开启启动上报，会先显示倒计时。",
+            State::DisabledByWindows if window => "Windows 已禁用。恢复后，登录时会显示主窗口。",
+            State::DisabledByWindows => "Windows 已禁用。恢复后，登录时会在托盘运行。",
+            State::Unconfirmed if window => "已登记显示主窗口，请在 Windows 中确认是否启用。",
+            State::Unconfirmed => "已登记最小化到托盘，请在 Windows 中确认是否启用。",
+            State::Other => "已有其他同名启动项。请先在原位置关闭。",
+            State::Unavailable => "无法核对程序位置或启动项。",
+        };
+        let mut choices = row().gap(dp(4.)).flex_wrap();
+        if matches!(state, State::Off | State::Registered) {
+            for (id, mode, name) in [
+                (DisableStartup, None, "关闭"),
+                (EnableStartup, Some(Launch::Tray), "最小化到托盘"),
+                (WindowStartup, Some(Launch::Window), "显示主窗口"),
+            ] {
+                let selected = entry.launch == mode;
+                choices = choices.child(
+                    self.button(id, name, selected, cx)
+                        .role(Role::RadioButton)
+                        .aria_toggled(selected.into())
+                        .aria_description("开机自启动")
+                        .h(dp(32.))
+                        .px(dp(9.))
+                        .child(name)
+                        .a11y_disabled(false),
+                );
+            }
+        } else {
+            let (action, label) = if state.registered() {
+                (DisableStartup, "取消登记")
+            } else {
+                (RefreshStartup, "重新检查")
+            };
+            choices = choices.child(
+                self.button(action, label, false, cx)
+                    .aria_description("开机自启动")
+                    .border_color(rgb(p.muted))
+                    .h(dp(32.))
+                    .child(label)
+                    .a11y_disabled(false),
+            );
+        }
         panel
             .child(
                 row()
                     .w_full()
+                    .gap(dp(6.))
                     .justify_between()
                     .flex_wrap()
                     .child(text("开机自启动", 14., p.text))
-                    .child(
-                        self.button(
-                            action,
-                            match action {
-                                EnableStartup => "开启开机自启动",
-                                DisableStartup => "关闭开机自启动",
-                                _ => "重新检查启动项",
-                            },
-                            false,
-                            cx,
-                        )
-                        .border_color(rgb(p.muted))
-                        .h(dp(32.))
-                        .child(label)
-                        .a11y_disabled(false),
-                    ),
+                    .child(choices),
             )
             .child(text(
                 note,

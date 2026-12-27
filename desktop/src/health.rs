@@ -47,7 +47,7 @@ struct Inspection {
     file: FileStatus,
     legacy: conflict::Conflict,
     #[cfg(windows)]
-    startup: startup::State,
+    startup: startup::Registration,
 }
 
 impl Desktop {

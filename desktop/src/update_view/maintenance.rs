@@ -230,7 +230,7 @@ impl Desktop {
             if self.startup_error.is_some() {
                 return "启动项操作未确认，请重新检查。";
             }
-            match self.startup {
+            match self.startup.map(|entry| entry.state) {
                 Some(State::Off) => "上次检查时，此版本未登记启动项。",
                 Some(State::Registered) => "已登记，请先关闭开机自启动。",
                 Some(State::DisabledByWindows) => "Windows 已禁用，仍需取消登记。",

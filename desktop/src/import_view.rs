@@ -4,6 +4,7 @@ use crate::desktop_guard as guard;
 mod backup;
 mod chooser;
 mod cleanup;
+mod groups;
 
 const PERIODS: [(Intent, u32, &str); 7] = [
     (Every5, 5, "5 秒"),
@@ -30,7 +31,8 @@ struct Review {
     backup: bool,
     label: &'static str,
     next: Preferences,
-    approve_notifications: bool,
+    selection: migration::Selection,
+    changed: Option<Instant>,
     rules_confirmed: bool,
     seconds: u32,
     rules: Vec<String>,
@@ -39,14 +41,13 @@ struct Review {
 }
 
 impl Review {
-    fn selected(&self, current: Preferences) -> Preferences {
-        Preferences {
-            notifications: self
-                .next
-                .notifications
-                .reviewed(current.notifications, self.approve_notifications),
-            ..self.next
-        }
+    fn selected(&self, current: Preferences, seconds: u32) -> (Preferences, u32) {
+        self.selection
+            .apply((current, seconds), (self.next, self.seconds))
+    }
+
+    fn missing_original(&self) -> bool {
+        matches!(&self.source, Source::Local(slot) if slot.missing_original())
     }
 
     fn repairing(&self) -> bool {
@@ -57,8 +58,7 @@ impl Review {
             return self.rules_confirmed;
         }
         self.reverting()
-            || self.selected(current) != current
-            || self.seconds != seconds
+            || self.selected(current, seconds) != (current, seconds)
             || self.rules != rules
     }
 
@@ -66,7 +66,7 @@ impl Review {
         self.epoch == guard::generation() && self.since.elapsed() < TIMEOUT
     }
     fn ready(&self) -> bool {
-        self.live() && self.since.elapsed() >= Duration::from_millis(600)
+        self.live() && self.changed.unwrap_or(self.since).elapsed() >= Duration::from_millis(600)
     }
     fn reverting(&self) -> bool {
         matches!(self.source, Source::Revert | Source::RevertSample)
@@ -475,7 +475,8 @@ impl Desktop {
             backup,
             label,
             next,
-            approve_notifications: false,
+            selection: Default::default(),
+            changed: None,
             rules_confirmed: false,
             seconds,
             rules,
@@ -537,17 +538,16 @@ impl Desktop {
                 self.keys[Back as usize].focus(w, cx);
                 let local = matches!(review.source, Source::Local(_));
                 let repair = review.repairing();
+                let missing = review.missing_original();
                 let real = local || matches!(review.source, Source::File(_) | Source::Revert);
                 if real && !review.live() {
                     self.transfer.notice = Some(EXPIRED);
                     cx.notify();
                     return;
                 }
+                let (next, seconds) = review.selected(self.prefs, self.interval);
                 #[cfg(windows)]
-                if real
-                    && self.persist
-                    && review.selected(self.prefs).notifications != self.prefs.notifications
-                {
+                if real && self.persist && next.notifications != self.prefs.notifications {
                     self.profile.set_notices_muted(true);
                     resident::notifications::configure(false, false);
                 }
@@ -561,8 +561,8 @@ impl Desktop {
                             self.profile.rules.len(),
                         ));
                         self.profile.rules = review.rules;
-                        self.profile.prefs = review.next;
-                        self.profile.interval = review.seconds;
+                        self.profile.prefs = next;
+                        self.profile.interval = seconds;
                         self.sync_saved_settings(w, cx);
                         self.transfer.notice = Some(if undo {
                             "已还原示例设置，仅影响当前演示窗口。"
@@ -576,8 +576,7 @@ impl Desktop {
                     return;
                 }
                 #[cfg(windows)]
-                let change_notices =
-                    review.selected(self.prefs).notifications != self.prefs.notifications;
+                let change_notices = next.notifications != self.prefs.notifications;
                 self.with_settings_edit(
                     true,
                     Back,
@@ -588,12 +587,16 @@ impl Desktop {
                         let valid = || review.live() && live();
                         match &review.source {
                             Source::File(file) => {
-                                profile.import(file, review.approve_notifications, valid)
+                                profile.import_selected(file, &review.selection, valid)
                             }
-                            Source::Local(slot) => {
-                                profile.restore_backup(slot, review.approve_notifications, valid)
+                            Source::Local(slot) => profile.restore_backup(
+                                slot,
+                                review.selection.approve_notifications,
+                                valid,
+                            ),
+                            Source::Revert => {
+                                profile.undo(review.selection.approve_notifications, valid)
                             }
-                            Source::Revert => profile.undo(review.approve_notifications, valid),
                             _ => Err(EXPIRED),
                         }
                     },
@@ -608,7 +611,9 @@ impl Desktop {
                             notice_view::sync(&s.profile);
                         }
                         s.sync_saved_settings(w, cx);
-                        s.transfer.notice = Some(if repair {
+                        s.transfer.notice = Some(if missing {
+                            "已从备份恢复设置。自动检查、系统通知和启动上报已关闭。"
+                        } else if repair {
                             "已保留原文件并恢复设置。自动检查、系统通知和启动上报已关闭。"
                         } else if local {
                             "设置已恢复。原有排除项已保留，上报需单独授权。"
@@ -671,12 +676,13 @@ impl Desktop {
         };
         let undo = review.reverting();
         let local = matches!(review.source, Source::Local(_));
-        let next = review.selected(self.prefs);
-        let approval = review
-            .next
-            .notifications
-            .reviewed(self.prefs.notifications, false)
-            != review.next.notifications;
+        let (next, seconds) = review.selected(self.prefs, self.interval);
+        let approval = review.selection.includes(migration::Group::Notifications)
+            && review
+                .next
+                .notifications
+                .reviewed(self.prefs.notifications, false)
+                != review.next.notifications;
         let actionable = review.actionable(self.prefs, self.interval, &self.profile.rules);
         let panel = panel
             .child(
@@ -716,10 +722,12 @@ impl Desktop {
                 ))
             })
             .child(text(
-                if review.repairing() {"保留原文件，使用备份中的排除名单。导入前记录不会恢复。自动检查、系统通知和启动上报将关闭。"}else if local {
+                if review.missing_original() {"原设置已丢失。将按这份备份重新创建设置和排除名单，导入前记录无法恢复。自动检查、系统通知和启动上报将关闭。"}else if review.repairing() {"保留原文件，使用备份中的排除名单。导入前记录不会恢复。自动检查、系统通知和启动上报将关闭。"}else if local {
                     "只恢复下列更改。保留现有排除项、账号和设备配对，备份不变。"
                 } else if undo {
-                    "将恢复下列设置。手动添加或移除的排除项会保留。"
+                    "还原会覆盖下列偏好，包括导入后手动更改的设置。手动添加或移除的排除项会保留。"
+                } else if matches!(review.source, Source::File(_)) {
+                    "只导入所选设置和新增排除项。服务器、登录、设备配对和开机自启动不变。"
                 } else {
                     "只导入下列更改。当前服务器、登录、设备配对和开机自启动不变。"
                 },
@@ -736,6 +744,7 @@ impl Desktop {
                 ))
             },
         );
+        let panel = self.import_groups(panel, review, w, cx);
         let mut panel = panel.when(self.automatic.configured(), |e| {
             e.child(text(
                 "确认后会先尝试关闭「启动后上报」。如果取消或未完成，请核对启动授权。",
@@ -771,7 +780,7 @@ impl Desktop {
             })
             .when(
                 undo && self.prefs == next
-                    && self.interval == review.seconds
+                    && self.interval == seconds
                     && self.profile.rules == review.rules,
                 |e| {
                     e.child(text(
@@ -781,59 +790,46 @@ impl Desktop {
                     ))
                 },
             )
-            .when(self.prefs.mode != review.next.mode, |e| {
+            .when(self.prefs.mode != next.mode, |e| {
                 e.child(line(
                     "主题模式",
-                    format!("{}  →  {}", mode(self.prefs.mode), mode(review.next.mode)),
+                    format!("{}  →  {}", mode(self.prefs.mode), mode(next.mode)),
                 ))
             })
             .when(
-                self.prefs.night != review.next.night
-                    || (self.prefs.mode != review.next.mode && review.next.mode == Mode::Scheduled),
+                self.prefs.night != next.night
+                    || (self.prefs.mode != next.mode && next.mode == Mode::Scheduled),
                 |e| {
                     e.child(line(
                         "深色时间段",
-                        format!(
-                            "{}  →  {}",
-                            self.prefs.night.label(),
-                            review.next.night.label()
-                        ),
+                        format!("{}  →  {}", self.prefs.night.label(), next.night.label()),
                     ))
                 },
             )
             .when(
-                review.next.mode == Mode::Scheduled
-                    && review.next.night.start == review.next.night.end,
+                next.mode == Mode::Scheduled && next.night.start == next.night.end,
                 |e| e.child(text("深色时段起止相同，将全天使用浅色。", 13., p.warning)),
             )
-            .when(self.prefs.font != review.next.font, |e| {
+            .when(self.prefs.font != next.font, |e| {
                 e.child(line(
                     "界面字体",
-                    format!(
-                        "{}  →  {}",
-                        self.prefs.font.label(),
-                        review.next.font.label()
-                    ),
+                    format!("{}  →  {}", self.prefs.font.label(), next.font.label()),
                 ))
             })
-            .when(self.prefs.scale != review.next.scale, |e| {
+            .when(self.prefs.scale != next.scale, |e| {
                 e.child(line(
                     "界面缩放",
                     format!(
                         "{}%  →  {}%",
                         self.prefs.scale.percent(),
-                        review.next.scale.percent()
+                        next.scale.percent()
                     ),
                 ))
             })
-            .when(self.prefs.reopen != review.next.reopen, |e| {
+            .when(self.prefs.reopen != next.reopen, |e| {
                 e.child(line(
                     "启动时恢复上次页面",
-                    format!(
-                        "{}  →  {}",
-                        self.prefs.reopen.label(),
-                        review.next.reopen.label()
-                    ),
+                    format!("{}  →  {}", self.prefs.reopen.label(), next.reopen.label()),
                 ))
                 .child(text("仅恢复概览或网络与系统信息。", 13., p.quiet))
             })
@@ -863,107 +859,84 @@ impl Desktop {
                     ))
                 },
             )
-            .when(self.prefs.layout != review.next.layout, |e| {
+            .when(self.prefs.layout != next.layout, |e| {
                 e.child(line(
                     "概览布局",
-                    format!(
-                        "{}  →  {}",
-                        self.prefs.layout.label(),
-                        review.next.layout.label()
-                    ),
+                    format!("{}  →  {}", self.prefs.layout.label(), next.layout.label()),
                 ))
             })
-            .when(self.prefs.close != review.next.close, |e| {
+            .when(self.prefs.close != next.close, |e| {
                 e.child(line(
                     "关闭窗口时",
-                    format!(
-                        "{}  →  {}",
-                        self.prefs.close.label(),
-                        review.next.close.label()
-                    ),
+                    format!("{}  →  {}", self.prefs.close.label(), next.close.label()),
                 ))
             })
-            .when(self.prefs.accent != review.next.accent, |e| {
+            .when(self.prefs.accent != next.accent, |e| {
                 e.child(line(
                     "主题色",
-                    format!(
-                        "{}  →  {}",
-                        accent(self.prefs.accent),
-                        accent(review.next.accent)
-                    ),
+                    format!("{}  →  {}", accent(self.prefs.accent), accent(next.accent)),
                 ))
             })
-            .when(self.prefs.swatch != review.next.swatch, |e| {
+            .when(self.prefs.swatch != next.swatch, |e| {
                 e.child(line(
                     "备用自定义色",
-                    format!(
-                        "{}  →  {}",
-                        slot(self.prefs.swatch),
-                        slot(review.next.swatch)
-                    ),
+                    format!("{}  →  {}", slot(self.prefs.swatch), slot(next.swatch)),
                 ))
             })
-            .when(self.prefs.still != review.next.still, |e| {
+            .when(self.prefs.still != next.still, |e| {
                 e.child(line(
                     "减少动态效果",
-                    format!(
-                        "{}  →  {}",
-                        toggle(self.prefs.still),
-                        toggle(review.next.still)
-                    ),
+                    format!("{}  →  {}", toggle(self.prefs.still), toggle(next.still)),
                 ))
             })
-            .when(self.prefs.contrast != review.next.contrast, |e| {
+            .when(self.prefs.contrast != next.contrast, |e| {
                 e.child(line(
                     "高对比度",
                     format!(
                         "{}  →  {}",
                         toggle(self.prefs.contrast),
-                        toggle(review.next.contrast)
+                        toggle(next.contrast)
                     ),
                 ))
             })
-            .when(self.interval != review.seconds, |e| {
+            .when(self.interval != seconds, |e| {
                 e.child(line(
                     "上报间隔",
-                    format!("{} 秒  →  {} 秒", self.interval, review.seconds),
+                    format!("{} 秒  →  {} 秒", self.interval, seconds),
                 ))
             })
-            .when(self.prefs.screenshot != review.next.screenshot, |e| {
+            .when(self.prefs.screenshot != next.screenshot, |e| {
                 e.child(line(
                     "截图间隔",
                     format!(
                         "{}  →  {}",
                         settings::screenshot::frequency(self.prefs.screenshot.interval()),
-                        settings::screenshot::frequency(review.next.screenshot.interval())
+                        settings::screenshot::frequency(next.screenshot.interval())
                     ),
                 ))
                 .when(
-                    !review.next.screenshot.timed
-                        && self.prefs.screenshot.seconds != review.next.screenshot.seconds,
+                    !next.screenshot.timed
+                        && self.prefs.screenshot.seconds != next.screenshot.seconds,
                     |e| {
                         e.child(line(
                             "备用定时间隔",
                             format!(
                                 "{}  →  {}",
                                 settings::screenshot::duration(self.prefs.screenshot.seconds),
-                                settings::screenshot::duration(review.next.screenshot.seconds)
+                                settings::screenshot::duration(next.screenshot.seconds)
                             ),
                         ))
                     },
                 )
                 .child(text("更改间隔不会开启截图。", 13., p.quiet))
             })
-            .when(
-                self.interval != review.seconds && review.seconds >= 300,
-                |e| {
-                    e.child(text(
-                        "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
-                        13.,
-                        p.warning,
-                    ))
-                },
-            )
+            .when(self.interval != seconds && seconds >= 300, |e| {
+                e.child(text(
+                    "间隔达到 5 分钟，服务可能在下次上报前显示离线。",
+                    13.,
+                    p.warning,
+                ))
+            })
             .when(self.profile.rules != review.rules, |e| {
                 e.child(line(
                     "排除名单",
@@ -1066,7 +1039,7 @@ impl Desktop {
                         .child(
                             toggle_switch("review-notifications", w)
                                 .accessibility_label(label)
-                                .checked(review.approve_notifications)
+                                .checked(review.selection.approve_notifications)
                                 .color(rgb(p.accent))
                                 .on_change(cx.listener(|s, checked: &bool, w, cx| {
                                     if s.page == Page::Settings
@@ -1075,8 +1048,11 @@ impl Desktop {
                                         && w.is_window_active()
                                         && let Some(review) = s.transfer.review.as_mut()
                                         && review.live()
+                                        && review
+                                            .selection
+                                            .includes(migration::Group::Notifications)
                                     {
-                                        review.approve_notifications = *checked;
+                                        review.selection.approve_notifications = *checked;
                                         cx.notify();
                                     }
                                 })),
@@ -1087,11 +1063,15 @@ impl Desktop {
                     13.,
                     p.quiet,
                 ));
-            if !actionable {
-                panel = panel.child(text("其余设置与本机相同。", 13., p.quiet));
-            }
         }
-        let action = if review.repairing() {
+        if !actionable && matches!(review.source, Source::File(_)) {
+            panel = panel.child(text("当前选择不会更改本机设置。", 14., p.quiet));
+        } else if approval && !actionable {
+            panel = panel.child(text("其余设置与本机相同。", 13., p.quiet));
+        }
+        let action = if review.missing_original() {
+            "从备份重建设置"
+        } else if review.repairing() {
             "保留原文件并修复"
         } else if local {
             "确认恢复"

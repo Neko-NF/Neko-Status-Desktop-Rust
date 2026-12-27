@@ -2,6 +2,19 @@ use super::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const NAMES: [&str; 2] = ["settings-backup-1-v1", "settings-backup-2-v1"];
+// A backup can outlive settings-v1. Do not load its contents until the user
+// opens the backup list, or treat an inaccessible path as a fresh install.
+pub(super) fn present(dir: &Path) -> Result<bool> {
+    for name in NAMES {
+        match fs::symlink_metadata(dir.join(name)) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(CHANGED),
+        }
+    }
+    Ok(false)
+}
+
 const READ: &str = "无法读取这份备份，原文件已保留。";
 const REOPEN: &str = "备份已更改，请重新打开「本机备份」。";
 const WRITE: &str = "未能完成操作，请重新打开「本机备份」核对。";
@@ -17,7 +30,7 @@ struct Record {
 #[derive(Clone)]
 pub(crate) struct Backup {
     index: usize,
-    repair: Option<[u8; 32]>,
+    repair: Option<repair::Problem>,
     record: Option<Record>,
     digest: Option<[u8; 32]>,
 }
@@ -49,7 +62,7 @@ impl Backup {
             .is_ok_and(|bytes| bytes.map(|b| <[u8; 32]>::from(Sha256::digest(&*b))) == self.digest)
     }
 
-    fn load(index: usize, dir: &Path, repair: Option<[u8; 32]>) -> Result<Self> {
+    fn load(index: usize, dir: &Path, repair: Option<repair::Problem>) -> Result<Self> {
         let mut slot = Self {
             index,
             repair,
@@ -69,6 +82,10 @@ impl Backup {
             slot.digest = Some(Sha256::digest(&*bytes).into());
         }
         Ok(slot)
+    }
+
+    pub(crate) fn missing_original(&self) -> bool {
+        self.repair == Some(repair::Problem::Missing)
     }
 
     pub(crate) fn repairs(&self) -> bool {
@@ -115,6 +132,9 @@ impl Profile {
         valid: impl Fn() -> bool,
     ) -> Result<()> {
         let (dir, _) = self.storage.as_ref().ok_or(CHANGED)?;
+        if !self.saved() {
+            return Err("还没有已保存的设置可供备份。");
+        }
         let target = slot.file(dir);
         let writer = self.writer.as_ref().ok_or(WRITE)?;
         let ensure = || {

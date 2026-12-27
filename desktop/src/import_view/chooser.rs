@@ -372,8 +372,8 @@ impl Desktop {
                             s.expire_import(EXPIRED, w, cx);
                             return false;
                         };
-                        if !ready && review.ready() {
-                            ready = true;
+                        if ready != review.ready() {
+                            ready = review.ready();
                             cx.notify();
                         }
                         true
