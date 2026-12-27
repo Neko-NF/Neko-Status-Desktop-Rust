@@ -11,10 +11,10 @@
 |---|---|---|---|---|---|
 |01|P0 看本机 CPU、内存、供电、趋势|M system-utils.js:746、main.js:1287，V platform.ts、shared/model.ts，v2 5 秒 60 点，缺测留空|IMPLEMENTED|src/monitor.rs、src/win/sensors.rs、R resident、chart。超过 64 个逻辑处理器时在单独线程汇总各组，Windows 真硬件未验 · A、A5|离线、睡眠、首样本、未知/无电池不能假装 0 或 100%|
 |02|P0 选择服务器和测试连接|P auth:858、config，M api-service.js:258 任何 HTTP 包括错误都称在线，回退 POST report|IMPLEMENTED|R connection/probe、connection/servers、vault/servers、account_view。登录前测所填地址、配对后独立复测。按目标共享冷却，常用地址读取可停止等待 · F、H、O、R|Windows 实机验证两会话存取和改址后清空草稿。地址、就绪、认证和配对独立，探测不写报告，复测不打断上报|
-|03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R account、account_view、protocol/account、vault/account。登录前测试、注册、独立登录、记住登录、资料、续期和两种退出。读取超时可重试，保存与移除时可停止等待。换钥另行授权 · B、H、K、R、V8|同一 Windows 候选实测断网、锁屏、重启恢复、换服、同用户并发与撤销。原凭据不导入|
+|03|P0 登录、注册、退出、账号恢复|P auth:207,247,292，M ipc/auth.ipc.js:204–353，登录、注册、refresh、离线缓存，亦会回退本地测试账号|PARTIAL|R account、account_view、protocol/account、vault/account。登录前测试、注册、独立登录、记住登录、资料、续期和两种退出。读取超时可重试，保存与移除时可停止等待。登录后可带入服务器和用户名进入配对，密码与换钥仍需另行确认 · B、H、K、R、V8、A6|同一 Windows 候选实测断网、锁屏、重启恢复、换服、同用户并发与撤销。原凭据不导入|
 |04|P1 编辑头像资料与修改密码|P auth:562–849 和 M ipc/auth.ipc.js:308，含头像裁剪、验证旧口令|IMPLEMENTED|R account_view、avatar、protocol/account/edit。编辑用户名与邮箱、头像裁剪与移除，改密验证旧密码并轮换会话。待 Windows 实机 · K、N|核对选图、拖放和主动粘贴、失焦和锁屏、跨账号、跨端并发、输入法、读屏与回执中断，确认清除后刷新和重新登录结果|
-|05|P0 设备密钥、换钥、绑定冲突|P auth:300、config，M api-service.js:495，V protocol:112，M 与 V 通过指纹检查，v1 不同入口的指纹不一致|PARTIAL|R protocol、device/preflight、device/removal、vault、conflict。后台核对与保存均可取消。确认后才记住设备，移除先停发，托盘显示未确认状态。旧 Rust v1 可读，回退前需移除新记录。空绑定见 05b · B、V1、V2、V6|不自动接管。校验相符/明确未绑定，记住设备需另选，换机风险先告知，换服不复用|
-|05b|P0 手输空绑定密钥的首次远端绑定|S device/validate 与 v2/status/report:129–163，携带非空指纹可能触发重绑|MISSING|手输只完成本机配对。账号换钥走 auth/device-key|与另一设备竞争时不能覆盖历史或新绑定，成功后独立回读|
+|05|P0 设备密钥、换钥、绑定冲突|P auth:300、config，M api-service.js:495，V protocol:112，M 与 V 通过指纹检查，v1 不同入口的指纹不一致|PARTIAL|R protocol、device/preflight、device/removal、vault、conflict。后台核对与保存均可取消。确认后才记住设备，移除先停发，托盘显示未确认状态。旧 Rust v1 可读，回退前需移除新记录。显式未绑定时提示仅本机配对，可改用登录。见 05b · B、V1、V2、V6、A7|不自动接管。校验相符/明确未绑定，记住设备需另选，换机风险先告知，换服不复用|
+|05b|P0 手输空绑定密钥的首次远端绑定|S device/validate 与 v2/status/report:129–163，携带非空指纹可能触发重绑|MISSING|可辨认未绑定回复并直接切换到登录配对。手输只完成本机配对。账号换钥走 auth/device-key|与另一设备竞争时不能覆盖历史或新绑定，成功后独立回读|
 |06|P2 扫码配对|M ipc/api.ipc.js:7 有 handshake，renderer 仅桥和 API 包装器，未见可操作扫码页|MISSING|不能按旧 IPC 宣称交付|先验证令牌来源、同源和服务支持。保留账号/密钥双路径|
 |07|P0 设备上报、授权、限时与回执|M status-service.js:245–536、api-service.js:120。V engine:273,515，V protocol:149。空闲 5 分钟 away，电源，版本，会话，报告与图像分离|PARTIAL|R sharing、power_status、protocol。按授权记住目标，逐轮核对设备、图像路径与大小。迟到回执不计成功。电源和屏幕未知省略。分享前文件核对改为后台，硬件待验 · F、V1、V3、V14|配对不授权，逐轮验绑定，时间双检。验证无电池、接电未充、暗屏和恢复，取消后迟到不计成功|
 |08|P0 应用在线与标题|M status-service.js:278–329,430–450。V privacy、protocol:149 的进程与标题捆绑|IMPLEMENTED|R privacy/attachment、native、protocol/transport。仅应用不读标题及长度，可从标题模式单独停发标题，数据库已验 · F|允许分别选择应用名和窗口标题。仅授权应用时不得先读标题，应用与标题都受排除规则保护，确认服务端显示和分组|
@@ -114,6 +114,8 @@
 - A3　[关注者和黑名单](../desktop/src/account_view/follows/management/directory.rs)。筛选只在本地进行。提交前确认服务器、账号和对方，解除不自动恢复关注。写入、撤销和跨用户可见性待验。
 - A4　[提醒生命周期](../desktop/src/account/alerts.rs)与[接收线程](../desktop/src/account/alerts/worker.rs)。服务同时签发发布应用和快照权限，须另行确认。客户端仅在本次运行接收，通用系统通知不含活动详情。关闭到托盘可继续，锁屏、休眠和登录到期停收。当前仅开发通道，轮询配合游标、去重和退避，未核实实服行为。撤销异常只在本进程保留重试信息。
 - A5　[处理器组](../src/win/cpu_groups.rs)。Win32 x64 GNU 离线构建和 Linux 桌面编译，仅为构建证据。需在多组 Windows 机器实测负载变化、任务管理器对照、首样、待机与唤醒。
+- A6　[账号到设备配对](../desktop/src/connection.rs)。仅登录有效且未配对时提供入口。先核对账号和目标服务器，不传递密码、会话或记住选择。Linux 编译，待 Windows 实机验证离开、改址、过期、失败重试与确认配对。
+- A7　[配对确认](../desktop/src/connection/view.rs)区分服务器确认与本机匹配、明确未绑定和登录取得密钥。未绑定时可放弃本次密钥，只带地址切换到登录。Linux 桌面编译。仍需服务端提供原子空绑定和实际环境验收。
 - W1　[首次使用](../desktop/src/welcome.rs)。隔离 GPUI 结合冷启动复测跳过、F1、重开、连接、取消预览与确认、匿名测试、已配对、倒计时优先、后台启动、无会话及配置异常。缩放时遇到其他会话变更不覆盖已有设置，焦点回到概览，可用 Ctrl+, 打开设置。只用合成数据，不替代 Windows 键盘、读屏和真实安装验收。
 - W2　[Windows 配色](../desktop/src/system_accent.rs)与[外观偏好](../desktop/src/settings.rs)。依照 [Microsoft Contrast themes](https://learn.microsoft.com/windows/apps/design/accessibility/high-contrast-themes) 与 [High Contrast Parameter](https://learn.microsoft.com/windows/win32/winauto/high-contrast-parameter) 从系统取色。在启动、重新激活和窗口可见时响应变化，不写入用户外观。真实 Windows 自定义高对比度、浅色和深色背景、输入选区、切换与读屏待验收。
 - W3　[键盘快捷键](../desktop/src/shortcuts.rs)从概览、设置进入。Esc 返回原页和可用焦点，系统对比度下 Ctrl+T 的说明随实际行为变化。不注册全局热键，也不恢复帮助页。待 Windows 键盘布局、焦点和读屏验收。

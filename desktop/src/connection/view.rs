@@ -559,6 +559,7 @@ impl Desktop {
             ),
             Step::Account { site, user } => panel
                 .child(destination(site, p))
+                .child(note("核对账号后，下一步需要输入密码来配对这台电脑。"))
                 .child(label("用户名"))
                 .child(Input::new(user).aria_label("用户名"))
                 .child(
@@ -652,6 +653,15 @@ impl Desktop {
             }
             Step::Checking(op, seen, _) => panel
                 .child(destination(op.origin(), p))
+                .when_some(op.pairing_note(), |e, decision| {
+                    use protocol::PairingNote;
+                    let (message, color) = match decision {
+                        PairingNote::Matched => ("服务器确认此密钥与这台电脑匹配。", p.text),
+                        PairingNote::Unbound => ("密钥有效，但服务器尚未绑定电脑。确认后只在本机配对。", p.warning),
+                        PairingNote::Issued => ("服务器已为此账号返回设备密钥。",p.text),
+                    };
+                    e.child(text(message, 14., color))
+                })
                 .child(note(if !op.ready() {
                     "正在等待服务答复，尚未配对。"
                 } else if op.remember() {
@@ -662,10 +672,14 @@ impl Desktop {
                 .child(actions().child(button(CancelDevice, "取消")).when(
                     op.ready() && seen.is_none(),
                     |b| {
-                        b.child(button(
+                        let unbound = op.pairing_note() == Some(protocol::PairingNote::Unbound);
+                        b.when(unbound, |row| row.child(button(LoginMethod, "改用登录并配对")))
+                        .child(button(
                             AcceptDevice,
                             if preview {
                                 "确认模拟配对"
+                            } else if unbound {
+                                "仅在本机配对"
                             } else {
                                 "确认配对"
                             },

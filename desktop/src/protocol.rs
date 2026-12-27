@@ -285,21 +285,43 @@ fn exchange(
     result
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairingNote {
+    Matched,
+    Unbound,
+    Issued,
+}
+
+#[cfg(test)]
+pub fn pair(
+    target: &str,
+    credentials: Credentials,
+    stop: &AtomicBool,
+    foreground: impl Fn() -> bool,
+) -> Result<String, Error> {
+    pair_for_confirmation(target, credentials, stop, foreground).map(|(key, _)| key)
+}
+
 /// Call on the dedicated worker only. Before collecting an identity or
 /// connecting, require the same normalized origin the user reviewed.
-pub fn pair(
+pub(crate) fn pair_for_confirmation(
     target: &str,
     mut credentials: Credentials,
     stop: &AtomicBool,
     foreground: impl Fn() -> bool,
-) -> Result<String, Error> {
+) -> Result<(String, PairingNote), Error> {
     active(stop)?;
     transport::check_origin(target)?;
     let cooldown = pairing_delay(matches!(&credentials, Credentials::Account { .. }));
     cooldown.run(target, || match &mut credentials {
         Credentials::Key(key) if valid_key(key) => {
-            binding_reply(target, key, stop, foreground)?;
-            Ok(std::mem::take(key))
+            let reply = binding_reply(target, key, stop, foreground)?;
+            let note = if reply["fingerprintMatch"] == true {
+                PairingNote::Matched
+            } else {
+                PairingNote::Unbound
+            };
+            Ok((std::mem::take(key), note))
         }
         Credentials::Account { username, password }
             if text(username, 128) && text(password, 2048) =>
@@ -312,6 +334,7 @@ pub fn pair(
                 stop,
                 foreground,
             )
+            .map(|key| (key, PairingNote::Issued))
         }
         _ => Err(Error::Invalid),
     })

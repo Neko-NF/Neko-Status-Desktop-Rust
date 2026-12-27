@@ -460,17 +460,23 @@ impl Desktop {
                 .gap(dp(8.))
                 .flex_wrap()
                 .when(active, |e| {
-                    e.child(button(OpenFollows, "关注动态"))
-                        .child(self.submit_when_ready(
-                            RefreshProfile,
-                            "刷新资料",
-                            Operation::Me.seconds(who.site),
-                            cx,
-                        ))
-                        .when(who.profile.is_some_and(|p| p.email_known), |e| {
-                            e.child(button(EditProfile, "编辑个人信息"))
-                        })
-                        .child(button(ChangePassword, "修改密码"))
+                    e.when(
+                        who.profile.is_some()
+                            && !who.check_password
+                            && self.can_pair_from_account(),
+                        |e| e.child(button(PairFromAccount, "配对这台电脑")),
+                    )
+                    .child(button(OpenFollows, "关注动态"))
+                    .child(self.submit_when_ready(
+                        RefreshProfile,
+                        "刷新资料",
+                        Operation::Me.seconds(who.site),
+                        cx,
+                    ))
+                    .when(who.profile.is_some_and(|p| p.email_known), |e| {
+                        e.child(button(EditProfile, "编辑个人信息"))
+                    })
+                    .child(button(ChangePassword, "修改密码"))
                 })
                 .when(renew, |e| {
                     e.child(button(RenewLogin, if active { "续期" } else { "继续登录" }))

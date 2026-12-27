@@ -286,6 +286,7 @@ impl Desktop {
             || (!deadlines.active
                 && (focused(ChangePassword)
                     || focused(RefreshProfile)
+                    || focused(PairFromAccount)
                     || focused(OpenFollows)
                     || focused(EditProfile)
                     || focused(EditAvatar)
@@ -515,6 +516,9 @@ impl Desktop {
             return self.follow_action(id, w, cx);
         }
         let preview = self.account_preview();
+        if id == PairFromAccount {
+            return self.pair_from_account(w, cx);
+        }
         if !preview && (self.user.avatar.is_some() || id == EditAvatar) {
             self.avatar_action(id, w, cx);
             cx.notify();
