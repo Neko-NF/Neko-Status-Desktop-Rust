@@ -1,6 +1,7 @@
 //! A local review has its own lifetime and never grants permission to report.
 use super::*;
 use crate::desktop_guard as guard;
+mod backup;
 mod chooser;
 
 const PERIODS: [(Intent, u32, &str); 7] = [
@@ -17,6 +18,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 
 enum Source {
     File(migration::Preview),
+    Local(Box<preferences::Backup>),
     Revert,
     Sample,
     RevertSample,
@@ -67,6 +69,7 @@ impl Review {
 pub(super) struct Transfer {
     review: Option<Review>,
     choices: Option<chooser::Choices>,
+    shelf: Option<backup::Shelf>,
     reading: bool,
     task: Option<Task<()>>,
     notice: Option<&'static str>,
@@ -94,6 +97,7 @@ impl Transfer {
     pub fn dismiss(&mut self) {
         self.review = None;
         self.choices = None;
+        self.shelf = None;
         self.reading = false;
         self.task = None;
         self.notice = None;
@@ -264,7 +268,7 @@ impl Desktop {
     pub(super) fn import_options(&self, panel: Div, cx: &Context<Self>) -> Div {
         let p = self.ink;
         if self.storage_unavailable() {
-            return panel.child(bold("旧版设置", 15., p.text)).child(text(
+            return panel.child(bold("备份与迁移", 15., p.text)).child(text(
                 "排除名单不可读。恢复本机配置后才能迁移。",
                 14.,
                 p.warning,
@@ -281,7 +285,7 @@ impl Desktop {
         let mut heading = row()
             .justify_between()
             .w_full()
-            .child(bold("旧版设置", 15., p.text));
+            .child(bold("备份与迁移", 15., p.text));
         if !self.host.borrow().snapshot().active
             && !self.rehearse
             && (demo || (cfg!(windows) && self.persist))
@@ -296,7 +300,7 @@ impl Desktop {
         let panel = panel.child(heading);
 
         let prompt = if self.host.borrow().snapshot().active {
-            "暂停上报后可预览或还原设置。"
+            "暂停上报后可备份、预览或还原设置。"
         } else if self.rehearse || (!demo && (!cfg!(windows) || !self.persist)) {
             "请在 Windows 上导入旧版设置。"
         } else if demo {
@@ -319,6 +323,28 @@ impl Desktop {
                     )),
             )
             .child(text(prompt, 13., p.quiet))
+            .when(
+                !demo
+                    && cfg!(windows)
+                    && self.persist
+                    && !self.rehearse
+                    && !self.host.borrow().snapshot().active,
+                |e| {
+                    e.child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(dp(6.))
+                            .child(text("保留当前设置和排除名单", 14., p.quiet))
+                            .child(
+                                self.button(LocalBackups, "本机备份", false, cx)
+                                    .child("本机备份")
+                                    .a11y_disabled(false),
+                            ),
+                    )
+                },
+            )
     }
 
     fn make_review(
@@ -432,14 +458,14 @@ impl Desktop {
             return;
         }
         match id {
+            LocalBackups | StoreOne | StoreTwo | RecallOne | RecallTwo | EraseOne | EraseTwo
+            | BackupBack | ConfirmBackup => self.backup_action(id, w, cx),
             PreviewSettings if !self.transfer.busy() => self.start_transfer(w, cx),
             ChooseSource
                 if self.transfer.choosing()
-                    || self
-                        .transfer
-                        .review
-                        .as_ref()
-                        .is_some_and(|r| !r.reverting()) =>
+                    || self.transfer.review.as_ref().is_some_and(|r| {
+                        !r.reverting() && !matches!(r.source, Source::Local(_))
+                    }) =>
             {
                 self.start_transfer(w, cx)
             }
@@ -458,7 +484,8 @@ impl Desktop {
                 };
                 self.transfer.dismiss();
                 self.keys[Back as usize].focus(w, cx);
-                let real = matches!(review.source, Source::File(_) | Source::Revert);
+                let local = matches!(review.source, Source::Local(_));
+                let real = local || matches!(review.source, Source::File(_) | Source::Revert);
                 if real && !review.live() {
                     self.transfer.notice = Some(EXPIRED);
                     cx.notify();
@@ -511,6 +538,9 @@ impl Desktop {
                             Source::File(file) => {
                                 profile.import(file, review.approve_notifications, valid)
                             }
+                            Source::Local(slot) => {
+                                profile.restore_backup(slot, review.approve_notifications, valid)
+                            }
                             Source::Revert => profile.undo(review.approve_notifications, valid),
                             _ => Err(EXPIRED),
                         }
@@ -526,7 +556,9 @@ impl Desktop {
                             notice_view::sync(&s.profile);
                         }
                         s.sync_saved_settings(w, cx);
-                        s.transfer.notice = Some(if undo {
+                        s.transfer.notice = Some(if local {
+                            "设置已恢复。原有排除项已保留，上报需单独授权。"
+                        } else if undo {
                             "已还原导入前设置。保留配对，未恢复上报授权。"
                         } else {
                             "设置已导入。旧文件未改动，上报仍需单独授权。"
@@ -569,15 +601,19 @@ impl Desktop {
             .button(CancelImport, "取消预览", false, cx)
             .child("取消")
             .a11y_disabled(false);
+        if let Some(shelf) = &self.transfer.shelf {
+            return self.backups_panel(panel, shelf, cx);
+        }
         if self.transfer.choosing() {
             return self.choose_panel(panel, cx);
         }
         let Some(review) = &self.transfer.review else {
             return panel
-                .child(text("正在读取旧版设置…", 14., p.quiet))
+                .child(text("正在读取设置…", 14., p.quiet))
                 .child(cancel);
         };
         let undo = review.reverting();
+        let local = matches!(review.source, Source::Local(_));
         let next = review.selected(self.prefs);
         let approval = review
             .next
@@ -591,7 +627,9 @@ impl Desktop {
                     .gap(dp(9.))
                     .child(Icon::Shield.draw(p.accent, 20.))
                     .child(bold(
-                        if undo {
+                        if local {
+                            "从本机备份恢复"
+                        } else if undo {
                             "还原导入前设置"
                         } else {
                             "核对旧版设置"
@@ -605,7 +643,7 @@ impl Desktop {
                     .gap(dp(8.))
                     .flex_wrap()
                     .child(text(review.label, 14., p.accent))
-                    .when(!undo, |e| {
+                    .when(!undo && !local, |e| {
                         e.child(
                             self.button(ChooseSource, "重新选择", false, cx)
                                 .child("重新选择")
@@ -621,7 +659,9 @@ impl Desktop {
                 ))
             })
             .child(text(
-                if undo {
+                if local {
+                    "只恢复下列更改。保留现有排除项、账号和设备配对，备份不变。"
+                } else if undo {
                     "将恢复下列设置。手动添加或移除的排除项会保留。"
                 } else {
                     "只导入下列更改。当前服务器、登录、设备配对和开机自启动不变。"
@@ -629,6 +669,16 @@ impl Desktop {
                 14.,
                 p.quiet,
             ));
+        let panel = panel.when(
+            local && next.font.installed(&self.fonts.families).is_none(),
+            |e| {
+                e.child(text(
+                    "备份中的字体在本机不可用，将使用默认字体显示。",
+                    13.,
+                    p.warning,
+                ))
+            },
+        );
         let mut panel = panel.when(self.automatic.configured(), |e| {
             e.child(text(
                 "确认后会先尝试关闭「启动后上报」。如果取消或未完成，请核对启动授权。",
@@ -947,7 +997,13 @@ impl Desktop {
                 panel = panel.child(text("其余设置与本机相同。", 13., p.quiet));
             }
         }
-        let action = if undo { "确认还原" } else { "确认导入" };
+        let action = if local {
+            "确认恢复"
+        } else if undo {
+            "确认还原"
+        } else {
+            "确认导入"
+        };
         panel
             .child(text(
                 if flag("--demo") {
