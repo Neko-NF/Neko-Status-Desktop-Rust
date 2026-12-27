@@ -45,6 +45,7 @@ mod sensors;
 mod session;
 mod settings;
 mod sharing;
+mod shortcuts;
 #[cfg(any(windows, test))]
 mod startup;
 mod system_accent;
@@ -85,6 +86,7 @@ enum Page {
     System,
     Health,
     Updates,
+    Shortcuts,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -102,6 +104,12 @@ enum Intent {
     RecoverSettings,
     SystemInfo,
     UpdateCenter,
+    KeyboardHelp,
+    ShortcutHome,
+    ShortcutPrivacy,
+    ShortcutAccount,
+    ShortcutNotices,
+    ShortcutSettings,
     ThirdParty,
     IconLicense,
     ProjectHome,
@@ -383,6 +391,7 @@ struct Desktop {
     history_open: bool,
     shortcut_down: bool,
     shortcut_release: Option<Instant>,
+    shortcut_origin: (Page, usize),
     art: [Arc<Image>; 4],
     keys: [FocusHandle; Forget as usize + 1],
     host: device::Host,
@@ -659,6 +668,7 @@ impl Desktop {
             history_open: false,
             shortcut_down: false,
             shortcut_release: None,
+            shortcut_origin: (Page::Overview, Home as usize),
             art: std::array::from_fn(|i| window_art(i % 2 != 0, i >= 2)),
             keys,
             return_focus: Home,
@@ -799,6 +809,9 @@ impl Desktop {
             self.save_notice = None;
         }
         self.host.borrow_mut().skip_launch();
+        if !self.shortcut_allowed(id, w) {
+            return;
+        }
         if matches!(id, QuickStart | SkipSetup | SetupServer | SetupImport) && !self.can_welcome() {
             return;
         }
@@ -873,6 +886,9 @@ impl Desktop {
         if id == Back && self.page == Page::Updates && !self.ask_close && self.updates.reading() {
             return self.leave_reader(w, cx);
         }
+        if id == Back && self.page == Page::Shortcuts && !self.ask_close {
+            return self.close_shortcuts(w, cx);
+        }
         if self.page == Page::Updates
             && !self.ask_close
             && matches!(
@@ -910,7 +926,7 @@ impl Desktop {
         if self.page == Page::Settings
             && !matches!(
                 id,
-                CommitImport | CancelImport | PreviewSettings | ChooseSource
+                CommitImport | CancelImport | PreviewSettings | ChooseSource | KeyboardHelp
             )
         {
             self.transfer.dismiss();
@@ -932,6 +948,14 @@ impl Desktop {
             self.welcome = false;
         }
         match id {
+            KeyboardHelp => {
+                self.open_shortcuts(Some(KeyboardHelp), w, cx);
+                return;
+            }
+            ShortcutHome | ShortcutPrivacy | ShortcutAccount | ShortcutNotices
+            | ShortcutSettings => {
+                return self.shortcut_destination(id, w, cx);
+            }
             QuickStart | SkipSetup | SetupServer | SetupImport => {
                 return self.welcome_action(id, w, cx);
             }
@@ -1026,7 +1050,7 @@ impl Desktop {
                 return self.update_action(id, w, cx);
             }
             SystemInfo => {
-                if self.page != Page::Overview {
+                if !matches!(self.page, Page::Overview | Page::Shortcuts) {
                     return;
                 }
                 self.page = Page::System;
@@ -1209,6 +1233,13 @@ impl Desktop {
             }
             (false, "escape") if self.ask_close => CancelClose,
             _ if self.ask_close => return,
+            (true, "/") if !e.prefer_character_input => {
+                if self.open_shortcuts(None, w, cx) {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
+                return;
+            }
             (false, key)
                 if self.page == Page::System && self.device_info.scroll_key(key, ui_factor(w)) =>
             {
@@ -1256,7 +1287,7 @@ impl Desktop {
             (true, "1") => Home,
             (true, "2") => Privacy,
             (true, "3") => AccountPage,
-            (true, "4") if self.page == Page::Overview => SystemInfo,
+            (true, "4") if matches!(self.page, Page::Overview | Page::Shortcuts) => SystemInfo,
             (true, "5") => Notices,
             (false, "escape") if self.connect.servers_open() => CancelDevice,
             (false, "escape") if self.page == Page::Account && self.user.confirming_follow() => {
@@ -1553,7 +1584,7 @@ impl Desktop {
         ] {
             let on = self.page == page
                 || (id == Home && self.page == Page::System)
-                || (id == Settings && self.page == Page::Updates);
+                || (id == Settings && matches!(self.page, Page::Updates | Page::Shortcuts));
             nav = nav.child(
                 self.button(id, name, on, cx)
                     .when(small, |e| e.px(dp(6.)))
@@ -1614,6 +1645,7 @@ impl Desktop {
             Page::System => "网络与系统信息",
             Page::Health => "服务体检",
             Page::Updates => self.update_title(),
+            Page::Shortcuts => "键盘快捷键",
             _ => "设置",
         };
         let line = |name: &'static str, value: &'static str| {
@@ -1630,7 +1662,9 @@ impl Desktop {
             "返回账号"
         } else if self.page == Page::Updates && self.updates.reading() {
             "返回更新中心"
-        } else if self.page == Page::Updates {
+        } else if self.page == Page::Updates
+            || (self.page == Page::Shortcuts && self.shortcut_origin.0 == Page::Settings)
+        {
             "返回设置"
         } else if self.page == Page::Health {
             "返回本机提醒"
@@ -1659,11 +1693,22 @@ impl Desktop {
                         && !self.transfer.busy()
                         && !self.automatic.editing(),
                     |e| {
-                        e.w_full().flex_wrap().child(div().flex_1()).child(
-                            self.button(UpdateCenter, self.update_title(), false, cx)
-                                .child(text(self.update_title(), 14., p.accent))
-                                .a11y_disabled(false),
-                        )
+                        e.w_full()
+                            .flex_wrap()
+                            .child(div().flex_1())
+                            .when(self.can_open_shortcuts(), |e| {
+                                e.child(
+                                    self.button(KeyboardHelp, "键盘快捷键，Ctrl+/", false, cx)
+                                        .child(text("键盘快捷键", 14., p.accent))
+                                        .when(!narrow, |e| e.child(text("Ctrl+/", 13., p.quiet)))
+                                        .a11y_disabled(false),
+                                )
+                            })
+                            .child(
+                                self.button(UpdateCenter, self.update_title(), false, cx)
+                                    .child(text(self.update_title(), 14., p.accent))
+                                    .a11y_disabled(false),
+                            )
                     },
                 ),
         );
@@ -1687,6 +1732,7 @@ impl Desktop {
             Page::System => return self.system_body(body, area, tall),
             Page::Health => return self.health_body(body, area, cx),
             Page::Updates => return self.updates_view(body, box_area, narrow, cx),
+            Page::Shortcuts => return self.shortcuts_body(body, box_area, area < 680., cx),
             Page::Account => return self.account_body(body, box_area, narrow, tall, w, cx),
             Page::Settings => {
                 let viewport = w.viewport_size();
@@ -1773,7 +1819,7 @@ impl Desktop {
             + 4_096 * usize::from(self.welcome && self.page == Page::Overview)
             + 8_192 * usize::from(self.automatic.editing())
             + 16 * usize::from(self.page == Page::Privacy && active)
-            + 8 * usize::from(self.transfer.busy() || self.connect.editing());
+            + 16_384 * usize::from(self.transfer.busy() || self.connect.editing());
         content
             .overflow_y_scrollbar()
             .id(("body", section))
