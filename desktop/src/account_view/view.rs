@@ -66,6 +66,11 @@ impl Desktop {
         if self.connect.servers_open() {
             return body.max_w(dp(720.)).child(self.saved_servers(panel, cx));
         }
+        if let Some(consent) = &self.user.alert_consent
+            && let Status::Known(who) = host.account.status()
+        {
+            return body.child(self.alert_prompt(panel, consent, &who, cx));
+        }
         if self.user.follows_open()
             && let Status::Known(who) = host.account.status()
         {
@@ -404,12 +409,12 @@ impl Desktop {
             let (action, explain, delay) = match id {
                 SignOut => (
                     "确认退出",
-                    "本机将清除登录记录，并向服务器请求退出。设备配对和上报不变。",
+                    "本机会停止接收提醒并尝试撤销提醒登记，再向服务器退出登录。设备配对和上报不变。",
                     Operation::Logout.seconds(who.site),
                 ),
                 RemoveLogin => (
                     "仅在本机退出",
-                    "只清除本机的账号登录。服务器不会收到退出请求，设备配对和上报不变。",
+                    "只清除本机登录并停收提醒，不通知服务器。若已开启提醒，请先停止并确认撤销登记。",
                     0,
                 ),
                 _ => (
@@ -472,6 +477,7 @@ impl Desktop {
                 });
             panel = panel.child(actions);
         }
+        panel = self.alert_controls(panel, active, cx);
         panel.child(
             row()
                 .gap(dp(if narrow { 4. } else { 12. }))

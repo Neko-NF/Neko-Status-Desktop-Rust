@@ -595,10 +595,12 @@ impl Device {
 
     pub fn exit(&mut self, tray: bool) {
         let started = Instant::now();
+        self.account.stop_alerts();
         self.cancel_save();
         self.cancel_restore();
         self.sharing.exit(tray);
         self.finish_withdrawals(started);
+        self.account.finish_alerts(started);
     }
 
     fn clear_identity(&mut self) {

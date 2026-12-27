@@ -177,6 +177,16 @@ impl Desktop {
             && feed.finish(w, cx)
         {
             self.user.waiting = false;
+            if let Some(target) = host.account.alert_target()
+                && let Contents::Loaded(rows) = &mut feed.contents
+                && let Some(index) = rows.iter().position(|r| {
+                    r.uid == target
+                        && matches!(&r.activity, Activity::Watching(apps) if !apps.is_empty())
+                })
+                && feed.page == 0
+            {
+                rows[..=index].rotate_right(1);
+            }
             let focus = if Operation::Follows.seconds(who.site) == 0 {
                 RefreshFollows
             } else {
@@ -241,6 +251,7 @@ impl Desktop {
                 .child(self.account_button(FindUser, "查找用户", cx))
                 .child(self.submit_when_ready(RefreshFollows, "刷新动态", wait, cx)),
         );
+        panel = self.alert_controls(panel, true, cx);
         if wait == 0 {
             panel = panel.child(
                 row()

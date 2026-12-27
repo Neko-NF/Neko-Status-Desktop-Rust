@@ -17,6 +17,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub(crate) mod alerts;
 mod session;
 
 pub enum Action {
@@ -240,6 +241,7 @@ pub struct Account {
     pending: Option<Pending>,
     retired: Vec<(Job, Weak<AtomicBool>)>,
     pub message: Option<Message>,
+    alerts: alerts::Hub,
 }
 
 pub fn now() -> i64 {
@@ -303,10 +305,12 @@ impl Account {
         let (give, take) = mpsc::channel::<State>();
         let (tx, rx) = mpsc::channel();
         let dispatch = permit.clone();
+        let transition = self.alerts.before(job);
         std::thread::Builder::new()
             .name("neko-account".into())
             .spawn(move || {
                 if let Ok(state) = take.recv() {
+                    transition.settle();
                     let _ = tx.send(state.run(action, &dispatch));
                 }
             })
@@ -348,6 +352,9 @@ impl Account {
             Ok(result) => result.publish(p.job, p.permit.valid()),
         };
         self.pending = None;
+        if !matches!(&result.state, State::Known(member) if member.access.is_some()) {
+            self.stop_alerts();
+        }
         self.state = result.state;
         self.message = result.message;
         true

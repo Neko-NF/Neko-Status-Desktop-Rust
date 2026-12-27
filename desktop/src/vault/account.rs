@@ -103,7 +103,26 @@ fn decode(blob: &[u8]) -> Option<Renewal> {
     )
 }
 
+pub(crate) struct Witness(Stamp);
+
+impl Witness {
+    pub(crate) fn current(&self) -> bool {
+        #[cfg(windows)]
+        let slot = super::win::Target::new("Neko-NF/NekoStatusDesktopRust/account-v1");
+        #[cfg(not(windows))]
+        let slot = super::Unavailable;
+        matches!(slot.read(), Ok(Some(blob)) if stamp(&blob) == self.0)
+    }
+}
+
 impl AccountVault {
+    pub(crate) fn witness(&self) -> Option<Witness> {
+        match &self.state {
+            State::Ready(expected) => Some(Witness(*expected)),
+            _ => None,
+        }
+    }
+
     pub fn open() -> (Self, AccountLoad) {
         #[cfg(windows)]
         let slot = super::win::Target::new("Neko-NF/NekoStatusDesktopRust/account-v1");

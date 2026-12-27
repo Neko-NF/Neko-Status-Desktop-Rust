@@ -77,7 +77,11 @@ fn show_notice(view: &View, click: notifications::Click, cx: &mut AsyncApp) {
                     && !s.transfer.busy()
                     && !s.host.borrow().account.busy()
                 {
-                    s.act(super::Intent::Notices, w, cx);
+                    if let Some(tag) = click.activity() {
+                        s.open_alert(tag, w, cx);
+                    } else {
+                        s.act(super::Intent::Notices, w, cx);
+                    }
                 }
             })
         });
@@ -156,15 +160,20 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
             }
             match event {
                 Event::Exit => {
+                    let started = std::time::Instant::now();
+                    host.borrow().account.stop_alerts();
                     host.borrow_mut().pause();
+                    host.borrow().account.finish_alerts(started);
                     break;
                 }
                 Event::TrayExit(wait) => {
                     let started = std::time::Instant::now();
+                    host.borrow().account.stop_alerts();
                     if let Some(wait) = wait {
                         wait.finish();
                     }
                     host.borrow_mut().finish_withdrawals(started);
+                    host.borrow().account.finish_alerts(started);
                     break;
                 }
                 Event::Paused => {

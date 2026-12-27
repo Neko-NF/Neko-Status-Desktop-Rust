@@ -1,5 +1,6 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
+use super::account::alerts::Route;
 use super::account::follows::manage::{self, Call, People, Query};
 use super::{
     Attachment, Basic, Error, Identity, ImageStatus, ReportContent,
@@ -70,6 +71,7 @@ pub(super) enum Request<'a> {
     },
     Me(&'a str),
     Follows(&'a str),
+    Alert(&'a str, Route),
     Manage(&'a str, &'a Call<'a>),
     EditProfile {
         access: &'a str,
@@ -119,6 +121,7 @@ enum ResponseKind {
     Register,
     Logout,
     Account(Operation),
+    Alert,
 }
 
 fn post<const N: usize>(
@@ -244,6 +247,32 @@ impl Request<'_> {
                         ("clientVersion", env!("CARGO_PKG_VERSION")),
                     ],
                 )?
+            }
+            Self::Alert(authorization, route) => {
+                let request = match route {
+                    Route::Enroll(id) | Route::Revoke(id) => {
+                        let endpoint = format!("{target}/api/activity/agent/enroll");
+                        let req = if matches!(route, Route::Enroll(_)) {
+                            client.post(endpoint)
+                        } else {
+                            client.delete(endpoint)
+                        };
+                        post(
+                            req,
+                            [
+                                ("installationId", id.to_string().as_str()),
+                                ("runtimeChannel", "dev"),
+                            ],
+                        )?
+                    }
+                    Route::Bootstrap => {
+                        client.get(format!("{target}/api/activity/agent/bootstrap"))
+                    }
+                    Route::Events(after) => client
+                        .get(format!("{target}/api/activity/events"))
+                        .query(&[("after", after)]),
+                };
+                request.bearer_auth(authorization)
             }
             Self::Manage(access, call) => {
                 let route = |path: &str| format!("{target}/api/activity/{path}");
@@ -440,6 +469,21 @@ impl Request<'_> {
         }
     }
 
+    pub(super) fn alert(
+        authority: &str,
+        target: &str,
+        route: Route,
+        stop: &AtomicBool,
+        on_dispatch: impl FnOnce() -> bool,
+    ) -> Result<manage::Response, follows::Problem> {
+        match Request::Alert(authority, route).exchange(target, stop, on_dispatch) {
+            Ok(Received::Managed(response)) => Ok(response),
+            Ok(Received::Follows(Err(problem))) => Err(problem),
+            Ok(_) => Err(follows::Problem::Invalid),
+            Err(error) => Err(follows::Problem::Transport(error)),
+        }
+    }
+
     fn exchange(
         self,
         target: &str,
@@ -459,6 +503,7 @@ impl Request<'_> {
             Self::Login { .. } | Self::DeviceKey { .. } => Some(super::pairing_delay(true)),
             Self::Register { .. } => Some(&super::REGISTRATION),
             Self::Health => Some(&super::READINESS),
+            Self::Alert(_, route) => Some(route.cooldown()),
             // A response may reach this layer after the UI revoked the
             // grant. Retain server limits independently of its receipts.
             Self::Validate { .. } | Self::Report { .. } => Some(super::pairing_delay(false)),
@@ -469,7 +514,10 @@ impl Request<'_> {
         }
         let mut observed = None;
         let result = runtime.block_on(async {
-            let wait = if matches!(self, Self::Logout(_) | Self::Exit { .. }) {
+            let wait = if matches!(
+                self,
+                Self::Logout(_) | Self::Exit { .. } | Self::Alert(_, Route::Revoke(_))
+            ) {
                 CLOSE_WAIT
             } else {
                 WAIT
@@ -490,6 +538,7 @@ impl Request<'_> {
                 .map_err(|_| Error::Network)?;
             let kind = match self {
                 Self::Health => ResponseKind::Health,
+                Self::Alert(_, _) => ResponseKind::Alert,
                 Self::Login { .. } => ResponseKind::Login,
                 Self::Register { .. } => ResponseKind::Register,
                 Self::Logout(_) => ResponseKind::Logout,
@@ -635,10 +684,12 @@ async fn read(
     }
     let management = matches!(
         kind,
-        ResponseKind::Account(Operation::FollowLookup | Operation::FollowChange)
+        ResponseKind::Alert
+            | ResponseKind::Account(Operation::FollowLookup | Operation::FollowChange)
     );
     if management && matches!(status, 200 | 201 | 400 | 401 | 403 | 404 | 405 | 409 | 410) {
         let limit = match (status, &kind) {
+            (200, ResponseKind::Alert) => super::account::alerts::MAX_REPLY,
             (200, ResponseKind::Account(Operation::FollowLookup)) => follows::MAX_BYTES,
             (200 | 201, _) => MAX_SESSION_REPLY,
             _ => 4096,

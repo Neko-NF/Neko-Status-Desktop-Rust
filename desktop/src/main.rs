@@ -251,6 +251,13 @@ enum Intent {
     AccountAddress,
     SubmitAccount,
     RefreshProfile,
+    ReviewAlerts,
+    BeginAlerts,
+    StopAlerts,
+    RevokeAlerts,
+    CancelAlerts,
+    #[cfg(windows)]
+    OpenRecentActivity,
     OpenFollows,
     RefreshFollows,
     PreviousFollows,
@@ -1051,6 +1058,16 @@ impl Desktop {
             }
             OpenPicture | CancelPicture | SendPicture | ConfirmPicture | BackToPicture
             | ZoomPicture | PictureLater | PictureKey => return self.picture_action(id, w, cx),
+            #[cfg(windows)]
+            OpenRecentActivity => {
+                if self.page == Page::Notices {
+                    let tag = self.host.borrow().account.alert_tag();
+                    if let Some(tag) = tag {
+                        self.open_alert(tag, w, cx);
+                    }
+                }
+                return;
+            }
             AccountPage | ResumeAccount => return self.open_account(w, cx),
             TestServer | StopTest if self.page == Page::Account => {
                 return self.account_action(id, w, cx);
@@ -1061,6 +1078,7 @@ impl Desktop {
             | FindByUid | SubmitUserSearch | SelectPerson1 | SelectPerson2 | SelectPerson3
             | SelectPerson4 | SelectPerson5 | ShowFollowApps | StopFollowing
             | ToggleAppReminder | RemoveAppReminder | SaveFollowChange | CancelFollowChange
+            | ReviewAlerts | BeginAlerts | StopAlerts | RevokeAlerts | CancelAlerts
             | OpenFollows | RefreshFollows | NextFollows | PreviousFollows | SubmitAccount
             | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue | RenewLogin
             | ChangePassword | SignOut | RemoveLogin | ConfirmAccount | CancelAccount

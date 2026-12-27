@@ -11,6 +11,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::{Uuid, Variant, Version};
 use zeroize::{Zeroize, Zeroizing};
 
+pub mod alerts;
 mod edit;
 pub mod follows;
 pub use edit::{Edit, EditError, SaveError};
@@ -135,7 +136,7 @@ pub struct Access {
     uid: i32,
     instance: Uuid,
     expires: i64,
-    secret: Zeroizing<String>,
+    secret: std::sync::Arc<Zeroizing<String>>,
 }
 
 pub struct Renewal {
@@ -255,7 +256,7 @@ fn session(
         uid: renewal.uid,
         instance,
         expires: expiry(&reply, "accessTokenExpiresAt")?,
-        secret: Zeroizing::new(access.to_owned()),
+        secret: std::sync::Arc::new(Zeroizing::new(access.to_owned())),
     };
     Ok(Session {
         profile: profile(&mut reply, expected)?,
