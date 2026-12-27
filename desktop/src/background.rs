@@ -18,19 +18,15 @@ impl Desktop {
             close,
             ..self.prefs
         };
-        self.save_failed = self.persist && !self.profile.save(prefs, self.interval);
-        if !self.save_failed {
-            self.prefs = prefs;
-        } else if !self.profile.current() {
-            self.host.borrow_mut().pause();
-        }
-        cx.notify();
+        self.prefs = prefs;
+        self.save_preferences(cx);
     }
 
     // Called by both the platform close request and Ctrl+W. Returning false
     // keeps the window alive until a focused choice has been made.
     pub(super) fn should_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         self.opening.interrupt();
+        self.host.borrow().revisions.expedite();
         self.host.borrow_mut().cancel_unstarted();
         self.updates.cancel();
         self.clear_picture(w);
@@ -40,7 +36,8 @@ impl Desktop {
             || self.host.borrow().narrowing_startup()
             || self.host.borrow().scope_unconfirmed()
             || self.host.borrow().pending_pair()
-            || self.profile.submitted();
+            || self.profile.submitted()
+            || self.profile.preferences_pending();
         let action = if self.opening.visible() {
             CloseAction::Ask
         } else {
@@ -146,6 +143,8 @@ impl Desktop {
                     "配对尚未确认。现在退出可能留下设备密钥。请等清理完成后再退出。"
                 } else if self.profile.submitted() {
                     "设置已提交，尚未确认保存结果。现在退出，请在下次打开时核对。"
+                } else if self.profile.preferences_pending() {
+                    "偏好正在保存。现在退出可能丢失刚才的更改。"
                 } else if active && self.fixed.is_some() {
                     "最小化后继续模拟，不会向服务器发送数据。"
                 } else if active {

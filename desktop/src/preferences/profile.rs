@@ -20,6 +20,7 @@ use std::{
 
 mod backup;
 pub(crate) use backup::{Backup, Backups};
+mod ordinary;
 mod saving;
 pub(crate) use saving::{Recovered, Saving};
 
@@ -155,6 +156,7 @@ pub struct Revisions(Arc<Resident>);
 #[derive(Default)]
 struct Resident {
     saving: saving::Slot,
+    ordinary: ordinary::Queue,
     seen_settings: AtomicBool,
     welcome_seen: AtomicBool,
     missed_page: AtomicBool,
@@ -164,6 +166,12 @@ struct Resident {
     // Never put a failed draft, even its program names, into resident state.
     // Serialize explicit rule edits independently of background grant reads.
     rules_pending: Mutex<bool>,
+}
+
+enum WriteKind {
+    Confirmed,
+    Display,
+    Page,
 }
 
 pub struct Profile {
@@ -229,7 +237,7 @@ impl Profile {
         }
         next.reopen = page;
         Values::new(next, self.interval, self.rules.clone())
-            .and_then(|next| self.write(next, self.undo.clone(), || true, || true, true))
+            .and_then(|next| self.write(next, self.undo.clone(), || true, || true, WriteKind::Page))
             .is_ok()
     }
 
@@ -306,6 +314,9 @@ impl Profile {
     /// Pin an actual file before consent. A grant must never reinterpret a
     /// vanished settings file as a new installation, even between two ticks.
     pub(crate) fn prepare_grant(&mut self, valid: impl Fn() -> bool) -> bool {
+        if self.preferences_pending() {
+            return false;
+        }
         match &self.storage {
             Some((_, Revision::Saved(_))) => self.current() && valid(),
             Some((_, Revision::Initial(_))) => {
@@ -356,6 +367,7 @@ impl Profile {
             && now.interval == self.interval
     }
 
+    #[cfg(test)]
     pub fn save(&mut self, prefs: Preferences, interval: u32) -> bool {
         self.save_if(prefs, interval, || true)
     }
@@ -526,7 +538,7 @@ impl Profile {
         source: impl Fn() -> bool,
         valid: impl Fn() -> bool,
     ) -> Result<()> {
-        self.write(active, undo, source, valid, false)
+        self.write(active, undo, source, valid, WriteKind::Confirmed)
     }
 
     fn write(
@@ -535,9 +547,9 @@ impl Profile {
         undo: Option<Values>,
         source: impl Fn() -> bool,
         valid: impl Fn() -> bool,
-        skip_busy_reader: bool,
+        kind: WriteKind,
     ) -> Result<()> {
-        if self.saving() {
+        if self.saving() || (matches!(kind, WriteKind::Confirmed) && self.preferences_pending()) {
             return Err(CHANGED);
         }
         let (dir, _) = self.storage.as_ref().ok_or(CHANGED)?;
@@ -573,7 +585,7 @@ impl Profile {
         let target = dir.join(SETTINGS);
         let tmp = dir.join(format!("settings-{}.tmp", uuid::Uuid::new_v4()));
         let revisions = self.revisions.clone();
-        let mut expected = if skip_busy_reader {
+        let mut expected = if matches!(kind, WriteKind::Page) {
             revisions.0.expected.try_lock().map_err(|_| CHANGED)?
         } else {
             revisions.0.expected.lock().map_err(|_| CHANGED)?

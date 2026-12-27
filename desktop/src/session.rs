@@ -258,6 +258,17 @@ pub fn run(guard: Guard, events: async_channel::Receiver<Event>, cx: &mut App) {
                 }
             }
         }
+        // A tray exit can arrive after release of the last view.
+        let revisions = host.borrow().revisions.clone();
+        revisions.expedite();
+        for _ in 0..15 {
+            if !revisions.writing_preferences() {
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(10))
+                .await;
+        }
         cx.update(|cx| cx.quit());
     })
     .detach();

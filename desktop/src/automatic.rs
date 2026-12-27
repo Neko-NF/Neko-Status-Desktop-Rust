@@ -247,6 +247,7 @@ impl Desktop {
             && !self.automatic.configured()
             && !self.storage_unavailable()
             && !self.save_failed
+            && !self.profile.preferences_pending()
             && !self.profile.rules_pending()
             && guard::monitor_ready()
             && self.host.borrow().state() == (State::Paired { remembered: true })

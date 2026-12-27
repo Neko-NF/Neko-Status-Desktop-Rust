@@ -30,7 +30,13 @@ impl Lease {
     }
 }
 
+struct CheckRequest {
+    ticket: Option<Ticket>,
+}
+
 pub(super) struct PendingEdit {
+    wait_for_preferences: bool,
+    request: Option<CheckRequest>,
     check: Option<SettingsCheck>,
     lease: Lease,
     page: Page,
@@ -79,29 +85,17 @@ impl Desktop {
             deadline: source.map_or(deadline, |s| s.1.min(deadline)),
             wall: SystemTime::now(),
         };
-        let check = if changed && !lease.preview {
-            let result = SettingsCheck::begin(
-                &self.host.borrow(),
-                lease.window,
-                self.automatic.ticket(),
-                source,
-            );
-            let check = match result {
-                Ok(check) => check,
-                Err(reason) => {
-                    finish(self, Err(reason), w, cx);
-                    cx.notify();
-                    return;
-                }
-            };
-            self.automatic.task = None;
-            self.host.borrow_mut().unconfirmed_close();
-            Some(check)
-        } else {
-            None
-        };
+        let wait_for_preferences = self.profile.preferences_pending();
+        if wait_for_preferences {
+            self.host.borrow().revisions.expedite();
+        }
+        let request = (changed && !lease.preview).then(|| CheckRequest {
+            ticket: self.automatic.ticket(),
+        });
         self.automatic.edit = Some(PendingEdit {
-            check,
+            wait_for_preferences,
+            request,
+            check: None,
             lease,
             page: self.page,
             focus,
@@ -202,6 +196,46 @@ impl Desktop {
             return false;
         }
 
+        if edit.wait_for_preferences {
+            if !edit.lease.live() {
+                self.dismiss_settings_edit(w, cx);
+                return false;
+            }
+            if self.profile.preferences_pending() {
+                return true;
+            }
+            if self.save_failed || !self.profile.available() {
+                let edit = self.automatic.edit.take().unwrap();
+                self.keys[edit.focus as usize].focus(w, cx);
+                (edit.finish)(self, Err("偏好保存失败，请核对本机设置后重试。"), w, cx);
+                cx.notify();
+                return false;
+            }
+            edit.wait_for_preferences = false;
+            cx.notify();
+        }
+        if let Some(request) = edit.request.take() {
+            let result = SettingsCheck::begin(
+                &self.host.borrow(),
+                edit.lease.window,
+                request.ticket,
+                Some((edit.lease.epoch, edit.lease.deadline)),
+            );
+            match result {
+                Ok(check) => {
+                    edit.check = Some(check);
+                    self.automatic.task = None;
+                    self.host.borrow_mut().unconfirmed_close();
+                }
+                Err(reason) => {
+                    let edit = self.automatic.edit.take().unwrap();
+                    self.keys[edit.focus as usize].focus(w, cx);
+                    (edit.finish)(self, Err(reason), w, cx);
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
         let gate = match &edit.check {
             Some(check) => {
                 let Some(result) = check.poll(&self.host.borrow()) else {
@@ -270,6 +304,7 @@ impl Desktop {
         {
             Some(save) if save.committed() => ("正在核对保存结果…", "停止等待"),
             Some(_) => ("正在保存设置…", "取消保存"),
+            None if self.profile.preferences_pending() => ("正在保存偏好…", "取消保存"),
             None => ("正在核对启动上报…", "取消保存"),
         };
         body.child(

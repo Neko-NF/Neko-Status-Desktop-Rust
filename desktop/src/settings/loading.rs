@@ -99,6 +99,9 @@ impl Pending {
             return Err(SLOW);
         }
         if self.job.is_none() {
+            if host.revisions.writing_preferences() {
+                return Ok(None);
+            }
             let recover = profile.recovery();
             if profile.saving() && recover.is_none() {
                 return Ok(None);
@@ -280,7 +283,15 @@ impl Desktop {
         if !launch {
             self.host.borrow_mut().skip_launch();
         }
-        let missed = self.save_failed;
+        let mut missed = self.save_failed;
+        if let Some(saved) = self.profile.reopened_preferences() {
+            missed |= !saved;
+            self.save_notice = Some(if saved {
+                "上次更改的偏好已保存。"
+            } else {
+                "上次偏好未保存，请重新设置。"
+            });
+        }
         self.sync_local_settings(initial_prefs(self.profile.prefs), w, cx);
         self.save_failed = missed;
         #[cfg(windows)]
@@ -328,7 +339,9 @@ impl Desktop {
                 .child(label)
                 .a11y_disabled(false)
         };
-        let message = problem.unwrap_or(if self.profile.saving() {
+        let message = problem.unwrap_or(if self.host.borrow().revisions.writing_preferences() {
+            "正在保存上次更改的偏好…"
+        } else if self.profile.saving() {
             "正在核对上次保存…"
         } else if self
             .opening

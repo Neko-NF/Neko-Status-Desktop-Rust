@@ -65,6 +65,9 @@ impl Status {
         {
             return Some(Err(DELAYED));
         }
+        if profile.preferences_pending() {
+            return None;
+        }
         match self.receiver.try_recv() {
             Ok(observed) => Some(host.resolve_startup(observed, profile)),
             Err(TryRecvError::Disconnected) => Some(Err(DELAYED)),
