@@ -1,4 +1,5 @@
 use super::*;
+use crate::external_link::{Handoff, NOTIFICATIONS};
 use gpui_kit::component::live_region::LiveRegion;
 use preferences::{Notifications, Profile};
 use resident::notifications::{self, Delivery};
@@ -33,6 +34,32 @@ impl Desktop {
             "等待 Windows"
         } else {
             "已开启"
+        }
+    }
+
+    fn can_open_notice_settings(&self) -> bool {
+        self.page == Page::Notices
+            && self.persist
+            && !self.ask_close
+            && !self.automatic.busy()
+            && !self.host.borrow().preview()
+            && !self.storage_unavailable()
+            && !self.profile.notices_muted()
+            && self.notice_choice().allowed()
+            && !notifications::changed()
+            && self.tray
+            && desktop_guard::monitor_ready()
+    }
+
+    pub(super) fn sync_notice_link(&mut self) {
+        if !matches!(self.notice_link, Handoff::Idle) && !self.can_open_notice_settings() {
+            self.notice_link = Handoff::Idle;
+        }
+    }
+
+    pub(super) fn open_notice_settings(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.can_open_notice_settings() && w.is_visible() && w.is_window_active() {
+            self.open_external(NOTIFICATIONS, |s| &mut s.notice_link, w, cx);
         }
     }
 
@@ -175,6 +202,7 @@ impl Desktop {
     pub(super) fn notice_panel(&self, body: Div, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.ink;
         let choice = self.notice_choice();
+        let items = notifications::recent();
         let panel = col()
             .w_full()
             .gap(dp(10.))
@@ -242,12 +270,39 @@ impl Desktop {
                     p.warning,
                 )
             } else if choice.enabled {
-                (
-                    "上报状态变化或系统负载较高时提醒。Windows 可能会将通知静音。",
-                    p.quiet,
-                )
+                match items.first().map(|entry| entry.delivery) {
+                    Some(Delivery::Quiet) => (
+                        "上次提醒时 Windows 暂不接收通知。可检查系统勿扰或全屏状态。",
+                        p.quiet,
+                    ),
+                    Some(Delivery::Failed) => {
+                        ("上一条提醒未能提交给 Windows，仍可在下方查看。", p.warning)
+                    }
+                    Some(Delivery::Unknown) => (
+                        "上次提醒时无法确认 Windows 通知状态。请检查系统设置。",
+                        p.warning,
+                    ),
+                    Some(Delivery::Submitted) => (
+                        "上一条提醒已提交给 Windows。若没有看到，请检查系统通知设置。",
+                        p.quiet,
+                    ),
+                    _ => ("上报状态变化或系统负载较高时提醒。", p.quiet),
+                }
             } else {
                 ("开启后，Windows 可显示系统负载和上报状态提醒。", p.quiet)
+            };
+            let (hint, color) = match self.notice_link {
+                Handoff::Idle => (hint, color),
+                Handoff::Pending { .. } => ("正在打开 Windows 通知设置…", p.quiet),
+                Handoff::Slow => (
+                    "Windows 暂未响应。可手动打开「设置 → 系统 → 通知」。",
+                    p.warning,
+                ),
+                Handoff::Inactive => ("已取消打开，请返回主窗口重试。", p.quiet),
+                Handoff::Failed => (
+                    "无法打开通知设置。请前往 Windows「设置 → 系统 → 通知」。",
+                    p.warning,
+                ),
             };
             panel
                 .child(toggle("系统推送通知", choice.enabled, true))
@@ -258,6 +313,15 @@ impl Desktop {
                         .line_height(dp(19.))
                         .text_color(rgb(color)),
                 )
+                .when(self.can_open_notice_settings(), |e| {
+                    e.child(
+                        row().child(
+                            self.button(WindowsNotifications, "Windows 通知设置", false, cx)
+                                .child("Windows 通知设置")
+                                .a11y_disabled(self.notice_link.pending()),
+                        ),
+                    )
+                })
                 .when(limit && !waiting, |e| {
                     e.child(
                         self.button(RetryNotices, "重试保存", false, cx)
@@ -276,7 +340,6 @@ impl Desktop {
                     },
                 )
         };
-        let items = notifications::recent();
         let mut recent = col()
             .w_full()
             .gap(dp(9.))

@@ -12,6 +12,7 @@ mod connection;
 mod design;
 mod desktop_guard;
 mod device;
+mod external_link;
 mod health;
 mod import_view;
 mod lab_view;
@@ -368,6 +369,8 @@ enum Intent {
     #[cfg(windows)]
     ManageNotices,
     #[cfg(windows)]
+    WindowsNotifications,
+    #[cfg(windows)]
     RetryNotices,
     #[cfg(windows)]
     ResumeNotices,
@@ -434,6 +437,8 @@ struct Desktop {
     preference_task: Option<Task<()>>,
     slow_preferences: bool,
     recovering: Option<Task<()>>,
+    #[cfg(windows)]
+    notice_link: external_link::Handoff,
     save_notice: Option<&'static str>,
     save_result: Option<bool>,
     pending_page: Option<Reopen>,
@@ -726,6 +731,8 @@ impl Desktop {
             preference_task: None,
             slow_preferences: false,
             recovering: None,
+            #[cfg(windows)]
+            notice_link: Default::default(),
             save_notice: None,
             save_result: None,
             scheme,
@@ -886,6 +893,8 @@ impl Desktop {
             self.keys[Home as usize].focus(w, cx);
         }
         self.startup_updates.cancel();
+        #[cfg(windows)]
+        self.notice_link.stop_handoff();
         if self.page == Page::Updates || self.updates.checking() {
             self.updates.cancel();
             cx.notify();
@@ -899,6 +908,10 @@ impl Desktop {
     }
 
     fn act(&mut self, id: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.page == Page::Notices && id != WindowsNotifications {
+            self.notice_link.stop_handoff();
+        }
         let id = match id {
             ToggleTheme if self.system_contrast => {
                 self.settings_section = settings::Section::Appearance;
@@ -1118,6 +1131,8 @@ impl Desktop {
             }
             #[cfg(windows)]
             RetryNotices | ResumeNotices => return self.retry_notices(id, w, cx),
+            #[cfg(windows)]
+            WindowsNotifications => return self.open_notice_settings(w, cx),
             #[cfg(windows)]
             ManageNotices => {
                 if self.page == Page::Settings && self.persist {
@@ -2126,6 +2141,8 @@ impl Render for Desktop {
         self.sync_system(w, w.is_visible(), cx);
         scale_window(w, self.prefs.scale);
         self.sync_updates(w, cx);
+        #[cfg(windows)]
+        self.sync_notice_link();
         let viewport = w.viewport_size();
         let width = viewport.width.as_f32() / ui_factor(w);
         let height = viewport.height.as_f32() / ui_factor(w);
