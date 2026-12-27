@@ -1,8 +1,10 @@
 use super::*;
+mod management;
 use crate::protocol::{
     Error,
     account::follows::{Activity, Follow, Listing, Problem},
 };
+use management::{SLOTS, Stage};
 use std::{sync::mpsc, time::SystemTime};
 
 const PER_PAGE: usize = 5;
@@ -12,6 +14,7 @@ const FRESH: Duration = Duration::from_secs(30);
 enum Contents {
     Reading(mpsc::Receiver<Listing>),
     Loaded(Vec<Follow>),
+    Manage(Stage),
     Failed(Problem),
     Stale,
 }
@@ -23,6 +26,7 @@ pub(super) struct Feed {
     start: Instant,
     wall: SystemTime,
     contents: Contents,
+    notice: Option<&'static str>,
 }
 
 impl Feed {
@@ -40,12 +44,20 @@ impl Feed {
     pub(super) fn scroll_step(&self) -> usize {
         match self.contents {
             Contents::Reading(_) => 20,
+            Contents::Manage(ref stage) => stage.scroll_step(self.page),
             Contents::Stale | Contents::Failed(_) => 21,
             Contents::Loaded(_) => 22 + self.page,
         }
     }
 
     fn finish(&mut self) -> bool {
+        if let Contents::Manage(Stage::Waiting(rx)) = &self.contents {
+            let Ok(result) = rx.try_recv() else {
+                return false;
+            };
+            self.accept(result);
+            return true;
+        }
         let Contents::Reading(rx) = &self.contents else {
             return false;
         };
@@ -92,6 +104,14 @@ impl Desktop {
             if !feed.belongs(&who, &self.user.site) {
                 return;
             }
+            if id != RefreshFollows
+                && (matches!(feed.contents, Contents::Manage(_))
+                    || !matches!(id, PreviousFollows | NextFollows))
+            {
+                let limited = Operation::Follows.seconds(who.site) > 0;
+                drop(host);
+                return self.manage_follow(id, limited, w, cx);
+            }
             if matches!(id, PreviousFollows | NextFollows)
                 && let Contents::Loaded(rows) = &feed.contents
                 && feed.fresh()
@@ -131,6 +151,7 @@ impl Desktop {
             page,
             start: Instant::now(),
             wall: SystemTime::now(),
+            notice: None,
             contents: if limited > 0 {
                 Contents::Failed(Problem::Transport(Error::Limited(limited)))
             } else {
@@ -178,11 +199,10 @@ impl Desktop {
         if !current {
             self.user.follows = None;
             self.after_account(w, cx);
-        } else if matches!(feed.contents, Contents::Loaded(_)) && !feed.fresh() {
+        } else if feed.expires() && !feed.fresh() {
             feed.contents = Contents::Stale;
-            if self.keys[PreviousFollows as usize].is_focused(w)
-                || self.keys[NextFollows as usize].is_focused(w)
-            {
+            feed.notice = None;
+            if !self.keys[Back as usize].is_focused(w) {
                 self.keys[RefreshFollows as usize].focus(w, cx);
             }
             cx.notify();
@@ -205,6 +225,12 @@ impl Desktop {
             return panel.child(text("登录状态已变化，请返回账号页。", 14., p.quiet));
         };
         let wait = Operation::Follows.seconds(who.site);
+        if let Some(notice) = feed.notice {
+            panel = panel.child(text(notice, 14., p.success));
+        }
+        if let Contents::Manage(stage) = &feed.contents {
+            return self.manage_view(panel, stage, feed, wait, cx);
+        }
         panel = panel.child(
             row()
                 .w_full()
@@ -212,6 +238,7 @@ impl Desktop {
                 .flex_wrap()
                 .justify_between()
                 .child(bold("我关注的用户", 18., p.text))
+                .child(self.account_button(FindUser, "查找用户", cx))
                 .child(self.submit_when_ready(RefreshFollows, "刷新动态", wait, cx)),
         );
         let rows = match &feed.contents {
@@ -243,7 +270,7 @@ impl Desktop {
                     }),
             );
         }
-        for user in rows.iter().skip(page * PER_PAGE).take(PER_PAGE) {
+        for (index, user) in rows.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
             let mut item = col()
                 .w_full()
                 .gap(dp(5.))
@@ -251,7 +278,19 @@ impl Desktop {
                 .border_t_1()
                 .border_color(rgb(p.line))
                 .child(connection::destination(&user.name, p))
-                .child(text(format!("UID {}", user.uid), 13., p.quiet));
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(dp(6.))
+                        .child(text(format!("UID {}", user.uid), 13., p.quiet))
+                        .when_else(
+                            user.relation.is_some(),
+                            |e| e.child(self.account_button(SLOTS[index], "管理", cx)),
+                            |e| e.child(text("缺少关注记录，请刷新。", 13., p.quiet)),
+                        ),
+                );
             let label = match &user.activity {
                 Activity::Private => "对方未向你开放应用状态",
                 Activity::NoRules => "未设置应用上线提醒",
@@ -274,7 +313,12 @@ impl Desktop {
 
 fn message(issue: Problem) -> &'static str {
     match issue {
-        Problem::Forbidden => "当前账号无权查看关注动态。",
+        Problem::Forbidden => "无权查看或修改。请刷新关注动态，确认对方已开放应用状态。",
+        Problem::Changed => "用户、关注关系或应用状态已变化，请刷新后重新选择。",
+        Problem::Conflict => "服务器未接受本次更改，请查看已有关注和提醒数量后再试。",
+        Problem::Missing => "没有找到这条记录，请刷新关注动态。",
+        Problem::Unconfirmed => "更改结果未确认，请刷新后查看关注关系或应用提醒，再决定是否重试。",
+        Problem::UnconfirmedExpired => "登录已过期，请继续登录后重新查看更改结果。",
         Problem::Disabled => "这台服务器尚未启用关注动态。",
         Problem::Unsupported => "这台服务器暂不支持关注动态。",
         Problem::TooLarge => "关注列表过大，暂时无法显示。",

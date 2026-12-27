@@ -7,6 +7,8 @@ use serde_json::value::RawValue as Raw;
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 use zeroize::Zeroizing;
 
+pub mod manage;
+
 // Up to 100 embedded legacy avatars. Ignore them without allocating a JSON tree.
 pub(in crate::protocol) const MAX_BYTES: usize = 40 * 1024 * 1024;
 
@@ -18,6 +20,7 @@ pub enum Activity {
 }
 
 pub struct Follow {
+    pub relation: Option<manage::Id>,
     pub uid: i32,
     pub name: Zeroizing<String>,
     pub activity: Activity,
@@ -31,6 +34,11 @@ pub enum Problem {
     Unsupported,
     TooLarge,
     Invalid,
+    Changed,
+    Conflict,
+    Missing,
+    Unconfirmed,
+    UnconfirmedExpired,
     Transport(Error),
 }
 
@@ -83,6 +91,7 @@ fn array(raw: &Raw, limit: usize) -> Result<Vec<&Raw>, Problem> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry<'a> {
+    id: Option<&'a str>,
     #[serde(borrow)]
     user: &'a Raw,
     allowed: bool,
@@ -230,6 +239,7 @@ pub(in crate::protocol) fn decode(status: u16, body: &[u8]) -> Listing {
             return Err(Problem::Invalid);
         }
         rows.push(Follow {
+            relation: row.id.map(manage::Id::parse).transpose()?,
             uid: user.id,
             name: label(user.username)?,
             activity: activity(&row)?,

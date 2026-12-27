@@ -243,6 +243,21 @@ enum Intent {
     RefreshFollows,
     PreviousFollows,
     NextFollows,
+    FindUser,
+    FindByName,
+    FindByUid,
+    SubmitUserSearch,
+    SelectPerson1,
+    SelectPerson2,
+    SelectPerson3,
+    SelectPerson4,
+    SelectPerson5,
+    ShowFollowApps,
+    StopFollowing,
+    ToggleAppReminder,
+    RemoveAppReminder,
+    SaveFollowChange,
+    CancelFollowChange,
     EditProfile,
     UseServerValue,
     KeepDraftValue,
@@ -942,11 +957,14 @@ impl Desktop {
                 return self.account_action(id, w, cx);
             }
             CheckAccount | EnterServer | AccountLogin | AccountRegister | AccountAddress
-            | OpenFollows | RefreshFollows | NextFollows | PreviousFollows | SubmitAccount
-            | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue | RenewLogin
-            | ChangePassword | SignOut | RemoveLogin | ConfirmAccount | CancelAccount
-            | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar | ZoomInAvatar
-            | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
+            | FindUser | FindByName | FindByUid | SubmitUserSearch | SelectPerson1
+            | SelectPerson2 | SelectPerson3 | SelectPerson4 | SelectPerson5 | ShowFollowApps
+            | StopFollowing | ToggleAppReminder | RemoveAppReminder | SaveFollowChange
+            | CancelFollowChange | OpenFollows | RefreshFollows | NextFollows | PreviousFollows
+            | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
+            | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
+            | CancelAccount | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar
+            | ZoomInAvatar | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),
@@ -1241,6 +1259,9 @@ impl Desktop {
             (true, "4") if self.page == Page::Overview => SystemInfo,
             (true, "5") => Notices,
             (false, "escape") if self.connect.servers_open() => CancelDevice,
+            (false, "escape") if self.page == Page::Account && self.user.confirming_follow() => {
+                CancelFollowChange
+            }
             (false, "escape") if self.page == Page::Account && self.user.testing() => StopTest,
             (false, "escape") if self.page == Page::Account && self.user.editing() => CancelAccount,
             (true, "t") => ToggleTheme,

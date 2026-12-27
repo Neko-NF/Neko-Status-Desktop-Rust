@@ -41,6 +41,8 @@ pub enum Operation {
     Login,
     Me,
     Follows,
+    FollowLookup,
+    FollowChange,
     Edit,
     Refresh,
     Password,
@@ -57,7 +59,7 @@ impl Operation {
         match self {
             Self::Login => pairing_delay(true),
             Self::Me => &ME,
-            Self::Follows => &FOLLOWS,
+            Self::Follows | Self::FollowLookup | Self::FollowChange => &FOLLOWS,
             Self::Refresh => &REFRESH,
             Self::Password | Self::Edit => &PASSWORD,
             Self::Logout => &LOGOUT,
