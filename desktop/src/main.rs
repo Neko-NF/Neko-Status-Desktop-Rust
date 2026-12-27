@@ -138,6 +138,7 @@ enum Intent {
     ReleaseNotes,
     FindLicense,
     CheckUpdate,
+    VerifyApp,
     DownloadUpdate,
     LocateUpdate,
     StopUpdate,
@@ -1242,7 +1243,7 @@ impl Desktop {
             | MaintenanceReporting | MaintenancePairing | MaintenanceAccount | InstalledApps => {
                 return self.maintenance_action(id, w, cx);
             }
-            CheckUpdate | DownloadUpdate | LocateUpdate | StopUpdate | ProjectHome
+            VerifyApp | CheckUpdate | DownloadUpdate | LocateUpdate | StopUpdate | ProjectHome
             | ReleaseNotes | ThirdParty | IconLicense | FindLicense | AutoUpdates
             | DisableAutoUpdates => {
                 return self.update_action(id, w, cx);
@@ -1710,6 +1711,7 @@ impl Desktop {
                         | ReleaseNotes
                         | FindLicense
                         | FindArchive
+                        | VerifyApp
                         | CheckUpdate
                         | DownloadUpdate
                         | LocateUpdate

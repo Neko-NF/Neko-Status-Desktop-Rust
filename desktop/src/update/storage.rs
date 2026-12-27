@@ -11,7 +11,7 @@ use std::{
 mod windows;
 
 #[cfg(windows)]
-pub(super) use windows::{downloads, reveal};
+pub(super) use windows::{downloads, reveal, signature};
 
 #[cfg(not(windows))]
 pub(super) fn downloads() -> Result<PathBuf, Failure> {

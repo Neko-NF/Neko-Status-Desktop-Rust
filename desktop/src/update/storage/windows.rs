@@ -235,6 +235,29 @@ pub(super) fn publish(file: &File, target: &Path) -> Result<(), Failure> {
     }
 }
 
+fn open_local(path: &Path) -> Result<File, Failure> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
+        .open(path)
+        .map_err(|_| Failure::Storage)?;
+    let info = file.metadata().map_err(|_| Failure::Storage)?;
+    if !info.is_file()
+        || info.file_attributes()
+            & (FILE_ATTRIBUTE_REPARSE_POINT
+                | FILE_ATTRIBUTE_DEVICE
+                | FILE_ATTRIBUTE_OFFLINE
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+            != 0
+    {
+        return Err(Failure::Storage);
+    }
+    identity(&file)?;
+    Ok(file)
+}
+
 pub(crate) fn reveal(
     offer: &crate::update::Offer,
     valid: impl Fn() -> Result<(), Failure>,
@@ -250,25 +273,7 @@ pub(crate) fn reveal(
     let path = root.join(offer.filename());
     let _lock = lock_local(&root, &path)?;
     valid()?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
-        .open(&path)
-        .map_err(|_| Failure::Storage)?;
-    let info = file.metadata().map_err(|_| Failure::Storage)?;
-    if !info.is_file()
-        || info.file_attributes()
-            & (FILE_ATTRIBUTE_REPARSE_POINT
-                | FILE_ATTRIBUTE_DEVICE
-                | FILE_ATTRIBUTE_OFFLINE
-                | FILE_ATTRIBUTE_RECALL_ON_OPEN
-                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-            != 0
-    {
-        return Err(Failure::Storage);
-    }
-    identity(&file)?;
+    let mut file = open_local(&path)?;
     crate::update::download::verify_contents(&mut file, offer, &valid)?;
     valid()?;
     let wide = path
@@ -302,3 +307,6 @@ pub(crate) fn reveal(
         result
     }
 }
+
+mod authenticode;
+pub(crate) use authenticode::signature;

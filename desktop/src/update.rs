@@ -41,6 +41,23 @@ pub enum Failure {
 }
 
 pub type Outcome = Result<Version, Failure>;
+
+pub(crate) struct Signature {
+    pub(crate) message: &'static str,
+    pub(crate) warning: bool,
+}
+
+pub(crate) fn signature(live: impl Fn() -> bool) -> Result<Signature, Failure> {
+    #[cfg(windows)]
+    {
+        storage::signature(live)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = live;
+        Err(Failure::Unavailable)
+    }
+}
 pub use download::{Progress, download};
 
 pub(crate) fn locate(offer: &Offer, valid: impl Fn() -> bool) -> Result<(), Failure> {
