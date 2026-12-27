@@ -16,6 +16,7 @@ use std::{sync::mpsc, thread};
 enum Step {
     Check,
     Find(Archive),
+    Signature,
     Download,
     Locate,
 }
@@ -24,11 +25,13 @@ enum Reply {
     Checked(Outcome),
     Downloaded(Result<(), Failure>),
     Located(Result<(), Failure>),
+    Signature(Result<update::Signature, Failure>),
 }
 
 struct Request {
     progress: Arc<Progress>,
     step: Step,
+    since: Instant,
     epoch: u64,
     response: mpsc::Receiver<Reply>,
 }
@@ -44,6 +47,7 @@ pub(super) struct Panel {
     reader: Option<licenses::Reader>,
     browser: links::Browser,
     pending: Option<Request>,
+    signature: Option<Result<update::Signature, Failure>>,
     result: Option<Outcome>,
     archive: Option<Archive>,
     checked: Option<String>,
@@ -121,6 +125,7 @@ impl Panel {
             }
             Reply::Downloaded(result) => self.saved = Some(result),
             Reply::Located(result) => self.located = Some(result),
+            Reply::Signature(status) => self.signature = Some(status),
         }
     }
 
@@ -129,6 +134,7 @@ impl Panel {
             Step::Check | Step::Find(_) if self.checking() || update::remaining() > 0 => return,
             Step::Download if !self.can_download() => return,
             Step::Locate if !self.can_locate() => return,
+            Step::Signature if self.checking() => return,
             _ => (),
         }
         if matches!(step, Step::Check | Step::Find(_)) {
@@ -140,11 +146,15 @@ impl Panel {
             self.result = None;
         }
         let package = self.offer().cloned();
-        if step != Step::Locate {
-            self.saved = None;
+        if step == Step::Signature {
+            self.signature = None;
+        } else {
+            if step != Step::Locate {
+                self.saved = None;
+            }
+            self.located = None;
+            self.received = 0;
         }
-        self.located = None;
-        self.received = 0;
         let epoch = guard::generation();
         let progress = Arc::new(Progress::default());
         let signal = progress.clone();
@@ -156,12 +166,15 @@ impl Panel {
                     Step::Check => "check-update",
                     Step::Find(_) => "find-portable",
                     Step::Locate => "locate-update",
+                    Step::Signature => "current-signature",
                 }
                 .into(),
             )
             .spawn(move || {
                 let session = || epoch == guard::generation() && window.valid();
-                let result = if let Some(package) = package {
+                let result = if step == Step::Signature {
+                    Reply::Signature(update::signature(|| signal.active() && session()))
+                } else if let Some(package) = package {
                     if step == Step::Locate {
                         Reply::Located(update::locate(&package, || signal.active() && session()))
                     } else {
@@ -179,6 +192,7 @@ impl Panel {
                 let _ = send.send(result);
             });
         let job = Request {
+            since: Instant::now(),
             progress,
             step,
             epoch,
@@ -195,6 +209,10 @@ impl Panel {
         if let Some(job) = &self.pending {
             if job.epoch != guard::generation() && !job.progress.saving() {
                 self.cancel();
+                return true;
+            }
+            if job.step == Step::Signature && job.since.elapsed() > Duration::from_secs(12) {
+                self.complete(Reply::Signature(Err(Failure::Timeout)));
                 return true;
             }
             let result = match job.response.try_recv() {
@@ -225,6 +243,7 @@ impl Request {
             Step::Check | Step::Find(_) => Reply::Checked(Err(reason)),
             Step::Download => Reply::Downloaded(Err(reason)),
             Step::Locate => Reply::Located(Err(reason)),
+            Step::Signature => Reply::Signature(Err(reason)),
         }
     }
 }
@@ -278,10 +297,11 @@ impl Desktop {
             return;
         }
         match id {
-            CheckUpdate | DownloadUpdate | LocateUpdate => self.updates.start(
+            VerifyApp | CheckUpdate | DownloadUpdate | LocateUpdate => self.updates.start(
                 match id {
                     DownloadUpdate => Step::Download,
                     LocateUpdate => Step::Locate,
+                    VerifyApp => Step::Signature,
                     _ => Step::Check,
                 },
                 guard::Foreground::read(w),
@@ -386,6 +406,44 @@ impl Desktop {
             return body.child(card);
         }
         let panel = &self.updates;
+        let verifying = panel
+            .pending
+            .as_ref()
+            .is_some_and(|r| r.step == Step::Signature);
+        let signature = match &panel.signature {
+            _ if verifying => Some(("正在用 Windows 本机证书信息核对程序签名…", p.quiet)),
+            Some(Ok(s)) => Some((s.message, if s.warning { p.warning } else { p.text })),
+            Some(Err(Failure::Cancelled)) => Some(("已取消签名检查。", p.quiet)),
+            Some(Err(Failure::Timeout)) => Some(("检查签名超时，请稍后重试。", p.warning)),
+            Some(Err(Failure::Storage)) => {
+                Some(("无法读取程序文件，请确认位于本机 NTFS 磁盘。", p.warning))
+            }
+            Some(Err(_)) => Some(("暂时无法检查程序签名，请稍后重试。", p.warning)),
+            None => None,
+        };
+        let card = card
+            .when(!panel.checking(), |e| {
+                e.child(
+                    row().child(
+                        self.button(
+                            VerifyApp,
+                            "使用 Windows 本机证书信息检查当前程序签名",
+                            false,
+                            cx,
+                        )
+                        .child("检查当前程序签名")
+                        .a11y_disabled(false),
+                    ),
+                )
+            })
+            .when_some(signature, |e, (message, color)| {
+                e.child(
+                    LiveRegion::new("program-signature", message)
+                        .text_size(dp(14.))
+                        .line_height(dp(20.))
+                        .text_color(rgb(color)),
+                )
+            });
         let controls = row().justify_between().flex_wrap();
         let controls = controls.gap(dp(8.)).child(
             col()
@@ -394,6 +452,7 @@ impl Desktop {
                 .child(text("稳定版 · GitHub", 14., p.quiet)),
         );
         let (id, label) = match (&panel.pending, &panel.result) {
+            _ if verifying => (StopUpdate, "取消签名检查"),
             (Some(job), _) if job.step == Step::Locate => (StopUpdate, "取消定位"),
             (Some(job), _) if job.step == Step::Download => (StopUpdate, "取消下载"),
             (Some(_), _) => (StopUpdate, "取消检查"),
@@ -479,6 +538,7 @@ impl Desktop {
                 })
             });
         let (message, color) = match &panel.result {
+            None if verifying => return body.child(card),
             None if panel.checking() && panel.archive.is_some() => {
                 ("正在查找便携版…".into(), p.accent)
             }

@@ -2,7 +2,7 @@
 
 开始前先读最新用户指令和 [MISSION](MISSION.md)，检查远端默认分支、工作区、在途与近期 PR、CI、标签及发布，确认是否已有写入者。保留他人修改。文档不授予持续写入或发布权限。
 
-- 本轮基线 handoff 863fb94，[PR #63](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/63)。若远端已前进，优先接续实际合入状态。
+- 本轮基线 handoff 3592244，[PR #64](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/pull/64)。若远端已前进，优先接续实际合入状态。
 - [功能矩阵和证据](FEATURE-PARITY.md)记录实现与验收，[产品决定](PRODUCT-DECISIONS.md)记录取舍，[差距和字段表](MIGRATION-GAPS.md)记录兼容性与下一步。提交细节留在每个 PR，不在此重复。编译、自动检查、演示与测试证据均不能替代实际使用验收。
 
 ## 当前用户路径
