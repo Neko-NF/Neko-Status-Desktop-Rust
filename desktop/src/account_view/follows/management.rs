@@ -1,10 +1,13 @@
 use super::*;
 use crate::protocol::account::follows::manage::{
-    Application, Catalog, Change, Delivery, Query, RuleChange, Target, Task as Request, View,
+    Application, Catalog, Change, Delivery, People, Query, RuleChange, Source, Target,
+    Task as Request, View,
 };
 use gpui_kit::component::input::InputEvent;
 
+mod directory;
 mod render;
+use directory::{BLOCKS, Directory};
 
 pub(super) const SLOTS: [Intent; PER_PAGE] = [
     SelectPerson1,
@@ -24,6 +27,13 @@ pub(super) enum Stage {
     },
     Waiting(mpsc::Receiver<Delivery>),
     Results(Vec<Target>),
+    People(Directory),
+    Safety {
+        change: Change,
+        since: Instant,
+        previous: Box<Stage>,
+        page: usize,
+    },
     Person(Target),
     Apps(Catalog),
     Rule(Target, Application),
@@ -40,6 +50,8 @@ impl Stage {
             Self::Apps(_) => 69 + page,
             Self::Rule(..) => 90,
             Self::Confirm(..) => 91,
+            Self::Safety { .. } => 92,
+            Self::People(_) => 93 + page,
         }
     }
 
@@ -71,13 +83,13 @@ impl Panel {
     pub(crate) fn confirming_follow(&self) -> bool {
         matches!(
             self.follows.as_ref().map(|f| &f.contents),
-            Some(Contents::Manage(Stage::Confirm(..)))
+            Some(Contents::Manage(Stage::Confirm(..) | Stage::Safety { .. }))
         )
     }
 
     pub(crate) fn follow_ready(&self) -> bool {
         matches!(self.follows.as_ref().map(|f| &f.contents),
-            Some(Contents::Manage(Stage::Confirm(_, at))) if at.elapsed() >= CONFIRM_DELAY)
+            Some(Contents::Manage(Stage::Confirm(_, at) | Stage::Safety { since: at, .. })) if at.elapsed() >= CONFIRM_DELAY)
     }
 }
 
@@ -88,6 +100,8 @@ impl Feed {
             Contents::Loaded(_)
                 | Contents::Manage(
                     Stage::Results(_)
+                        | Stage::People(_)
+                        | Stage::Safety { .. }
                         | Stage::Apps(_)
                         | Stage::Person(_)
                         | Stage::Rule(..)
@@ -104,13 +118,17 @@ impl Feed {
         self.wall = SystemTime::now();
     }
 
-    pub(super) fn accept(&mut self, result: Delivery) {
+    pub(super) fn accept(&mut self, result: Delivery, w: &mut Window, cx: &mut Context<Desktop>) {
         self.page = 0;
         self.notice = None;
         self.contents = match result {
             Err(issue) => Contents::Failed(issue),
             Ok(_) if !self.fresh() => Contents::Stale,
             Ok(View::Matches(rows)) => Contents::Manage(Stage::Results(rows)),
+            Ok(View::People(group, rows, message)) => {
+                self.notice = message;
+                Contents::Manage(Stage::People(Directory::new(group, rows, w, cx)))
+            }
             Ok(View::Applications(apps, message)) => {
                 self.notice = message;
                 Contents::Manage(Stage::Apps(apps))
@@ -171,6 +189,7 @@ impl Feed {
     fn turn(&mut self, direction: Intent) -> Option<Intent> {
         let count = match &self.contents {
             Contents::Manage(Stage::Results(users)) => users.len(),
+            Contents::Manage(Stage::People(list)) => list.len(),
             Contents::Manage(Stage::Apps(catalog)) => catalog.apps.len(),
             _ => return None,
         };
@@ -208,6 +227,30 @@ impl Desktop {
         };
         if feed.expires() && !feed.fresh() {
             self.expire_follows(w, cx);
+            return;
+        }
+        if let Some(request) = feed.directory_request(id) {
+            if !limited {
+                let (tx, rx) = mpsc::channel();
+                feed.stage(Stage::Waiting(rx));
+                self.run_account(Action::Manage(request, tx), w, cx);
+            }
+            return;
+        }
+        if let Some(change) = feed.safety_change(id) {
+            let page = feed.page;
+            let Contents::Manage(previous) = std::mem::replace(&mut feed.contents, Contents::Stale)
+            else {
+                return;
+            };
+            feed.stage(Stage::Safety {
+                change,
+                since: Instant::now(),
+                previous: Box::new(previous),
+                page,
+            });
+            self.keys[CancelFollowChange as usize].focus(w, cx);
+            cx.notify();
             return;
         }
         if id == FindUser
@@ -283,6 +326,15 @@ impl Desktop {
                 cx.notify();
                 return;
             }
+            (Stage::Safety { previous, page, .. }, CancelFollowChange) => {
+                let saved = *page;
+                let prior = std::mem::replace(&mut **previous, Stage::Results(Vec::new()));
+                feed.stage(prior);
+                feed.page = saved;
+                self.keys[RefreshFollows as usize].focus(w, cx);
+                cx.notify();
+                return;
+            }
             (Stage::Confirm(change, _), CancelFollowChange) => {
                 if matches!(change, Change::Follow(_)) {
                     feed.find(false, w, cx);
@@ -294,11 +346,13 @@ impl Desktop {
                 cx.notify();
                 return;
             }
-            (Stage::Confirm(change, at), SaveFollowChange)
-                if !limited && at.elapsed() >= CONFIRM_DELAY =>
-            {
-                Request::Confirm(change.clone())
-            }
+            (
+                Stage::Confirm(change, at)
+                | Stage::Safety {
+                    change, since: at, ..
+                },
+                SaveFollowChange,
+            ) if !limited && at.elapsed() >= CONFIRM_DELAY => Request::Confirm(change.clone()),
             _ => return,
         };
         let (tx, rx) = mpsc::channel();

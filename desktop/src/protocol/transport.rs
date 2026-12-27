@@ -1,6 +1,6 @@
 //! Fixed routes, no implicit authentication, proxy, redirect, retries or cookies.
 //! Transport errors and raw replies may contain credentials: never log either.
-use super::account::follows::manage::{self, Call, Query};
+use super::account::follows::manage::{self, Call, People, Query};
 use super::{
     Attachment, Basic, Error, Identity, ImageStatus, ReportContent,
     account::{Operation, follows},
@@ -248,6 +248,21 @@ impl Request<'_> {
             Self::Manage(access, call) => {
                 let route = |path: &str| format!("{target}/api/activity/{path}");
                 let request = match call {
+                    Call::People(People::Followers) => client.get(route("me/followers")),
+                    Call::People(People::Blocked) => client.get(route("blocks")),
+                    Call::Block(uid) | Call::Unblock(uid) => {
+                        let url = route("blocks");
+                        let request = if matches!(call, Call::Block(_)) {
+                            client.post(url)
+                        } else {
+                            client.delete(url)
+                        };
+                        request
+                            .header(CONTENT_TYPE, "application/json")
+                            .body(Bytes::from_owner(Zeroizing::new(
+                                format!(r#"{{"blockedUserId":{uid}}}"#).into_bytes(),
+                            )))
+                    }
                     Call::Search(query) => {
                         let search = client.get(route("users/search"));
                         match query {
