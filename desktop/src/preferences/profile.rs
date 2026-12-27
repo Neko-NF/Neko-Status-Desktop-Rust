@@ -18,6 +18,8 @@ use std::{
     },
 };
 
+mod backup;
+pub(crate) use backup::{Backup, Backups};
 mod saving;
 pub(crate) use saving::{Recovered, Saving};
 
@@ -435,14 +437,7 @@ impl Profile {
         count
     }
 
-    pub fn save_rules(&mut self, mut rules: Vec<String>, valid: impl Fn() -> bool) -> Result<()> {
-        let revisions = self.revisions.clone();
-        let mut pending = revisions.0.rules_pending.lock().map_err(|_| CHANGED)?;
-        *pending = true;
-        if !valid_rules(&rules) {
-            return Err("请检查排除名单中的程序名、重复项和 64 项上限。");
-        }
-
+    fn undo_for_rules(&self, rules: &mut Vec<String>) -> Result<Option<Values>> {
         let mut undo = self.undo.clone();
         if let Some(prior) = &mut undo {
             // v1 encodes provenance by position. Only surviving entries from
@@ -452,9 +447,21 @@ impl Profile {
                 .rules
                 .strip_prefix(prior.rules.as_slice())
                 .ok_or(CHANGED)?;
-            let count = Self::retain_import_suffix(&mut rules, imported);
+            let count = Self::retain_import_suffix(rules, imported);
             prior.rules = rules[..count].to_vec();
         }
+        Ok(undo)
+    }
+
+    pub fn save_rules(&mut self, mut rules: Vec<String>, valid: impl Fn() -> bool) -> Result<()> {
+        let revisions = self.revisions.clone();
+        let mut pending = revisions.0.rules_pending.lock().map_err(|_| CHANGED)?;
+        *pending = true;
+        if !valid_rules(&rules) {
+            return Err("请检查排除名单中的程序名、重复项和 64 项上限。");
+        }
+
+        let undo = self.undo_for_rules(&mut rules)?;
         let active = Values::new(self.prefs, self.interval, rules)?;
         self.commit(active, undo, || true, valid).map_err(|err| {
             if err == STALE {

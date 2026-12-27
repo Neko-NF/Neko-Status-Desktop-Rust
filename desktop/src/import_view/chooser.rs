@@ -26,7 +26,7 @@ impl Choice {
     }
 }
 
-fn modified(timestamp: Option<SystemTime>) -> String {
+pub(super) fn modified(timestamp: Option<SystemTime>) -> String {
     let time = timestamp
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .and_then(|d| i64::try_from(d.as_secs()).ok())
@@ -88,12 +88,14 @@ impl Choices {
 }
 
 enum Request {
+    Local,
     Discover,
     Read(Choice),
     Revert,
 }
 
 enum Found {
+    Local(Box<preferences::Backups>),
     Options(Vec<Choice>),
     Preview(Option<migration::Preview>, bool),
 }
@@ -102,10 +104,12 @@ impl Request {
     fn run(
         self,
         demo: bool,
+        local: Option<&preferences::Profile>,
         fonts: &[preferences::UiFont],
         live: impl Fn() -> bool,
     ) -> Result<Found, &'static str> {
         match self {
+            Self::Local if !demo => Ok(Found::Local(Box::new(local.ok_or(EXPIRED)?.backups()?))),
             Self::Discover if demo => Ok(Found::Options(vec![
                 Choice::Example { backup: false },
                 Choice::Example { backup: true },
@@ -136,6 +140,8 @@ impl Transfer {
             0
         } else if self.reading {
             1
+        } else if let Some(s) = &self.shelf {
+            s.phase()
         } else if self.review.is_some() {
             2
         } else {
@@ -148,6 +154,9 @@ impl Transfer {
 }
 
 impl Desktop {
+    pub(super) fn start_backups(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.read_source(Request::Local, w, cx);
+    }
     pub(super) fn start_transfer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let revert = self.profile.can_undo() || self.transfer.sample_before.is_some();
         self.read_source(
@@ -178,7 +187,12 @@ impl Desktop {
         self.read_source(Request::Read(item.choice.clone()), w, cx);
     }
 
-    fn expire_import(&mut self, message: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn expire_import(
+        &mut self,
+        message: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.restore_import_focus(w, cx);
         self.transfer.dismiss();
         self.transfer.notice = Some(message);
@@ -236,7 +250,7 @@ impl Desktop {
                     if !live() {
                         return Err(EXPIRED);
                     }
-                    let found = request.run(demo, &fonts, &live)?;
+                    let found = request.run(demo, local.as_ref(), &fonts, &live)?;
                     if let Some(profile) = local
                         && (!live() || !profile.current())
                     {
@@ -260,6 +274,12 @@ impl Desktop {
                     s.transfer.reading = false;
                     let result = result.and_then(|found| {
                         match found {
+                            Found::Local(slots) => {
+                                if !revision.matches(&s.profile) {
+                                    return Err(EXPIRED);
+                                }
+                                s.transfer.shelf = Some(backup::Shelf::new(slots, epoch));
+                            }
                             Found::Options(list) => {
                                 s.transfer.choices = Some(Choices::new(list, epoch, cx))
                             }
@@ -301,6 +321,15 @@ impl Desktop {
                     .await;
                 if !weak
                     .update_in(cx, |s, w, cx| {
+                        if let Some(shelf) = &s.transfer.shelf
+                            && shelf.live()
+                        {
+                            if ready != shelf.ready() {
+                                ready = shelf.ready();
+                                cx.notify();
+                            }
+                            return true;
+                        }
                         if s.transfer.choices.as_ref().is_some_and(Choices::live) {
                             return true;
                         }

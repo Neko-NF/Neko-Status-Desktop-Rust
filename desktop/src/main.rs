@@ -293,6 +293,15 @@ enum Intent {
     RemoveLogin,
     ConfirmAccount,
     CancelAccount,
+    LocalBackups,
+    StoreOne,
+    StoreTwo,
+    RecallOne,
+    RecallTwo,
+    EraseOne,
+    EraseTwo,
+    BackupBack,
+    ConfirmBackup,
     PreviewSettings,
     ChooseSource,
     CancelImport,
@@ -934,6 +943,7 @@ impl Desktop {
                     | ManageNotices
                     | QuickStart
                     | PreviewSettings
+                    | LocalBackups
                     | Pause
             )
         {
@@ -942,7 +952,20 @@ impl Desktop {
         if self.page == Page::Settings
             && !matches!(
                 id,
-                CommitImport | CancelImport | PreviewSettings | ChooseSource | KeyboardHelp
+                CommitImport
+                    | CancelImport
+                    | PreviewSettings
+                    | ChooseSource
+                    | KeyboardHelp
+                    | LocalBackups
+                    | StoreOne
+                    | StoreTwo
+                    | RecallOne
+                    | RecallTwo
+                    | EraseOne
+                    | EraseTwo
+                    | BackupBack
+                    | ConfirmBackup
             )
         {
             self.transfer.dismiss();
@@ -1015,7 +1038,9 @@ impl Desktop {
             EnableStartup | DisableStartup | RefreshStartup | SystemStartup => {
                 return self.startup_action(id, w, cx);
             }
-            PreviewSettings | ChooseSource | CancelImport | CommitImport => {
+            PreviewSettings | ChooseSource | CancelImport | CommitImport | LocalBackups
+            | StoreOne | StoreTwo | RecallOne | RecallTwo | EraseOne | EraseTwo | BackupBack
+            | ConfirmBackup => {
                 return self.transfer_action(id, w, cx);
             }
             ScreenshotAuto | ScreenshotTimed | Screenshot10 | Screenshot30 | Screenshot60
@@ -1511,6 +1536,15 @@ impl Desktop {
                         | ScaleReset
                         | FontReset
                         | PreviewSettings
+                        | LocalBackups
+                        | StoreOne
+                        | StoreTwo
+                        | RecallOne
+                        | RecallTwo
+                        | EraseOne
+                        | EraseTwo
+                        | BackupBack
+                        | ConfirmBackup
                         | ChooseSource
                         | CancelImport
                         | CommitImport
