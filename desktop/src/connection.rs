@@ -445,6 +445,63 @@ impl Desktop {
         .detach();
     }
 
+    pub(super) fn can_pair_from_account(&self) -> bool {
+        let host = self.host.borrow();
+        self.page == Page::Account
+            && self.persist
+            && !self.rehearse
+            && !host.preview()
+            && !self.user.editing()
+            && !self.user.testing()
+            && !self.connect.busy()
+            && !self.automatic.busy()
+            && !self.storage_unavailable()
+            && guard::monitor_ready()
+            && host.state() == State::Local
+            && !host.saving()
+            && !host.credentials_busy()
+            && !host.registration_pending
+    }
+
+    pub(super) fn pair_from_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_pair_from_account() || !guard::Foreground::read(w).valid() {
+            return;
+        }
+        let epoch = guard::generation();
+        let (site, name) = {
+            let host = self.host.borrow();
+            let account::Status::Known(identity) = host.account.status() else {
+                return;
+            };
+            let Some(profile) = identity.profile else {
+                return;
+            };
+            if identity.check_password || identity.expires.is_none_or(|at| at <= account::now()) {
+                return;
+            }
+            let Some(site) = protocol::origin(identity.site).filter(|site| site == identity.site)
+            else {
+                return;
+            };
+            (site, profile.username.to_string())
+        };
+        self.act(Privacy, w, cx);
+        if self.page != Page::Privacy
+            || self.connect.busy()
+            || epoch != guard::generation()
+            || !guard::Foreground::read(w).valid()
+        {
+            return;
+        }
+        self.connect.epoch = epoch;
+        let user = field("用户名", false, name, w, cx);
+        self.next_on_enter(&user, Continue, w, cx);
+        user.update(cx, |v, cx| v.focus(w, cx));
+        self.connect.stage = Step::Account { site, user };
+        self.watch_form(w, cx);
+        cx.notify();
+    }
+
     fn site_form(
         &mut self,
         value: String,
@@ -779,6 +836,12 @@ impl Desktop {
                     return;
                 }
                 let (method, value) = match (&self.connect.stage, id) {
+                    (Step::Checking(op, None, Method::Key), LoginMethod)
+                        if op.pairing_note() == Some(protocol::PairingNote::Unbound)
+                            && window.valid() =>
+                    {
+                        (Method::Login, op.origin().to_owned())
+                    }
                     (Step::Register(draft), EditSite) => (Method::Register, draft.site.clone()),
                     (Step::Failed { site, method }, RetryPair) => (*method, site.clone()),
                     (Step::Account { site, .. }, EditSite) => (Method::Login, site.clone()),

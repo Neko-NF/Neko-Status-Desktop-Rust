@@ -280,6 +280,7 @@ enum Intent {
     CancelAlerts,
     #[cfg(windows)]
     OpenRecentActivity,
+    PairFromAccount,
     OpenFollows,
     RefreshFollows,
     PreviousFollows,
@@ -1154,11 +1155,11 @@ impl Desktop {
             | SelectPerson4 | SelectPerson5 | ShowFollowApps | StopFollowing
             | ToggleAppReminder | RemoveAppReminder | SaveFollowChange | CancelFollowChange
             | ReviewAlerts | BeginAlerts | StopAlerts | RevokeAlerts | CancelAlerts
-            | OpenFollows | RefreshFollows | NextFollows | PreviousFollows | SubmitAccount
-            | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue | RenewLogin
-            | ChangePassword | SignOut | RemoveLogin | ConfirmAccount | CancelAccount
-            | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar | ZoomInAvatar
-            | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
+            | PairFromAccount | OpenFollows | RefreshFollows | NextFollows | PreviousFollows
+            | SubmitAccount | RefreshProfile | EditProfile | UseServerValue | KeepDraftValue
+            | RenewLogin | ChangePassword | SignOut | RemoveLogin | ConfirmAccount
+            | CancelAccount | EditAvatar | ChooseAvatar | RotateAvatar | ResetAvatar
+            | ZoomInAvatar | ZoomOutAvatar | ApplyAvatar | AdjustAvatar | RemoveAvatar => {
                 return self.account_action(id, w, cx);
             }
             CancelClose | KeepRunning | QuitNow => return self.close_choice(id, w, cx),

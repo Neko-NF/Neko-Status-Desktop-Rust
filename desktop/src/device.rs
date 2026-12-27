@@ -84,6 +84,7 @@ pub struct Attempt {
 }
 
 struct Candidate {
+    note: Option<protocol::PairingNote>,
     key: Zeroizing<String>,
     wall: SystemTime,
     started: Instant,
@@ -104,6 +105,9 @@ impl Candidate {
 impl Attempt {
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+    pub fn pairing_note(&self) -> Option<protocol::PairingNote> {
+        self.candidate.as_ref().and_then(|candidate| candidate.note)
     }
     pub fn remember(&self) -> bool {
         self.remember
@@ -306,15 +310,17 @@ impl Device {
                 let reply = if preview {
                     // No platform identity, WinCred or network access in the UI fixture.
                     drop(credentials);
-                    Ok(uuid::Uuid::new_v4().to_string())
+                    Ok((uuid::Uuid::new_v4().to_string(), None))
                 } else if !window.valid() || guard::generation() != epoch {
                     Err(Error::Cancelled)
                 } else {
-                    protocol::pair(&target, credentials, &cancel, || {
+                    protocol::pair_for_confirmation(&target, credentials, &cancel, || {
                         window.valid() && guard::generation() == epoch
                     })
+                    .map(|(key, note)| (key, Some(note)))
                 };
-                let _ = sender.send(reply.map(|key| Candidate {
+                let _ = sender.send(reply.map(|(key, note)| Candidate {
+                    note,
                     key: Zeroizing::new(key),
                     wall: SystemTime::now(),
                     started: Instant::now(),
@@ -708,6 +714,7 @@ mod tests {
             epoch: guard::generation(),
         };
         send.send(Ok(Candidate {
+            note: None,
             key: Zeroizing::new("fixture-device".into()),
             wall: SystemTime::now(),
             started: Instant::now(),
