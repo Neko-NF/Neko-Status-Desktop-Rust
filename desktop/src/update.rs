@@ -1,5 +1,6 @@
 //! The update view receives only an offer with a bounded version and file size.
 //! A matched release and checksums identify published bytes, not a signed app.
+mod archive;
 mod download;
 mod storage;
 mod transport;
@@ -18,6 +19,7 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, PartialEq, Eq)]
 pub enum Version {
     NoStable,
+    Archive(Option<Offer>),
     Newer(Offer),
     Current,
     Earlier(String),
@@ -74,12 +76,14 @@ pub(crate) fn locate(offer: &Offer, valid: impl Fn() -> bool) -> Result<(), Fail
     }
 }
 
+pub use archive::{Archive, find_archive};
 pub use transport::{check, remaining};
 
 const MAX_SIZE: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
+    archive: Option<Archive>,
     tag: String,
     release: u64,
     commit: String,
@@ -186,6 +190,7 @@ impl Release<'_> {
             })
             .ok_or(Failure::Invalid)?;
         let offer = Offer {
+            archive: None,
             tag: self.tag_name.to_owned(),
             release: self.id,
             commit: self.target_commitish.to_owned(),
@@ -209,17 +214,22 @@ impl Release<'_> {
 
     // The candidate has three internal files. The public release has two
     // assets (.github/neko/publish.py). Their presence is not a signature.
+    fn assets(&self) -> Result<(&Asset<'_>, &Asset<'_>), Failure> {
+        let bundle = self.asset(BUNDLE).ok_or(Failure::Invalid)?;
+        let sums = self.asset(SUMS).ok_or(Failure::Invalid)?;
+        if !self.valid() || self.prerelease || self.assets.len() != 2 || bundle.id == sums.id {
+            return Err(Failure::Invalid);
+        }
+        Ok((bundle, sums))
+    }
+
     fn compare(&self, local: &str) -> Outcome {
         let version = self
             .tag_name
             .strip_prefix('v')
             .and_then(parts)
             .ok_or(Failure::Invalid)?;
-        let bundle = self.asset(BUNDLE).ok_or(Failure::Invalid)?;
-        let sums = self.asset(SUMS).ok_or(Failure::Invalid)?;
-        if !self.valid() || self.prerelease || self.assets.len() != 2 || bundle.id == sums.id {
-            return Err(Failure::Invalid);
-        }
+        let (bundle, sums) = self.assets()?;
         let (base, preview) = local
             .split_once('-')
             .map_or((local, false), |(core, _)| (core, true));

@@ -113,6 +113,7 @@ enum Intent {
     VersionMaintenance,
     PrepareUpgrade,
     PrepareRollback,
+    FindArchive,
     PrepareUninstall,
     MaintenanceBackups,
     MaintenanceCleanup,
@@ -1234,8 +1235,8 @@ impl Desktop {
             }
             CancelAutoCheck => return self.cancel_startup_check(w, cx),
             VersionMaintenance | PrepareUpgrade | PrepareRollback | PrepareUninstall
-            | MaintenanceBackups | MaintenanceCleanup | MaintenanceLogin | MaintenanceReporting
-            | MaintenancePairing | MaintenanceAccount | InstalledApps => {
+            | FindArchive | MaintenanceBackups | MaintenanceCleanup | MaintenanceLogin
+            | MaintenanceReporting | MaintenancePairing | MaintenanceAccount | InstalledApps => {
                 return self.maintenance_action(id, w, cx);
             }
             CheckUpdate | DownloadUpdate | LocateUpdate | StopUpdate | ProjectHome
@@ -1705,6 +1706,7 @@ impl Desktop {
                         | ProjectHome
                         | ReleaseNotes
                         | FindLicense
+                        | FindArchive
                         | CheckUpdate
                         | DownloadUpdate
                         | LocateUpdate

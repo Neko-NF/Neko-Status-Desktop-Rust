@@ -1,5 +1,5 @@
 use super::{
-    Failure, Offer, Version, latest,
+    Failure, Offer, Version, archive, latest,
     storage::{Staged, downloads},
     transport::{LIMIT, Limit, Service, Session, drive, network},
 };
@@ -135,10 +135,22 @@ pub(super) fn run(
         verify(&mut stage.file, offer, valid)?;
         valid()?;
         let metadata = session
-            .metadata("/latest", &active)
+            .metadata(
+                if offer.archive.is_some() {
+                    archive::RECENT
+                } else {
+                    "/latest"
+                },
+                &active,
+            )
             .await?
             .ok_or(Failure::Changed)?;
-        if !matches!(latest(&metadata), Ok(Version::Newer(fresh)) if fresh == *offer) {
+        let fresh = match offer.archive {
+            Some(kind) => kind.select(&metadata),
+            None => latest(&metadata),
+        };
+        if !matches!(fresh, Ok(Version::Newer(item) | Version::Archive(Some(item))) if item == *offer)
+        {
             return Err(Failure::Changed);
         }
         Ok(())

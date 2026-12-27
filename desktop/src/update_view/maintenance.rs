@@ -118,7 +118,11 @@ impl Desktop {
         if id == VersionMaintenance && self.maintenance.is_none() {
             self.updates.browser = Default::default();
             self.maintenance = Some(Maintenance {
-                purpose: PrepareUpgrade,
+                purpose: if self.updates.archive == Some(Archive::Previous) {
+                    PrepareRollback
+                } else {
+                    PrepareUpgrade
+                },
                 section: None,
             });
             self.keys[PrepareUpgrade as usize].focus(w, cx);
@@ -136,6 +140,20 @@ impl Desktop {
                     section: None,
                 });
                 self.keys[id as usize].focus(w, cx);
+                cx.notify();
+                return;
+            }
+            FindArchive if update::remaining() == 0 => {
+                let kind = match current.purpose {
+                    PrepareUpgrade if env!("CARGO_PKG_VERSION_PRE").is_empty() => Archive::Current,
+                    PrepareRollback => Archive::Previous,
+                    _ => return,
+                };
+                self.updates.browser = Default::default();
+                self.maintenance = None;
+                self.updates
+                    .start(Step::Find(kind), guard::Foreground::read(w));
+                self.keys[CheckUpdate as usize].focus(w, cx);
                 cx.notify();
                 return;
             }
@@ -335,6 +353,18 @@ impl Desktop {
             .gap(dp(12.))
             .child(choices)
             .child(text(intro, 14., p.text))
+            .when(purpose == PrepareRollback || (purpose == PrepareUpgrade && env!("CARGO_PKG_VERSION_PRE").is_empty()), |card| {
+                let current = purpose == PrepareUpgrade;
+                let ready = self.updates.seconds == 0;
+                card.child(item(FindArchive,
+                    if current { "保留本版便携包" } else { "旧版便携包" },
+                    if !ready { "GitHub 暂时限制了请求，请稍后再试。" }
+                    else if current { "在 GitHub 上查找与当前版本号相同的稳定版。下载前可核对版本和大小。" }
+                    else { "从 GitHub 最近 10 条发布记录中查找低于当前版本的最高稳定版。仅查找，不会安装。" },
+                    if current { "查找当前版" } else { "查找旧版" },
+                    ready,
+                ))
+            })
             .child(item(
                 MaintenanceBackups,
                 "设置与排除名单",
