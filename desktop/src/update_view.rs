@@ -6,7 +6,7 @@ pub(super) use maintenance::Maintenance;
 mod startup;
 use crate::{
     desktop_guard as guard,
-    update::{self, Failure, Offer, Outcome, Progress, Version},
+    update::{self, Archive, Failure, Offer, Outcome, Progress, Version},
 };
 use gpui_kit::component::live_region::LiveRegion;
 pub(super) use startup::Startup;
@@ -15,6 +15,7 @@ use std::{sync::mpsc, thread};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     Check,
+    Find(Archive),
     Download,
     Locate,
 }
@@ -44,6 +45,7 @@ pub(super) struct Panel {
     browser: links::Browser,
     pending: Option<Request>,
     result: Option<Outcome>,
+    archive: Option<Archive>,
     checked: Option<String>,
     saved: Option<Result<(), Failure>>,
     located: Option<Result<(), Failure>>,
@@ -60,7 +62,7 @@ impl Panel {
 
     fn offer(&self) -> Option<&Offer> {
         match &self.result {
-            Some(Ok(Version::Newer(offer))) => Some(offer),
+            Some(Ok(Version::Newer(offer) | Version::Archive(Some(offer)))) => Some(offer),
             _ => None,
         }
     }
@@ -124,12 +126,16 @@ impl Panel {
 
     fn start(&mut self, step: Step, window: guard::Foreground) {
         match step {
-            Step::Check if self.checking() || update::remaining() > 0 => return,
+            Step::Check | Step::Find(_) if self.checking() || update::remaining() > 0 => return,
             Step::Download if !self.can_download() => return,
             Step::Locate if !self.can_locate() => return,
             _ => (),
         }
-        if step == Step::Check {
+        if matches!(step, Step::Check | Step::Find(_)) {
+            self.archive = match step {
+                Step::Find(kind) => Some(kind),
+                _ => None,
+            };
             self.checked = None;
             self.result = None;
         }
@@ -148,6 +154,7 @@ impl Panel {
                 match step {
                     Step::Download => "download-update",
                     Step::Check => "check-update",
+                    Step::Find(_) => "find-portable",
                     Step::Locate => "locate-update",
                 }
                 .into(),
@@ -161,7 +168,11 @@ impl Panel {
                         Reply::Downloaded(update::download(&package, &signal, session))
                     }
                 } else if session() {
-                    Reply::Checked(update::check(|| signal.active() && session()))
+                    let live = || signal.active() && session();
+                    Reply::Checked(match step {
+                        Step::Find(kind) => update::find_archive(kind, live),
+                        _ => update::check(live),
+                    })
                 } else {
                     Reply::Checked(Err(Failure::Session))
                 };
@@ -211,7 +222,7 @@ impl Panel {
 impl Request {
     fn failure(&self, reason: Failure) -> Reply {
         match self.step {
-            Step::Check => Reply::Checked(Err(reason)),
+            Step::Check | Step::Find(_) => Reply::Checked(Err(reason)),
             Step::Download => Reply::Downloaded(Err(reason)),
             Step::Locate => Reply::Located(Err(reason)),
         }
@@ -386,6 +397,7 @@ impl Desktop {
             (Some(job), _) if job.step == Step::Locate => (StopUpdate, "取消定位"),
             (Some(job), _) if job.step == Step::Download => (StopUpdate, "取消下载"),
             (Some(_), _) => (StopUpdate, "取消检查"),
+            _ if panel.archive.is_some() => (CheckUpdate, "检查更新"),
             (_, Some(Err(Failure::Cancelled)) | None) => (CheckUpdate, "检查更新"),
             (_, Some(Err(_))) => (CheckUpdate, "重试"),
             _ => (CheckUpdate, "重新检查"),
@@ -467,7 +479,29 @@ impl Desktop {
                 })
             });
         let (message, color) = match &panel.result {
+            None if panel.checking() && panel.archive.is_some() => {
+                ("正在查找便携版…".into(), p.accent)
+            }
             None if panel.checking() => ("正在检查更新…".into(), p.accent),
+            Some(Ok(Version::Archive(None))) => {
+                ("最近 10 条发布记录中没有符合条件的便携版。".into(), p.quiet)
+            }
+            Some(Ok(Version::Archive(Some(offer)))) => {
+                if panel.archive == Some(Archive::Previous) {
+                    (
+                        format!(
+                            "找到较早的稳定版 {}。旧版可能缺少安全修复，请先备份设置。",
+                            offer.version()
+                        ),
+                        p.warning,
+                    )
+                } else {
+                    (
+                        format!("当前稳定版 {}，可在升级前留存。", offer.version()),
+                        p.text,
+                    )
+                }
+            }
             None if panel.seconds != 0 => ("GitHub 暂时无法检查更新。".into(), p.warning),
             None => return body.child(card),
             Some(Ok(Version::NoStable)) => ("暂未发布稳定版。".into(), p.quiet),
@@ -546,6 +580,9 @@ impl Desktop {
                 "「下载」中已有同名文件，未覆盖。移走后可重新检查。",
                 p.warning,
             ),
+            Some(Err(Failure::Changed)) if panel.archive.is_some() => {
+                ("发布记录已变化，请从「版本维护」重新查找。", p.warning)
+            }
             Some(Err(Failure::Changed)) => ("发布记录已更改，请重新检查更新。", p.warning),
             Some(Err(Failure::Limited)) => ("下载服务暂时不可用，请稍后重试。", p.warning),
             Some(Err(Failure::Timeout)) => ("下载超时，请检查网络后重试。", p.danger),

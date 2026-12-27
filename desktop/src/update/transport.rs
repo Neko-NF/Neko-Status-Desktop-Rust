@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::{runtime::Builder, time::timeout};
 
-const BUDGET: Duration = Duration::from_secs(10);
+pub(super) const BUDGET: Duration = Duration::from_secs(10);
 const MAX_JSON: usize = 512 * 1024;
 pub(super) static LIMIT: Limit = Limit(Mutex::new(None));
 
