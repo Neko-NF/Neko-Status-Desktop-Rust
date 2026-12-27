@@ -22,7 +22,7 @@
 |16、19–21|已可预览不同来源，普通偏好还未完全承接，损坏时回滚副本也可能不可读。|验证下面的字段与反例，优先复核关闭方式、系统推送通知、勿扰与更新偏好，系统对比度主题优先于本机配色，关闭后恢复本机高对比度或主题。实测 Windows 字形、动态切换、浅色和深色高对比度及混合 DPI。|
 |11、16、37|调整间隔和排除名单、导入与还原之前，后台复核启动授权，限定原窗口、原授权、会话与截止时间。未确认关闭就不写设置。预览或授权已失效时不应再发起清除。|超时、失焦、取消后检查当前授权，已在进行的系统删除可能完成。保存转到后台，替换前再次确认窗口和授权有效，替换后只能停止等待，重开时读取落盘结果。实测两会话交替登记、拒删、临时文件落盘慢、替换后回读失败。旧版只读，不能自动恢复旧授权或解除通知静音。|
 |18|本机只看 Windows 标明已连接的硬件以太网、无线局域网和移动宽带。未实测驱动误标、桥接和虚拟化直通。旧版无独立网速偏好。|对齐任务管理器单位和时间窗，分开验证零流量、缺样本、睡眠、换卡、禁用再启用、驱动无响应和后台开销。|
-|22、23|已接手动检查、下载、版本与离线声明查找。只在点击项目主页和发行说明时把固定地址交给系统浏览器。[内部 MSI](../tools/installer/README.md) 仅验证开发包。卸载保留个人记录，换版本不沿用启动上报授权。仍需确认 SeaHash 归属、正式工具链、品牌与运行库的分发条件。缺发布者验证、正式安装、可信升级和回退。当前仅接受稳定版 ZIP 与 SHA256SUMS.txt 两项。增减发行附件须同步调整。|按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、NTFS 下载标记、磁盘不足、断网、休眠、坏包拒绝、断电后回退和干净卸载。|
+|22、23|已接前台可选自动检查、手动检查、下载、版本与离线声明查找。只在点击项目主页和发行说明时把固定地址交给系统浏览器。[内部 MSI](../tools/installer/README.md) 仅验证开发包。卸载保留个人记录，换版本不沿用启动上报授权。仍需确认 SeaHash 归属、正式工具链、品牌与运行库的分发条件。缺发布者验证、正式安装、可信升级和回退。当前仅接受稳定版 ZIP 与 SHA256SUMS.txt 两项。增减发行附件须同步调整。|按 [AUTOMATION](AUTOMATION.md) 和 [MISSION](MISSION.md) 检查同一候选、NTFS 下载标记、磁盘不足、断网、休眠、坏包拒绝、断电后回退和干净卸载。|
 
 ## 活动与扩展
 
@@ -58,7 +58,7 @@
 | `closeAction` ask/minimize/exit、`restoreLastState` false、动态 `lastPage`、`authListCollapsed` false、`dashboardLayout` null | 释放窗口，位置由进程保存 | 默认托盘。已支持 ask/minimize/exit 三选项、预览、导入和回退。仅布尔 true 恢复，page-device-status 对应网络与系统信息，mainDashboardArea 对应概览，其他回到概览。false 关闭，单独 lastPage 不开启。旧卡片坐标和折叠标志不适配。 |
 | `enableNotification` true、`doNotDisturb` false | 无同名持久偏好 | v1 仅接布尔值。导入或还原会开启系统通知或解除已启用通知的勿扰时，须在预览单独选择。缺项保留现值，错误类型提示跳过。不改系统专注设置。确认变更通知选择前暂停投递，保存冲突或导入、还原变更失败时本次运行保持静音，重新打开窗口不会恢复旧开关。实测 Windows 策略、点击、去重、跨会话、Explorer 重启和失败退路。 |
 | `enableAutoRestart` true、`maxRestarts` 3、`restartIntervalSec` 30、`watchdogTimeoutSec` 60 | 有界请求和重试 | 不移植会恢复发送的旧看门狗。用可撤销授权下的退避和限流替代。异常退出后授权清零。 |
-| `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | 仅手动检查与下载 Rust 稳定版。保留关停意愿，旧设置不自动启用联网。后台更新、下载偏好或新渠道需另行选择并复核来源。 |
+| `autoCheckUpdate` true、`autoDownload` true、`updateChannel` stable/beta/nightly | `prefs.channel` 默认 stable | Rust 仅检查稳定版。settings-v1 的 auto_updates 默认关闭，启用后才写入。导入、还原及本机备份都保留本机原选择，旧值不授权联网。last-update-check 的修改时间限制自动尝试间隔。下载仍需手动选择，降级到不识别该字段的版本前应关闭。 |
 | `githubOwner`、`githubRepo`、`githubToken`、`updateSourceType` github、`updateSourceMode` selected/smart、`activeUpdateSourceId` github-default、`updateSources[]`、`personalUpdateBaseUrl`、`personalUpdateRepo`、`personalUpdateOwner`、`personalUpdateRepoName`、`personalUpdateToken` | 固定产品目录 | 不信任旧仓、URL 或令牌。数组成员也可能含 token。按 Rust 产品身份验证新来源，不能将 Electron 包作为更新。 |
 | `skippedVersion`、`lastUpdateCheck` 0、`changelogCache`、`pendingInstall`、`readAnnouncementIds` | 更新状态在内存 | 不复制旧包路径、缓存、旧产品版本跳过记录或与账号相关的已读状态，不执行待安装文件。 |
 | `enableExperimentalActivityEntry`、`enableActivityFeature`、`enableActivityPublishing`、`enableActivitySnapshots`、`enableActivityBackground` 均 false、`enableActivityAutoStart` true | 无 | 关注、提醒和发布需分别评估，先保持关闭，不能由旧代理后台授权推出新授权。 |

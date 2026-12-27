@@ -28,6 +28,7 @@ impl Desktop {
         self.opening.interrupt();
         self.host.borrow().revisions.expedite();
         self.host.borrow_mut().cancel_unstarted();
+        self.startup_updates.cancel();
         self.updates.cancel();
         self.clear_picture(w);
         self.leave_lab(cx);

@@ -153,10 +153,10 @@ impl Desktop {
         if !self.cancel_edit() {
             return false;
         }
-        let destination = if self.page == Page::Settings {
-            Settings
-        } else {
-            Privacy
+        let destination = match self.page {
+            Page::Settings => Settings,
+            Page::Updates => AutoUpdates,
+            _ => Privacy,
         };
         self.keys[destination as usize].focus(w, cx);
         cx.notify();
@@ -173,7 +173,7 @@ impl Desktop {
         }
         if let Some(save) = &edit.writing {
             if !edit.lease.live()
-                || self.host.borrow().snapshot().active
+                || (edit.focus != AutoUpdates && self.host.borrow().snapshot().active)
                 || edit
                     .check
                     .as_ref()
@@ -305,6 +305,7 @@ impl Desktop {
             Some(save) if save.committed() => ("正在核对保存结果…", "停止等待"),
             Some(_) => ("正在保存设置…", "取消保存"),
             None if self.profile.preferences_pending() => ("正在保存偏好…", "取消保存"),
+            None if self.page == Page::Updates => ("正在保存设置…", "取消保存"),
             None => ("正在核对启动上报…", "取消保存"),
         };
         body.child(

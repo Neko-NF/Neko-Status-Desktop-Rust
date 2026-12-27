@@ -103,6 +103,7 @@ impl Queue {
                                 || true,
                                 || true,
                                 WriteKind::Display,
+                                profile.auto_updates,
                             )
                         })
                         .is_ok()

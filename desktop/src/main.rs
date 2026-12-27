@@ -119,6 +119,9 @@ enum Intent {
     CheckUpdate,
     DownloadUpdate,
     StopUpdate,
+    AutoUpdates,
+    DisableAutoUpdates,
+    CancelAutoCheck,
     Minute,
     Five,
     Back,
@@ -372,6 +375,7 @@ struct Desktop {
     automatic: automatic::Panel,
     device_info: system_view::Panel,
     updates: update_view::Panel,
+    startup_updates: update_view::Startup,
     scheme: Scheme,
     system_contrast: bool,
     prefs: Preferences,
@@ -655,6 +659,7 @@ impl Desktop {
             automatic: Default::default(),
             device_info: Default::default(),
             updates: Default::default(),
+            startup_updates: Default::default(),
             host,
             connect: Default::default(),
             trial: Default::default(),
@@ -826,6 +831,10 @@ impl Desktop {
 
     fn on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.opening.interrupt();
+        if self.keys[CancelAutoCheck as usize].is_focused(w) {
+            self.keys[Home as usize].focus(w, cx);
+        }
+        self.startup_updates.cancel();
         if self.page == Page::Updates || self.updates.checking() {
             self.updates.cancel();
             cx.notify();
@@ -857,7 +866,9 @@ impl Desktop {
         if matches!(id, QuickStart | SkipSetup | SetupServer | SetupImport) && !self.can_welcome() {
             return;
         }
+        let pause_from_updates = self.page == Page::Updates && id == Pause;
         if self.dismiss_settings_edit(w, cx)
+            && !pause_from_updates
             && !matches!(id, Back | Home | Privacy | Settings | Notices | AccountPage)
         {
             return;
@@ -915,8 +926,16 @@ impl Desktop {
         ) {
             self.connect.clear_test();
         }
-        if id == UpdateCenter && (self.page != Page::Settings || self.transfer.busy()) {
+        if id == UpdateCenter && !self.can_enter_updates() {
             return;
+        }
+        if self.page == Page::Overview
+            && matches!(
+                id,
+                Settings | RecoverSettings | Privacy | Details | Notices | SystemInfo | AccountPage
+            )
+        {
+            self.startup_updates.cancel();
         }
         if self.page == Page::Account
             && self.user.follows_open()
@@ -1115,11 +1134,13 @@ impl Desktop {
             Start | Cancel | Confirm | Forget => return self.pair_action(id, w, cx),
             Home => self.page = Page::Overview,
             UpdateCenter => {
+                self.use_startup_result();
                 self.page = Page::Updates;
                 focus = Back;
             }
+            CancelAutoCheck => return self.cancel_startup_check(w, cx),
             CheckUpdate | DownloadUpdate | StopUpdate | ProjectHome | ReleaseNotes | ThirdParty
-            | IconLicense | FindLicense => {
+            | IconLicense | FindLicense | AutoUpdates | DisableAutoUpdates => {
                 return self.update_action(id, w, cx);
             }
             SystemInfo => {
@@ -1292,6 +1313,9 @@ impl Desktop {
             (true, ".") | (false, "escape") if self.opening.visible() && !self.ask_close => {
                 CancelRestore
             }
+            (true, ".") if self.page == Page::Updates && self.host.borrow().snapshot().active => {
+                Pause
+            }
             (true, ".") | (false, "escape") if self.automatic.busy() => CancelStartup,
             (true, ".") | (false, "escape")
                 if self.host.borrow().state() == device::State::Reading
@@ -1305,6 +1329,7 @@ impl Desktop {
             (true, ".") if self.connect.checking_device() => CancelDevice,
             (true, ".") if self.host.borrow().snapshot().active => Pause,
             (true, "q") => {
+                self.startup_updates.cancel();
                 self.updates.cancel();
                 self.clear_picture(w);
                 self.leave_lab(cx);
@@ -1343,6 +1368,7 @@ impl Desktop {
                     if self.picture.open() {
                         self.keys[Privacy as usize].focus(w, cx);
                     }
+                    self.startup_updates.cancel();
                     self.updates.cancel();
                     self.clear_picture(w);
                     self.leave_lab(cx);
@@ -1354,6 +1380,9 @@ impl Desktop {
             }
             (false, "f1") if self.can_welcome() => QuickStart,
             (false, "escape") if self.welcome && self.can_welcome() => SkipSetup,
+            (false, "escape") if self.page == Page::Overview && self.startup_updates.checking() => {
+                CancelAutoCheck
+            }
             (false, "escape") if self.page == Page::Overview => {
                 self.leave_lab(cx);
                 cx.stop_propagation();
@@ -1411,6 +1440,7 @@ impl Desktop {
         let handle = self.keys[match id {
             StopTest => TestServer,
             StopUpdate => CheckUpdate,
+            DisableAutoUpdates => AutoUpdates,
             _ => id,
         } as usize]
             .clone();
@@ -1962,6 +1992,12 @@ impl Render for Desktop {
             self.save_notice
         };
         let tall = if banner { tall - 52. } else { tall };
+        let update_banner = self.startup_update_banner(cx);
+        let tall = if update_banner.is_some() {
+            tall - 44.
+        } else {
+            tall
+        };
         let tall = if feedback.is_some() { tall - 36. } else { tall };
         let body = if self.page == Page::Overview {
             self.overview(
@@ -2004,6 +2040,7 @@ impl Render for Desktop {
                     .id(("startup-stage", self.automatic.scroll_step()))
                     .min_h_0()
                     .flex_1()
+                    .children(update_banner)
                     .when_some(feedback, |e, message| {
                         e.child(
                             row()
